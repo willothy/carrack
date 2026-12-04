@@ -1,16 +1,19 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { BoxesIcon, SearchIcon } from 'lucide-react'
 import { useState } from 'react'
-import { BoxIcon, SearchIcon } from '../components/icons'
-import { FormatBadge, VisibilityLabel } from '../components/registry'
-import { SetupInstructions } from '../components/setup'
-import { EmptyState, ErrorState, PageHeader, SkeletonRows } from '../components/states'
-import { Tabs } from '../components/tabs'
-import { RelativeTime } from '../components/time'
-import { Button, Input, Table, Td, Th } from '../components/ui'
-import type { Registry } from '../lib/api'
-import { useOrg } from '../lib/context'
-import { queries } from '../lib/queries'
+import { FormatBadge, VisibilityLabel } from '@/components/registry'
+import { SetupInstructions } from '@/components/setup'
+import { EmptyState, ErrorState, PageHeader, SkeletonRows } from '@/components/states'
+import { RelativeTime } from '@/components/time'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { Registry } from '@/lib/api'
+import { useOrg } from '@/lib/context'
+import { queries } from '@/lib/queries'
 
 type Tab = 'packages' | 'setup'
 
@@ -28,23 +31,15 @@ function RegistryPage() {
   const registry = useQuery(queries.registry(scope, slug))
 
   const eyebrow = (
-    <Link to="/$org" params={{ org: scope.org.slug }} className="hover:text-fg">
+    <Link to="/$org" params={{ org: scope.org.slug }} className="hover:text-foreground">
       Registries
     </Link>
   )
-  if (registry.isPending) {
+  if (registry.isPending || registry.isError) {
     return (
       <>
         <PageHeader eyebrow={eyebrow} title={slug} />
-        <SkeletonRows />
-      </>
-    )
-  }
-  if (registry.isError) {
-    return (
-      <>
-        <PageHeader eyebrow={eyebrow} title={slug} />
-        <ErrorState error={registry.error} retry={() => registry.refetch()} />
+        {registry.isPending ? <SkeletonRows /> : <ErrorState error={registry.error} retry={() => registry.refetch()} />}
       </>
     )
   }
@@ -61,15 +56,18 @@ function RegistryPage() {
         description={registry.data.description}
         actions={<VisibilityLabel visibility={registry.data.visibility} />}
       />
-      <Tabs
-        value={tab}
-        onSelect={(next) => navigate({ search: { tab: next === 'packages' ? undefined : next }, replace: true })}
-        tabs={[
-          { value: 'packages', label: 'Packages' },
-          { value: 'setup', label: 'Setup' },
-        ]}
-      />
-      {tab === 'setup' ? <SetupInstructions registry={registry.data} /> : <Packages registry={registry.data} />}
+      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'setup' ? 'setup' : undefined }, replace: true })} className="gap-5">
+        <TabsList variant="line">
+          <TabsTrigger value="packages">Packages</TabsTrigger>
+          <TabsTrigger value="setup">Setup</TabsTrigger>
+        </TabsList>
+        <TabsContent value="packages">
+          <Packages registry={registry.data} />
+        </TabsContent>
+        <TabsContent value="setup">
+          <SetupInstructions registry={registry.data} />
+        </TabsContent>
+      </Tabs>
     </>
   )
 }
@@ -90,10 +88,10 @@ function Packages({ registry }: { registry: Registry }) {
   if (all.length === 0) {
     return (
       <EmptyState
-        icon={<BoxIcon size={18} />}
+        icon={<BoxesIcon />}
         title="Nothing published yet"
         action={
-          <Link to="." search={{ tab: 'setup' }} className="text-[13px] font-medium text-accent-text hover:underline">
+          <Link to="." search={{ tab: 'setup' }} className="text-sm font-medium text-primary-text hover:underline">
             Set up a client
           </Link>
         }
@@ -108,49 +106,46 @@ function Packages({ registry }: { registry: Registry }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="relative max-w-xs">
-        <SearchIcon size={14} className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-subtle" />
-        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter packages" aria-label="Filter packages" className="pl-8" />
+        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter packages" aria-label="Filter packages" className="bg-card pl-8" />
       </div>
       <Table>
-        <thead>
-          <tr>
-            <Th>Package</Th>
-            <Th>Updated</Th>
-            <Th className="text-right">Created</Th>
-          </tr>
-        </thead>
-        <tbody>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Package</TableHead>
+            <TableHead>Updated</TableHead>
+            <TableHead className="text-right">Created</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {shown.length === 0 ? (
-            <tr>
-              <Td colSpan={3} className="text-center text-muted">
+            <TableRow>
+              <TableCell colSpan={3} className="text-center text-muted-foreground">
                 No loaded package matches “{filter}”.
-              </Td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ) : (
             shown.map((p) => (
-              <tr key={p.id} className="transition-colors duration-100 hover:bg-hover/60">
-                <Td>
-                  <Link
-                    to="/$org/registries/$registry/packages/$"
-                    params={{ org: scope.org.slug, registry: registry.slug, _splat: p.name }}
-                    className="font-mono text-[13px] font-medium text-fg"
-                  >
+              <TableRow key={p.id}>
+                <TableCell>
+                  <Link to="/$org/registries/$registry/packages/$" params={{ org: scope.org.slug, registry: registry.slug, _splat: p.name }} className="font-mono text-[13px] font-medium">
                     {p.name}
                   </Link>
-                </Td>
-                <Td className="text-muted">
+                </TableCell>
+                <TableCell className="text-muted-foreground">
                   <RelativeTime iso={p.updated_at} />
-                </Td>
-                <Td className="text-right text-muted">
+                </TableCell>
+                <TableCell className="text-right text-muted-foreground">
                   <RelativeTime iso={p.created_at} />
-                </Td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))
           )}
-        </tbody>
+        </TableBody>
       </Table>
       {packages.hasNextPage && (
-        <Button className="self-center" pending={packages.isFetchingNextPage} onClick={() => packages.fetchNextPage()}>
+        <Button variant="outline" className="self-center" disabled={packages.isFetchingNextPage} onClick={() => packages.fetchNextPage()}>
+          {packages.isFetchingNextPage && <Spinner />}
           Load more
         </Button>
       )}

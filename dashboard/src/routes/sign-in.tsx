@@ -1,53 +1,52 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { ShieldCheckIcon } from 'lucide-react'
 import { type FormEvent, useId, useState } from 'react'
-import { GantryMark, ShieldIcon } from '../components/icons'
-import { InlineError } from '../components/states'
-import { Button, Field, Input } from '../components/ui'
-import { ApiError, createClient } from '../lib/api'
-import { useTarget } from '../lib/context'
-import { beginSignIn } from '../lib/pkce'
-import { addCredential, signInWithToken } from '../lib/session'
+import { GantryMark } from '@/components/brand'
+import { InlineError } from '@/components/states'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
+import { ApiError, createClient } from '@/lib/api'
+import { useTarget } from '@/lib/context'
+import { beginSignIn } from '@/lib/pkce'
+import { addCredential, signInWithToken } from '@/lib/session'
 
-type Search = { org?: string; reason?: 'expired' | 'sso' }
+type Search = { org?: string; reason?: 'expired' }
 
 export const Route = createFileRoute('/sign-in')({
   validateSearch: (search: Record<string, unknown>): Search => ({
     org: typeof search.org === 'string' && search.org ? search.org : undefined,
-    reason: search.reason === 'expired' || search.reason === 'sso' ? search.reason : undefined,
+    reason: search.reason === 'expired' ? search.reason : undefined,
   }),
   head: () => ({ meta: [{ title: 'Sign in · Gantry' }] }),
   component: SignIn,
 })
 
-const messages = {
-  expired: 'Your session ended. Sign in again to continue.',
-  sso: 'Single sign-on did not complete. Try again or use an API token.',
-}
-
 function SignIn() {
   const search = Route.useSearch()
   const { registryUrl } = useTarget()
   return (
-    <main className="grid min-h-dvh place-items-center bg-bg p-6">
-      <div className="flex w-full max-w-[360px] flex-col gap-6">
+    <main className="grid min-h-dvh place-items-center p-6">
+      <div className="flex w-full max-w-[380px] flex-col gap-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <span className="text-fg">
-            <GantryMark size={32} />
-          </span>
+          <GantryMark size={32} />
           <div className="flex flex-col gap-1">
-            <h1 className="text-lg font-semibold tracking-[-0.015em]">Sign in to Gantry</h1>
-            <p className="font-mono text-xs text-muted">{new URL(registryUrl).host}</p>
+            <h1 className="font-heading text-lg font-semibold tracking-[-0.015em]">Sign in to Gantry</h1>
+            <p className="font-mono text-xs text-muted-foreground">{new URL(registryUrl).host}</p>
           </div>
         </div>
-        {search.reason && (
-          <p role="status" className="rounded-md border border-line bg-panel px-3 py-2 text-center text-[13px] text-muted">
-            {messages[search.reason]}
+        {search.reason === 'expired' && (
+          <p role="status" className="rounded-lg border bg-card px-3 py-2 text-center text-sm text-muted-foreground">
+            Your session ended. Sign in again to continue.
           </p>
         )}
-        <div className="rounded-xl border border-line bg-panel p-5 shadow-[0_1px_2px_oklch(0_0_0/0.04)]">
-          {search.org ? <Methods org={search.org} /> : <OrgStep />}
-        </div>
+        <Card>
+          <CardContent>{search.org ? <Methods org={search.org} /> : <OrgStep />}</CardContent>
+        </Card>
       </div>
     </main>
   )
@@ -66,10 +65,12 @@ function OrgStep() {
         if (slug) navigate({ to: '/sign-in', search: { org: slug } })
       }}
     >
-      <Field label="Organization" htmlFor={id} hint="The org's short name, as in the registry URLs.">
+      <Field>
+        <FieldLabel htmlFor={id}>Organization</FieldLabel>
         <Input id={id} value={org} onChange={(e) => setOrg(e.target.value)} placeholder="acme" autoFocus autoComplete="organization" spellCheck={false} />
+        <FieldDescription>The org's short name, as in the registry URLs.</FieldDescription>
       </Field>
-      <Button type="submit" variant="primary" disabled={!org.trim()}>
+      <Button type="submit" disabled={!org.trim()}>
         Continue
       </Button>
     </form>
@@ -100,9 +101,7 @@ function Methods({ org }: { org: string }) {
     setError(null)
     try {
       const credential = await signInWithToken(apiUrl, token.trim())
-      if (!credential.memberships.some((m) => m.org.slug === org)) {
-        throw new Error(`This token does not belong to the ${org} org.`)
-      }
+      if (!credential.actsIn.includes(org)) throw new Error(`This token does not belong to the ${org} org.`)
       addCredential(apiUrl, credential)
       queryClient.clear()
       await navigate({ to: '/$org', params: { org } })
@@ -114,10 +113,10 @@ function Methods({ org }: { org: string }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between rounded-md border border-line bg-sunken px-3 py-2">
+      <div className="flex items-center justify-between rounded-lg border bg-muted/50 py-2 pr-2 pl-3">
         <div className="flex min-w-0 flex-col">
-          <span className="text-xs text-muted">Organization</span>
-          <span className="truncate text-[13px] font-medium">{org}</span>
+          <span className="text-xs text-muted-foreground">Organization</span>
+          <span className="truncate text-sm font-medium">{org}</span>
         </div>
         <Button size="sm" variant="ghost" onClick={() => navigate({ to: '/sign-in', search: {} })}>
           Change
@@ -125,32 +124,32 @@ function Methods({ org }: { org: string }) {
       </div>
 
       {sso.isPending ? (
-        <div className="skeleton h-8" />
+        <Skeleton className="h-8" />
       ) : (
         ssoEnabled && (
           <>
             <Button
-              variant="primary"
-              pending={redirecting}
+              disabled={redirecting}
               onClick={async () => {
                 setRedirecting(true)
                 window.location.assign(await beginSignIn(apiUrl, org))
               }}
             >
-              <ShieldIcon size={15} />
+              {redirecting ? <Spinner /> : <ShieldCheckIcon />}
               Continue with single sign-on
             </Button>
-            <div className="flex items-center gap-3 text-xs text-subtle">
-              <span className="h-px flex-1 bg-line" />
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
               or
-              <span className="h-px flex-1 bg-line" />
+              <span className="h-px flex-1 bg-border" />
             </div>
           </>
         )
       )}
 
       <form className="flex flex-col gap-3" onSubmit={submit}>
-        <Field label="Sign in with an API token" htmlFor={tokenId} hint="The token stays in this tab and is cleared when you close it.">
+        <Field data-invalid={error ? true : undefined}>
+          <FieldLabel htmlFor={tokenId}>Sign in with an API token</FieldLabel>
           <Input
             id={tokenId}
             type="password"
@@ -162,9 +161,11 @@ function Methods({ org }: { org: string }) {
             autoFocus={!ssoEnabled}
             aria-invalid={error ? true : undefined}
           />
+          <FieldDescription>The token stays in this tab and is cleared when you close it.</FieldDescription>
         </Field>
         <InlineError error={error} />
-        <Button type="submit" variant={ssoEnabled ? 'secondary' : 'primary'} pending={pending} disabled={!token.trim()}>
+        <Button type="submit" variant={ssoEnabled ? 'outline' : 'default'} disabled={pending || !token.trim()}>
+          {pending && <Spinner />}
           Sign in
         </Button>
       </form>

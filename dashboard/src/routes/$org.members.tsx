@@ -1,17 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useId, useState } from 'react'
-import { ConfirmDialog, Dialog } from '../components/dialog'
-import { emptyGrant, GrantsEditor, grantsError, GrantSummary } from '../components/grants'
-import { PlusIcon, UsersIcon } from '../components/icons'
-import { EmptyState, InlineError, PageHeader, SkeletonRows } from '../components/states'
-import { Tabs } from '../components/tabs'
-import { toast } from '../components/toast'
-import { Badge, Button, Field, Input, Select, Table, Td, Th } from '../components/ui'
-import { QueryFailure } from '../components/unavailable'
-import type { Grant, Member, Role, Team } from '../lib/api'
-import { useOrg } from '../lib/context'
-import { queries } from '../lib/queries'
+import { PlusIcon, UsersIcon } from 'lucide-react'
+import { type ReactElement, useId, useState } from 'react'
+import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm'
+import { Mono } from '@/components/copy'
+import { emptyGrant, GrantsEditor, grantsError, GrantSummary } from '@/components/grants'
+import { EmptyState, InlineError, PageHeader, QueryFailure, SkeletonRows } from '@/components/states'
+import { RelativeTime } from '@/components/time'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { Grant, Member, Role, Team } from '@/lib/api'
+import { useOrg } from '@/lib/context'
+import { queries } from '@/lib/queries'
 
 type Tab = 'members' | 'teams'
 
@@ -21,21 +30,29 @@ export const Route = createFileRoute('/$org/members')({
   component: MembersPage,
 })
 
+const roles = [
+  { value: 'member', label: 'Member' },
+  { value: 'admin', label: 'Admin' },
+]
+
 function MembersPage() {
   const { tab = 'members' } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
   return (
     <>
       <PageHeader title="Members" description="People who sign in with single sign-on. Admins manage the org; members get access through their teams." />
-      <Tabs
-        value={tab}
-        onSelect={(next) => navigate({ search: { tab: next === 'members' ? undefined : next }, replace: true })}
-        tabs={[
-          { value: 'members', label: 'Members' },
-          { value: 'teams', label: 'Teams' },
-        ]}
-      />
-      {tab === 'members' ? <Members /> : <Teams />}
+      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'teams' ? 'teams' : undefined }, replace: true })} className="gap-5">
+        <TabsList variant="line">
+          <TabsTrigger value="members">Members</TabsTrigger>
+          <TabsTrigger value="teams">Teams</TabsTrigger>
+        </TabsList>
+        <TabsContent value="members">
+          <Members />
+        </TabsContent>
+        <TabsContent value="teams">
+          <Teams />
+        </TabsContent>
+      </Tabs>
     </>
   )
 }
@@ -44,26 +61,16 @@ function Members() {
   const scope = useOrg()
   const queryClient = useQueryClient()
   const members = useQuery(queries.members(scope))
-  const [removing, setRemoving] = useState<Member | null>(null)
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: queries.members(scope).queryKey })
   const setRole = useMutation({
     mutationFn: ({ id, role }: { id: string; role: Role }) => scope.client.setMemberRole(scope.org.slug, id, role),
-    onSuccess: invalidate,
-  })
-  const remove = useMutation({
-    mutationFn: (id: string) => scope.client.removeMember(scope.org.slug, id),
-    onSuccess: async () => {
-      await invalidate()
-      toast(`Removed ${removing?.user.email}`)
-      setRemoving(null)
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queries.members(scope).queryKey }),
   })
 
-  if (members.isPending) return <SkeletonRows columns={3} />
-  if (members.isError) return <QueryFailure feature="Members" icon={<UsersIcon size={18} />} error={members.error} retry={() => members.refetch()} />
+  if (members.isPending) return <SkeletonRows columns={4} />
+  if (members.isError) return <QueryFailure feature="Members" icon={<UsersIcon />} error={members.error} retry={() => members.refetch()} />
   if (members.data.length === 0) {
     return (
-      <EmptyState icon={<UsersIcon size={18} />} title="No members yet">
+      <EmptyState icon={<UsersIcon />} title="No members yet">
         People join the org the first time they sign in with single sign-on.
       </EmptyState>
     )
@@ -72,124 +79,160 @@ function Members() {
     <div className="flex flex-col gap-3">
       <InlineError error={setRole.error} />
       <Table>
-        <thead>
-          <tr>
-            <Th>Person</Th>
-            <Th>Role</Th>
-            <Th>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Person</TableHead>
+            <TableHead>Role</TableHead>
+            <TableHead>Joined</TableHead>
+            <TableHead>Last sign-in</TableHead>
+            <TableHead>
               <span className="sr-only">Actions</span>
-            </Th>
-          </tr>
-        </thead>
-        <tbody>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {members.data.map((m) => (
-            <tr key={m.user.id}>
-              <Td>
+            <TableRow key={m.user.id}>
+              <TableCell className="py-2.5">
                 <div className="flex flex-col">
                   <span className="font-medium">{m.user.name || m.user.email}</span>
-                  {m.user.name && <span className="text-xs text-muted">{m.user.email}</span>}
+                  {m.user.name && <span className="text-xs text-muted-foreground">{m.user.email}</span>}
                 </div>
-              </Td>
-              <Td>
+              </TableCell>
+              <TableCell>
                 {scope.isAdmin ? (
-                  <Select
-                    aria-label={`Role for ${m.user.email}`}
-                    value={m.role}
-                    disabled={setRole.isPending}
-                    onChange={(e) => setRole.mutate({ id: m.user.id, role: e.target.value as Role })}
-                    className="w-32"
-                  >
-                    <option value="member">Member</option>
-                    <option value="admin">Admin</option>
+                  <Select items={roles} value={m.role} disabled={setRole.isPending} onValueChange={(role) => setRole.mutate({ id: m.user.id, role: role as Role })}>
+                    <SelectTrigger aria-label={`Role for ${m.user.email}`} size="sm" className="w-28 bg-card">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {roles.map((r) => (
+                        <SelectItem key={r.value} value={r.value}>
+                          {r.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
                   </Select>
                 ) : (
-                  <Badge tone={m.role === 'admin' ? 'accent' : 'neutral'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
+                  <Badge variant={m.role === 'admin' ? 'info' : 'secondary'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
                 )}
-              </Td>
-              <Td className="text-right">
-                {scope.isAdmin && (
-                  <Button size="sm" variant="ghost" onClick={() => setRemoving(m)}>
-                    Remove
-                  </Button>
-                )}
-              </Td>
-            </tr>
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                <RelativeTime iso={m.created_at} />
+              </TableCell>
+              <TableCell className="text-muted-foreground">
+                <RelativeTime iso={m.user.last_login_at} fallback="Never" />
+              </TableCell>
+              <TableCell className="text-right">{scope.isAdmin && <RemoveMember member={m} />}</TableCell>
+            </TableRow>
           ))}
-        </tbody>
+        </TableBody>
       </Table>
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={(open) => !open && setRemoving(null)}
-        title={`Remove ${removing?.user.email}?`}
-        description="They lose access to the org and its registries. Signing in again with single sign-on adds them back with the default role."
-        confirm="Remove member"
-        pending={remove.isPending}
-        error={remove.error?.message}
-        onConfirm={() => removing && remove.mutate(removing.user.id)}
-      />
     </div>
+  )
+}
+
+function RemoveMember({ member }: { member: Member }) {
+  const scope = useOrg()
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const remove = useMutation({
+    mutationFn: () => scope.client.removeMember(scope.org.slug, member.user.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queries.members(scope).queryKey })
+      toast(`Removed ${member.user.email}`)
+      setOpen(false)
+    },
+  })
+  return (
+    <ConfirmDialog
+      trigger={
+        <Button size="sm" variant="ghost">
+          Remove
+        </Button>
+      }
+      open={open}
+      onOpenChange={setOpen}
+      title={`Remove ${member.user.email}?`}
+      description="They lose access to the org and its registries. Signing in again with single sign-on adds them back with the default role."
+      confirm="Remove member"
+      pending={remove.isPending}
+      error={remove.error}
+      onConfirm={() => remove.mutate()}
+    />
   )
 }
 
 function Teams() {
   const scope = useOrg()
   const teams = useQuery(queries.teams(scope))
-  const [editing, setEditing] = useState<Team | 'new' | null>(null)
   const create = scope.isAdmin && (
-    <Button variant="primary" onClick={() => setEditing('new')}>
-      <PlusIcon size={14} />
-      New team
-    </Button>
+    <TeamDialog
+      trigger={
+        <Button>
+          <PlusIcon />
+          New team
+        </Button>
+      }
+    />
   )
   if (teams.isPending) return <SkeletonRows columns={3} />
-  if (teams.isError) return <QueryFailure feature="Teams" icon={<UsersIcon size={18} />} error={teams.error} retry={() => teams.refetch()} />
+  if (teams.isError) return <QueryFailure feature="Teams" icon={<UsersIcon />} error={teams.error} retry={() => teams.refetch()} />
+  if (teams.data.length === 0) {
+    return (
+      <EmptyState icon={<UsersIcon />} title="No teams yet" action={create}>
+        Teams give members access to registries. Link a team to an identity provider group to sync its members at sign-in.
+      </EmptyState>
+    )
+  }
   return (
     <div className="flex flex-col gap-3">
-      {teams.data.length === 0 ? (
-        <EmptyState icon={<UsersIcon size={18} />} title="No teams yet" action={create}>
-          Teams give members access to registries. Link a team to an identity provider group to sync its members at sign-in.
-        </EmptyState>
-      ) : (
-        <>
-          <div className="flex justify-end">{create}</div>
-          <Table>
-            <thead>
-              <tr>
-                <Th>Team</Th>
-                <Th>Access</Th>
-                <Th>Members</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {teams.data.map((team) => (
-                <tr key={team.slug} className="transition-colors duration-100 hover:bg-hover/60">
-                  <Td className="py-2.5">
-                    <button type="button" onClick={() => setEditing(team)} className="flex flex-col text-left">
+      <div className="flex justify-end">{create}</div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Team</TableHead>
+            <TableHead>Access</TableHead>
+            <TableHead>Members</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {teams.data.map((team) => (
+            <TableRow key={team.slug}>
+              <TableCell className="py-2.5">
+                <TeamDialog
+                  team={team}
+                  trigger={
+                    <button type="button" className="flex flex-col text-left outline-offset-4">
                       <span className="font-medium">{team.name}</span>
-                      <span className="font-mono text-xs text-muted">
+                      <span className="font-mono text-xs text-muted-foreground">
                         {team.slug}
                         {team.idp_group && ` · synced from ${team.idp_group}`}
                       </span>
                     </button>
-                  </Td>
-                  <Td className="py-2.5">
-                    <GrantSummary grants={team.grants} />
-                  </Td>
-                  <Td className="text-muted">{team.members?.length ?? '—'}</Td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
-        </>
-      )}
-      <TeamDialog team={editing} onClose={() => setEditing(null)} />
+                  }
+                />
+              </TableCell>
+              <TableCell className="py-2.5">
+                <GrantSummary grants={team.grants} />
+              </TableCell>
+              <TableCell className="text-muted-foreground">{team.members?.length ?? '—'}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   )
 }
 
-function TeamDialog({ team, onClose }: { team: Team | 'new' | null; onClose: () => void }) {
-  const key = team === 'new' ? 'new' : (team?.slug ?? 'closed')
-  return team === null ? null : <TeamForm key={key} team={team === 'new' ? null : team} onClose={onClose} />
+function TeamDialog({ team, trigger }: { team?: Team; trigger: ReactElement }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger render={trigger} />
+      <DialogContent className="sm:max-w-2xl">{open && <TeamForm team={team ?? null} onClose={() => setOpen(false)} />}</DialogContent>
+    </Dialog>
+  )
 }
 
 function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void }) {
@@ -211,6 +254,7 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
   const registries = useQuery(queries.registries(scope))
   const invalidate = () => queryClient.invalidateQueries({ queryKey: [scope.org.slug, 'teams'] })
   const problem = grantsError(grants)
+  const readOnly = !scope.isAdmin
 
   const save = useMutation({
     mutationFn: () => {
@@ -242,36 +286,17 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
 
   const teamMembers = detail.data?.members ?? []
   const candidates = (members.data ?? []).filter((m) => !teamMembers.some((u) => u.id === m.user.id))
-  const readOnly = !scope.isAdmin
+  const candidateItems = candidates.map((m) => ({ value: m.user.id, label: m.user.name ? `${m.user.name} (${m.user.email})` : m.user.email }))
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && onClose()}
-      width="lg"
-      title={team ? team.name : 'New team'}
-      description={team ? <span className="font-mono">{team.slug}</span> : 'Teams carry grants in the same shape as tokens.'}
-      footer={
-        readOnly ? (
-          <Button onClick={onClose}>Close</Button>
-        ) : (
-          <>
-            {team && (
-              <Button variant="quiet-danger" className="mr-auto" onClick={() => setConfirmDelete(true)}>
-                Delete team
-              </Button>
-            )}
-            <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" type="submit" form="team-form" pending={save.isPending} disabled={!name.trim() || (!team && !slug.trim()) || !!problem}>
-              {team ? 'Save team' : 'Create team'}
-            </Button>
-          </>
-        )
-      }
-    >
+    <>
+      <DialogHeader>
+        <DialogTitle>{team ? team.name : 'New team'}</DialogTitle>
+        <DialogDescription>{team ? <Mono className="text-xs">{team.slug}</Mono> : 'Teams carry grants in the same shape as tokens.'}</DialogDescription>
+      </DialogHeader>
       <form
         id="team-form"
-        className="flex flex-col gap-5"
+        className="flex max-h-[65dvh] flex-col gap-5 overflow-y-auto px-0.5"
         onSubmit={(event) => {
           event.preventDefault()
           save.mutate()
@@ -279,81 +304,117 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
       >
         <fieldset disabled={readOnly} className="flex flex-col gap-5">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Name" htmlFor={ids.name}>
+            <Field>
+              <FieldLabel htmlFor={ids.name}>Name</FieldLabel>
               <Input id={ids.name} value={name} onChange={(e) => setName(e.target.value)} placeholder="Platform" autoFocus />
             </Field>
             {!team && (
-              <Field label="Slug" htmlFor={ids.slug} hint="Lowercase; used in URLs.">
+              <Field>
+                <FieldLabel htmlFor={ids.slug}>Slug</FieldLabel>
                 <Input id={ids.slug} value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="platform" className="font-mono" spellCheck={false} />
               </Field>
             )}
-            <Field label="Identity provider group" htmlFor={ids.group} hint="Optional. Members are synced from this group at every sign-in." className="sm:col-span-2">
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor={ids.group}>Identity provider group</FieldLabel>
               <Input id={ids.group} value={group} onChange={(e) => setGroup(e.target.value)} placeholder="eng-platform" className="font-mono" spellCheck={false} />
+              <FieldDescription>Optional. People in this group join the team at every sign-in, and leave it when they drop out of the group.</FieldDescription>
             </Field>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] font-medium">Grants</span>
+          <Field>
+            <FieldLabel>Grants</FieldLabel>
             <GrantsEditor value={grants} onChange={setGrants} registries={registries.data?.map((r) => r.slug)} />
-          </div>
+          </Field>
         </fieldset>
         {team && (
-          <div className="flex flex-col gap-2">
-            <span className="text-[13px] font-medium">Members</span>
+          <Field>
+            <FieldLabel>Members</FieldLabel>
             {detail.isPending ? (
-              <div className="skeleton h-8" />
+              <Skeleton className="h-8" />
             ) : teamMembers.length === 0 ? (
-              <p className="text-[13px] text-muted">{team.idp_group ? 'Nobody from the group has signed in yet.' : 'No members yet.'}</p>
+              <p className="text-sm text-muted-foreground">{team.idp_group ? 'Nobody from the group has signed in yet.' : 'No members yet.'}</p>
             ) : (
-              <ul className="divide-y divide-line rounded-md border border-line">
+              <ul className="divide-y rounded-lg border">
                 {teamMembers.map((user) => (
-                  <li key={user.id} className="flex items-center justify-between px-3 py-2 text-[13px]">
-                    <span>
+                  <li key={user.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                    <span className="min-w-0 truncate">
                       {user.name || user.email}
-                      {user.name && <span className="ml-2 text-muted">{user.email}</span>}
+                      {user.name && <span className="ml-2 text-muted-foreground">{user.email}</span>}
                     </span>
-                    {!readOnly && !team.idp_group && (
-                      <Button size="sm" variant="ghost" onClick={() => membership.mutate({ id: user.id, add: false })}>
-                        Remove
-                      </Button>
+                    {user.source === 'idp' ? (
+                      <Badge variant="secondary" title="Synced from the identity provider group at sign-in">
+                        From IdP
+                      </Badge>
+                    ) : (
+                      !readOnly && (
+                        <Button size="sm" variant="ghost" onClick={() => membership.mutate({ id: user.id, add: false })}>
+                          Remove
+                        </Button>
+                      )
                     )}
                   </li>
                 ))}
               </ul>
             )}
-            {!readOnly && !team.idp_group && candidates.length > 0 && (
+            {!readOnly && candidates.length > 0 && (
               <div className="flex items-center gap-2">
-                <label htmlFor={ids.add} className="sr-only">
-                  Add a member
-                </label>
-                <Select id={ids.add} value={adding} onChange={(e) => setAdding(e.target.value)} className="w-64">
-                  <option value="">Add a member…</option>
-                  {candidates.map((m) => (
-                    <option key={m.user.id} value={m.user.id}>
-                      {m.user.name ? `${m.user.name} (${m.user.email})` : m.user.email}
-                    </option>
-                  ))}
+                <Select items={candidateItems} value={adding || null} onValueChange={(value) => setAdding((value as string | null) ?? '')}>
+                  <SelectTrigger id={ids.add} aria-label="Add a member" className="w-72">
+                    <SelectValue placeholder="Add a member…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {candidateItems.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>
+                        {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
                 </Select>
-                <Button size="sm" disabled={!adding} pending={membership.isPending} onClick={() => membership.mutate({ id: adding, add: true })}>
+                <Button size="sm" variant="outline" disabled={!adding || membership.isPending} onClick={() => membership.mutate({ id: adding, add: true })}>
+                  {membership.isPending && <Spinner />}
                   Add
                 </Button>
               </div>
             )}
-            {team.idp_group && <p className="text-xs text-muted">Membership comes from the identity provider, so it is edited there.</p>}
+            {team.idp_group && <FieldDescription>Members added here stay when they are not in the group; synced members are managed in the identity provider.</FieldDescription>}
             <InlineError error={membership.error} />
-          </div>
+          </Field>
         )}
         <InlineError error={save.error} />
       </form>
-      <ConfirmDialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title={`Delete ${team?.name}?`}
-        description="Its members lose the access this team granted. Tokens they own may stop working for those registries."
-        confirm="Delete team"
-        pending={remove.isPending}
-        error={remove.error?.message}
-        onConfirm={() => remove.mutate()}
-      />
-    </Dialog>
+      <DialogFooter>
+        {readOnly ? (
+          <Button variant="outline" onClick={onClose}>
+            Close
+          </Button>
+        ) : (
+          <>
+            {team && (
+              <ConfirmDialog
+                trigger={
+                  <Button variant="destructive" className="sm:mr-auto">
+                    Delete team
+                  </Button>
+                }
+                open={confirmDelete}
+                onOpenChange={setConfirmDelete}
+                title={`Delete ${team.name}?`}
+                description="Its members lose the access this team granted. Tokens they own may stop working for those registries."
+                confirm="Delete team"
+                pending={remove.isPending}
+                error={remove.error}
+                onConfirm={() => remove.mutate()}
+              />
+            )}
+            <Button variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" form="team-form" disabled={save.isPending || !name.trim() || (!team && !slug.trim()) || !!problem}>
+              {save.isPending && <Spinner />}
+              {team ? 'Save team' : 'Create team'}
+            </Button>
+          </>
+        )}
+      </DialogFooter>
+    </>
   )
 }

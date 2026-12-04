@@ -4,11 +4,12 @@ import { createRootRouteWithContext, HeadContent, Outlet, Scripts, ScriptOnce } 
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import type { ReactNode } from 'react'
-import { GantryMark } from '../components/icons'
-import { Toaster } from '../components/toast'
-import { TargetContext } from '../lib/context'
-import { themeScript } from '../lib/theme'
-import { resolveTarget } from '../server/target'
+import { GantryMark } from '@/components/brand'
+import { Toaster } from '@/components/ui/sonner'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { TargetContext } from '@/lib/context'
+import { themeScript } from '@/lib/theme'
+import { resolveTarget } from '@/server/target'
 import css from '../styles.css?url'
 
 const getTarget = createServerFn().handler(() => resolveTarget(getRequest()))
@@ -33,7 +34,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   component: Root,
   notFoundComponent: () => (
     <Centered title="Page not found">
-      <a className="text-accent-text hover:underline" href="/">
+      <a className="text-sm text-primary-text hover:underline" href="/">
         Go to the dashboard
       </a>
     </Centered>
@@ -61,15 +62,17 @@ function Root() {
   if (!resolved.ok) {
     return (
       <Centered title="This dashboard is not connected to a Gantry server">
-        <p className="text-[13px] text-muted">{resolved.error}</p>
+        <p className="text-sm text-muted-foreground">{resolved.error}</p>
       </Centered>
     )
   }
   return (
     <TargetContext.Provider value={resolved.target}>
       <QueryClientProvider client={queryClient}>
-        <Outlet />
-        <Toaster />
+        <TooltipProvider delay={400}>
+          <Outlet />
+          <Toaster position="bottom-right" />
+        </TooltipProvider>
       </QueryClientProvider>
     </TargetContext.Provider>
   )
@@ -79,9 +82,7 @@ export function Centered({ title, children }: { title: ReactNode; children?: Rea
   return (
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
-        <span className="text-fg">
-          <GantryMark size={28} />
-        </span>
+        <GantryMark size={28} />
         <h1 className="text-base font-semibold">{title}</h1>
         {children}
       </div>

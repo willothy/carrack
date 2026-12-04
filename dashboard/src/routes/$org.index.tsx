@@ -1,16 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { BoxesIcon, PlusIcon } from 'lucide-react'
 import { useId, useState } from 'react'
-import { Dialog } from '../components/dialog'
-import { BoxIcon, PlusIcon } from '../components/icons'
-import { FormatBadge, formatNames, VisibilityLabel } from '../components/registry'
-import { EmptyState, ErrorState, InlineError, PageHeader, SkeletonRows } from '../components/states'
-import { RelativeTime } from '../components/time'
-import { toast } from '../components/toast'
-import { Button, Field, Input, Segmented, Table, Td, Th } from '../components/ui'
-import type { RegistryFormat, Visibility } from '../lib/api'
-import { useOrg } from '../lib/context'
-import { queries } from '../lib/queries'
+import { Choice } from '@/components/choice'
+import { FormatBadge, formatNames, VisibilityLabel } from '@/components/registry'
+import { EmptyState, ErrorState, InlineError, PageHeader, SkeletonRows } from '@/components/states'
+import { RelativeTime } from '@/components/time'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import type { RegistryFormat, Visibility } from '@/lib/api'
+import { useOrg } from '@/lib/context'
+import { queries } from '@/lib/queries'
+import { toast } from 'sonner'
 
 export const Route = createFileRoute('/$org/')({
   head: () => ({ meta: [{ title: 'Registries · Gantry' }] }),
@@ -20,13 +25,7 @@ export const Route = createFileRoute('/$org/')({
 function Registries() {
   const scope = useOrg()
   const registries = useQuery(queries.registries(scope))
-  const [creating, setCreating] = useState(false)
-  const create = scope.isAdmin && (
-    <Button variant="primary" onClick={() => setCreating(true)}>
-      <PlusIcon size={14} />
-      New registry
-    </Button>
-  )
+  const create = scope.isAdmin && <CreateRegistry />
 
   return (
     <>
@@ -36,58 +35,54 @@ function Registries() {
       ) : registries.isError ? (
         <ErrorState error={registries.error} retry={() => registries.refetch()} />
       ) : registries.data.length === 0 ? (
-        <EmptyState icon={<BoxIcon size={18} />} title="No registries yet" action={create}>
+        <EmptyState icon={<BoxesIcon />} title="No registries yet" action={create}>
           {scope.isAdmin ? 'Create a registry for container images, npm packages, or crates.' : 'An org administrator can create one.'}
         </EmptyState>
       ) : (
         <Table>
-          <thead>
-            <tr>
-              <Th>Name</Th>
-              <Th>Format</Th>
-              <Th>Visibility</Th>
-              <Th className="text-right">Created</Th>
-            </tr>
-          </thead>
-          <tbody>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Format</TableHead>
+              <TableHead>Visibility</TableHead>
+              <TableHead className="text-right">Created</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {registries.data.map((registry) => (
-              <tr key={registry.id} className="transition-colors duration-100 hover:bg-hover/60">
-                <Td>
-                  <Link
-                    to="/$org/registries/$registry"
-                    params={{ org: scope.org.slug, registry: registry.slug }}
-                    className="flex flex-col py-1 outline-offset-4"
-                  >
-                    <span className="font-medium text-fg">{registry.slug}</span>
-                    {registry.description && <span className="text-xs text-muted">{registry.description}</span>}
+              <TableRow key={registry.id}>
+                <TableCell>
+                  <Link to="/$org/registries/$registry" params={{ org: scope.org.slug, registry: registry.slug }} className="flex flex-col py-0.5 outline-offset-4">
+                    <span className="font-medium">{registry.slug}</span>
+                    {registry.description && <span className="text-xs text-muted-foreground">{registry.description}</span>}
                   </Link>
-                </Td>
-                <Td>
+                </TableCell>
+                <TableCell>
                   <FormatBadge format={registry.format} />
-                </Td>
-                <Td>
+                </TableCell>
+                <TableCell>
                   <VisibilityLabel visibility={registry.visibility} />
-                </Td>
-                <Td className="text-right text-muted">
+                </TableCell>
+                <TableCell className="text-right text-muted-foreground">
                   <RelativeTime iso={registry.created_at} />
-                </Td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
+          </TableBody>
         </Table>
       )}
-      <CreateRegistry open={creating} onOpenChange={setCreating} />
     </>
   )
 }
 
 const slugPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
-function CreateRegistry({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function CreateRegistry() {
   const scope = useOrg()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const ids = { slug: useId(), description: useId() }
+  const [open, setOpen] = useState(false)
   const [slug, setSlug] = useState('')
   const [format, setFormat] = useState<RegistryFormat>('oci')
   const [visibility, setVisibility] = useState<Visibility>('private')
@@ -99,7 +94,7 @@ function CreateRegistry({ open, onOpenChange }: { open: boolean; onOpenChange: (
     onSuccess: async (registry) => {
       await queryClient.invalidateQueries({ queryKey: queries.registries(scope).queryKey })
       toast(`Created ${registry.slug}`)
-      onOpenChange(false)
+      setOpen(false)
       navigate({ to: '/$org/registries/$registry', params: { org: scope.org.slug, registry: registry.slug }, search: { tab: 'setup' } })
     },
   })
@@ -108,59 +103,76 @@ function CreateRegistry({ open, onOpenChange }: { open: boolean; onOpenChange: (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        onOpenChange(next)
+        setOpen(next)
         if (!next) {
           setSlug('')
           setDescription('')
           mutation.reset()
         }
       }}
-      title="New registry"
-      description="Choose a format; it cannot change later."
-      footer={
-        <>
-          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button variant="primary" type="submit" form="create-registry" pending={mutation.isPending} disabled={!slug || slugInvalid}>
+    >
+      <DialogTrigger render={<Button />}>
+        <PlusIcon />
+        New registry
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>New registry</DialogTitle>
+          <DialogDescription>Choose a format; it cannot change later.</DialogDescription>
+        </DialogHeader>
+        <form
+          id="create-registry"
+          className="flex flex-col gap-5"
+          onSubmit={(event) => {
+            event.preventDefault()
+            mutation.mutate()
+          }}
+        >
+          <Field data-invalid={slugInvalid || undefined}>
+            <FieldLabel htmlFor={ids.slug}>Name</FieldLabel>
+            <Input id={ids.slug} value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="containers" autoFocus spellCheck={false} aria-invalid={slugInvalid || undefined} className="font-mono" />
+            {slugInvalid ? (
+              <FieldError>Use 1-63 lowercase letters, digits, or inner dashes.</FieldError>
+            ) : (
+              <FieldDescription>Lowercase letters, digits, and inner dashes. It appears in every client URL.</FieldDescription>
+            )}
+          </Field>
+          <Field>
+            <FieldLabel>Format</FieldLabel>
+            <Choice label="Format" value={format} onChange={setFormat} options={(['oci', 'npm', 'cargo'] as const).map((f) => ({ value: f, label: formatNames[f] }))} />
+          </Field>
+          <Field>
+            <FieldLabel>Visibility</FieldLabel>
+            <Choice
+              label="Visibility"
+              value={visibility}
+              onChange={setVisibility}
+              options={[
+                { value: 'private', label: 'Private' },
+                { value: 'public', label: 'Public' },
+              ]}
+            />
+            <FieldDescription>
+              {visibility === 'public' ? 'Anyone can pull without a token. Publishing still needs one.' : 'Only tokens with a grant on this registry can read it.'}
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={ids.description}>Description</FieldLabel>
+            <Input id={ids.description} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Service images" />
+            <FieldDescription>Optional.</FieldDescription>
+          </Field>
+          <InlineError error={mutation.error} />
+        </form>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button type="submit" form="create-registry" disabled={mutation.isPending || !slug || slugInvalid}>
+            {mutation.isPending && <Spinner />}
             Create registry
           </Button>
-        </>
-      }
-    >
-      <form
-        id="create-registry"
-        className="flex flex-col gap-4"
-        onSubmit={(event) => {
-          event.preventDefault()
-          mutation.mutate()
-        }}
-      >
-        <Field label="Name" htmlFor={ids.slug} hint="Lowercase letters, digits, and inner dashes. It appears in every client URL." error={slugInvalid && 'Use 1-63 lowercase letters, digits, or inner dashes.'}>
-          <Input id={ids.slug} value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="containers" autoFocus spellCheck={false} aria-invalid={slugInvalid || undefined} className="font-mono" />
-        </Field>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium">Format</span>
-          <Segmented label="Format" value={format} onChange={setFormat} options={(['oci', 'npm', 'cargo'] as const).map((f) => ({ value: f, label: formatNames[f] }))} />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium">Visibility</span>
-          <Segmented
-            label="Visibility"
-            value={visibility}
-            onChange={setVisibility}
-            options={[
-              { value: 'private', label: 'Private' },
-              { value: 'public', label: 'Public' },
-            ]}
-          />
-          <p className="text-xs text-muted">
-            {visibility === 'public' ? 'Anyone can pull without a token. Publishing still needs one.' : 'Only tokens with a grant on this registry can read it.'}
-          </p>
-        </div>
-        <Field label="Description" htmlFor={ids.description} hint="Optional.">
-          <Input id={ids.description} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Service images" />
-        </Field>
-        <InlineError error={mutation.error} />
-      </form>
+        </DialogFooter>
+      </DialogContent>
     </Dialog>
   )
 }

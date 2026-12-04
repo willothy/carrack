@@ -1,7 +1,12 @@
+import { PlusIcon, XIcon } from 'lucide-react'
 import { useId } from 'react'
-import { type Action, actions, type Grant, isOrgAdminGrant } from '../lib/api'
-import { PlusIcon, XIcon } from './icons'
-import { Badge, Button, Checkbox, Input, Mono } from './ui'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { type Action, actions, type Grant, isOrgAdminGrant } from '@/lib/api'
+import { Mono } from './copy'
 
 const actionHelp: Record<Action, string> = {
   read: 'Pull and read metadata',
@@ -25,52 +30,53 @@ export function GrantsEditor({ value, onChange, registries = [] }: { value: Gran
         ))}
       </datalist>
       {value.map((grant, index) => (
-        <fieldset key={index} className="flex flex-col gap-2.5 rounded-md border border-line bg-sunken/60 p-3">
+        <fieldset key={index} className="flex flex-col gap-3 rounded-lg border bg-muted/40 p-3">
           <legend className="sr-only">Grant {index + 1}</legend>
           <div className="flex items-end gap-2">
-            <label className="flex flex-1 flex-col gap-1">
-              <span className="text-xs text-muted">Registries</span>
-              <Input value={grant.registries} list={listId} onChange={(e) => update(index, { registries: e.target.value })} className="font-mono" spellCheck={false} />
-            </label>
-            <label className="flex flex-1 flex-col gap-1">
-              <span className="text-xs text-muted">Packages</span>
-              <Input value={grant.packages} onChange={(e) => update(index, { packages: e.target.value })} className="font-mono" spellCheck={false} />
-            </label>
-            <button
-              type="button"
+            <Label className="flex flex-1 flex-col items-stretch gap-1.5 font-normal">
+              <span className="text-xs text-muted-foreground">Registries</span>
+              <Input value={grant.registries} list={listId} onChange={(e) => update(index, { registries: e.target.value })} className="bg-card font-mono" spellCheck={false} />
+            </Label>
+            <Label className="flex flex-1 flex-col items-stretch gap-1.5 font-normal">
+              <span className="text-xs text-muted-foreground">Packages</span>
+              <Input value={grant.packages} onChange={(e) => update(index, { packages: e.target.value })} className="bg-card font-mono" spellCheck={false} />
+            </Label>
+            <Button
+              variant="ghost"
+              size="icon"
               aria-label={`Remove grant ${index + 1}`}
               disabled={value.length === 1}
               onClick={() => onChange(value.filter((_, i) => i !== index))}
-              className="grid size-8 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-fg disabled:opacity-30"
+              className="text-muted-foreground"
             >
-              <XIcon size={14} />
-            </button>
+              <XIcon />
+            </Button>
           </div>
-          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
             {actions.map((action) => (
-              <Checkbox
-                key={action}
-                label={action}
-                title={actionHelp[action]}
-                checked={grant.actions.includes(action)}
-                onChange={(e) =>
-                  update(index, {
-                    actions: e.target.checked ? actions.filter((a) => a === action || grant.actions.includes(a)) : grant.actions.filter((a) => a !== action),
-                  })
-                }
-              />
+              <Label key={action} title={actionHelp[action]} className="font-normal">
+                <Checkbox
+                  checked={grant.actions.includes(action)}
+                  onCheckedChange={(checked) =>
+                    update(index, {
+                      actions: checked ? actions.filter((a) => a === action || grant.actions.includes(a)) : grant.actions.filter((a) => a !== action),
+                    })
+                  }
+                />
+                {action}
+              </Label>
             ))}
           </div>
           {isOrgAdminGrant(grant) && <p className="text-xs text-warning">Admin on every registry and package administers the whole org.</p>}
         </fieldset>
       ))}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Button size="sm" variant="ghost" onClick={() => onChange([...value, emptyGrant()])}>
-          <PlusIcon size={14} />
+          <PlusIcon />
           Add grant
         </Button>
-        <span className="text-xs text-subtle">
-          <Mono>*</Mono> matches any run of characters, so <Mono>team-*</Mono> covers <Mono>team-api</Mono>
+        <span className="text-xs text-muted-foreground">
+          <Mono className="text-xs">*</Mono> matches any run of characters, so <Mono className="text-xs">team-*</Mono> covers <Mono className="text-xs">team-api</Mono>
         </span>
       </div>
     </div>
@@ -85,17 +91,17 @@ export function grantsError(grants: Grant[]): string | null {
 }
 
 export function GrantSummary({ grants }: { grants: Grant[] }) {
-  if (grants.some(isOrgAdminGrant)) return <Badge tone="accent">Org admin</Badge>
+  if (grants.some(isOrgAdminGrant)) return <Badge variant="info">Org admin</Badge>
   return (
     <div className="flex flex-col gap-1">
       {grants.map((g, i) => (
         <div key={i} className="flex items-center gap-2 whitespace-nowrap">
-          <Mono className="text-fg">
+          <Mono>
             {g.registries}
             <span className="text-subtle">/</span>
             {g.packages}
           </Mono>
-          <span className="text-xs text-muted">{g.actions.join(', ')}</span>
+          <span className="text-xs text-muted-foreground">{g.actions.join(', ')}</span>
         </div>
       ))}
     </div>
