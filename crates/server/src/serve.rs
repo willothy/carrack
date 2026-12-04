@@ -35,7 +35,11 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let (bucket, storage_location) = storage::open(&storage_url)?;
     let (meta, meta_location) = meta::open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let gantry = Arc::new(Gantry::new(meta, BlobStore::new(bucket), config).await?);
+    let mut gantry = Gantry::new(meta, BlobStore::new(bucket), config).await?;
+    if let Some(key) = &args.encryption_key {
+        gantry = gantry.with_encryption_key(key.clone());
+    }
+    let gantry = Arc::new(gantry);
     if let Some(token) = &args.bootstrap_token {
         gantry.ensure_bootstrap_token(token).await?;
     }

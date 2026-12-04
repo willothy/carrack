@@ -4,12 +4,14 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use gantry_core::{
     Error,
     auth::Action,
-    model::{Registry, RegistryFormat, Visibility, new_id, validate_slug},
+    gc::Period,
+    model::{Registry, RegistryFormat, Upstream, Visibility, new_id, validate_slug},
 };
+use url::Url;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -38,6 +40,41 @@ struct CreateRegistry {
     #[serde(default)]
     visibility: Visibility,
     description: Option<String>,
+    upstream: Option<CreateUpstream>,
+}
+
+/// Makes the registry a pull-through cache of `url`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateUpstream {
+    url: String,
+    username: Option<String>,
+    password: Option<String>,
+    ttl: Option<Period>,
+}
+
+/// How long cached tags, packuments, and index files are served before they
+/// are revalidated, unless the registry sets its own.
+const DEFAULT_TTL: TimeDelta = TimeDelta::minutes(5);
+
+fn upstream(state: &ApiState, registry_id: &str, body: CreateUpstream) -> Result<Upstream, Error> {
+    let url: Url =
+        body.url.parse().map_err(|err| Error::invalid(format!("upstream url {:?} is not a URL: {err}", body.url)))?;
+    if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
+        return Err(Error::invalid("the upstream url must be an http or https URL without a query or fragment"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::invalid("put upstream credentials in username and password, not in the url"));
+    }
+    if body.username.is_some() && body.password.is_none() {
+        return Err(Error::invalid("an upstream username needs a password"));
+    }
+    let ttl = body.ttl.unwrap_or(Period(DEFAULT_TTL));
+    if ttl.0 < TimeDelta::zero() {
+        return Err(Error::invalid("the upstream ttl cannot be negative"));
+    }
+    let password = body.password.map(|password| state.gantry.upstream.seal(registry_id, &password)).transpose()?;
+    Ok(Upstream { url: url.as_str().trim_end_matches('/').to_owned(), username: body.username, password, ttl })
 }
 
 async fn create(
@@ -51,20 +88,23 @@ async fn create(
     if !state.formats.contains(&body.format) {
         return Err(Error::invalid(format!("this server does not serve {} registries yet", body.format)).into());
     }
+    let id = new_id();
+    let upstream = body.upstream.map(|upstream| self::upstream(&state, &id, upstream)).transpose()?;
     let registry = Registry {
-        id: new_id(),
+        id,
         org_id: org.id.clone(),
         slug: body.slug,
         format: body.format,
         visibility: body.visibility,
         description: body.description,
         created_at: Utc::now(),
+        upstream,
     };
     let audit = ctx.audit(
         Some(&org.id),
         "registry.create",
         format!("{}/{}", org.slug, registry.slug),
-        json!({ "format": registry.format, "visibility": registry.visibility }),
+        json!({ "format": registry.format, "visibility": registry.visibility, "upstream": registry.upstream }),
     );
     state.gantry.meta.create_registry(&registry, &audit).await?;
     Ok((StatusCode::CREATED, Json(registry)))
