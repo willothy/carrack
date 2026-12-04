@@ -58,6 +58,17 @@ pub struct ServeArgs {
     /// Auth token for the Turso Cloud database; TURSO_AUTH_TOKEN also works.
     #[arg(long, env = "GANTRY_TURSO_AUTH_TOKEN", hide_env_values = true)]
     pub turso_auth_token: Option<String>,
+    /// Make the embedded database durable in object storage: `bucket` keeps
+    /// a change log under meta/ in the storage bucket, or give a storage URL
+    /// of its own. Every write is in the log before it is acknowledged, and
+    /// an empty data directory is restored from it. Only one replica may
+    /// write to a log (a second is fenced); not with Postgres or Turso Cloud.
+    #[arg(long, env = "GANTRY_META_LOG")]
+    pub meta_log: Option<String>,
+    /// Snapshot the metadata log after this many segments (one per write),
+    /// deleting the segments the snapshot covers.
+    #[arg(long, env = "GANTRY_META_LOG_SNAPSHOT_EVERY", default_value_t = 1000)]
+    pub meta_log_snapshot_every: u64,
     /// Where blobs live: s3://bucket/prefix, gs://bucket/prefix,
     /// az://container/prefix, file:///path, or memory://. Defaults to
     /// <data-dir>/objects on local disk. Cloud credentials come from the usual
