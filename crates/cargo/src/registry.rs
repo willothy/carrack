@@ -74,7 +74,8 @@ impl Access {
             Some(package) => format!("crate `{package}` in {}/{}", self.org, self.registry.slug),
             None => format!("registry {}/{}", self.org, self.registry.slug),
         };
-        Err(CargoError::new(StatusCode::FORBIDDEN, format!("this token cannot {action:?} {target}").to_lowercase()))
+        let action = format!("{action:?}").to_lowercase();
+        Err(CargoError::new(StatusCode::FORBIDDEN, format!("this token cannot {action} {target}")))
     }
 
     /// Finds a crate by name the way crates.io does, ignoring case and treating
