@@ -1,0 +1,5 @@
+# turso_core 0.8.4 does not compile on Rust 1.100 (its allocator code trips a
+# std type change); stay on 1.98 until turso ships a fix.
+[toolchain]
+channel = "1.98"
+components = ["clippy", "rustfmt"]
