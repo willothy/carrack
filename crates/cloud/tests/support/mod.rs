@@ -58,6 +58,8 @@ pub struct Options {
     pub google: Option<Google>,
     /// Ranges outbound requests may reach; loopback by default.
     pub outbound: Option<Vec<ipnet::IpNet>>,
+    /// The hosted server's URL; `PRIMARY_API` by default.
+    pub primary_api: Option<String>,
 }
 
 pub async fn cloud(options: Options) -> Option<TestCloud> {
@@ -71,6 +73,7 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let outbox = Arc::new(Mutex::new(Vec::new()));
     let dns = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let primary_api = options.primary_api.unwrap_or_else(|| PRIMARY_API.to_owned());
     let outbound = options.outbound.unwrap_or_else(|| vec!["127.0.0.0/8".parse().unwrap()]);
     let config = Config {
         public_url: base.parse().unwrap(),
@@ -82,8 +85,8 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         outbound: gantry_outbound::Policy::new(outbound),
         primary_host: Some("app.gantry.test".into()),
         primary_server: Some(PrimaryServer {
-            api_url: PRIMARY_API.parse().unwrap(),
-            registry_url: PRIMARY_API.parse().unwrap(),
+            api_url: primary_api.parse().unwrap(),
+            registry_url: primary_api.parse().unwrap(),
             client_id: PRIMARY_CLIENT.into(),
             client_secret: PRIMARY_SECRET.into(),
         }),
