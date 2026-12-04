@@ -26,7 +26,7 @@ flowchart LR
 
 | Crate | Role |
 | --- | --- |
-| `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
+| `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait, encryption at rest, and what pull-through caches share (`upstream`) |
 | `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally synced to Turso Cloud |
 | `gantry-meta-postgres` | `MetaStore` on Postgres, for several replicas |
 | `gantry-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
@@ -41,7 +41,8 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 ## Package model
 
 - An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`) and a visibility
-  (`private` or `public`, where public allows anonymous reads).
+  (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
+  pull-through cache (below): hosted registries take publishes, caches take none.
 - A **package** is a named thing in a registry: an OCI repository, an npm package, a crate.
 - A **version** is one immutable publish. `version` is the format's identifier (semver for npm and cargo, the
   manifest digest for OCI), `digest` the content digest of its primary artifact, and `metadata` the
@@ -73,6 +74,7 @@ Every blob row and every package link (`package_blobs`) carries a `referenced_at
 by `publish` (for the version's digest and refs), and by `touch_blob_links`. A blob is **live** when
 
 - any version, in any registry, has it as its digest or among its refs (`version_refs`), or
+- a pull-through cache's upstream entry names it (a cached packument or index file), or
 - any package link to it was referenced within the grace period (`GANTRY_GC_GRACE`, default 24h), or
 - its own `referenced_at` is within the grace period.
 
@@ -378,13 +380,75 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 - There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
 - Search matches substrings of crate names.
 
+## Pull-through caches
+
+A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
+keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), or a cargo
+sparse index (crates.io). Access control is the same as any registry's; protocol writes (push, publish, yank,
+dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
+`GANTRY_ENCRYPTION_KEY` (AES-256-GCM, bound to the registry id) and the API only reports `has_password`.
+
+What a cache keeps falls in two kinds:
+
+- **Immutable content** becomes ordinary blobs and versions the first time a client asks for it, so the
+  dashboard, retention, and GC treat it like anything published: OCI manifests by digest (versions keyed by
+  digest, as for a push) and layers (blobs linked to the repository), npm tarballs (a version whose metadata is
+  the upstream's version manifest), and `.crate` files (a version whose metadata is the upstream's index line).
+  Each newly cached version is one `version.cache` audit event in the org's chain, actor `system`, naming the
+  upstream.
+- **Mutable upstream state** is an *upstream entry* (`MetaStore::upstream_entry`, `put_upstream_entry`): per
+  registry and key, the digest the upstream last answered with, its `ETag`, and when. npm packuments (one entry
+  per package and form, abbreviated or full) and cargo index files and `config.json` are stored as blobs the
+  entry names; an OCI tag's entry names the manifest it resolved to. Entries are not audited (they record what
+  the upstream said, not a change anyone made); moving a cached OCI tag is (`tag.cache`).
+
+| Request | Cached and younger than the TTL | Otherwise |
+| --- | --- | --- |
+| OCI manifest by tag | served (`hit`) | `HEAD` upstream (Docker Hub does not count it against pull limits); a new digest is fetched by digest, verified, published, and the tag moved |
+| OCI manifest by digest, blob | served forever | fetched, verified against the digest, cached |
+| npm packument | served | `GET` with `If-None-Match`; a 304 only refreshes the entry |
+| npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
+| cargo index file | served | `GET` with `If-None-Match` |
+| `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
+
+The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
+`x-gantry-cache: hit | miss | revalidated | stale`.
+
+- **Verification before visibility.** Fetched content streams into an upload part while it is hashed
+  (`BlobStore::write_checked`); only once the digest (and npm's `integrity`/`shasum`, hashed alongside) verifies
+  is it moved into `blobs/` and linked or published. The client that started the fetch receives the bytes as they
+  arrive, but the last chunk is held back until verification and recording succeed; otherwise the response is cut
+  off, so a client never receives a complete, unverified blob. Manifests are small and verified before anything
+  is stored.
+- **One fetch per object.** Concurrent requests for the same uncached object (per registry) share one upstream
+  fetch (`Upstreams::single_flight`). The fetch runs as its own task, so it completes even if the client that
+  started it disconnects; the others wait for it and are served from the store. This is per replica: replicas
+  sharing a database may each fetch an object once, and publishing the same version twice is idempotent.
+- **Upstream down.** A network error, 5xx, 429, or refused credentials is an upstream failure. Cached tags,
+  packuments, and index files are then served past their TTL with `x-gantry-cache: stale` (and a warning in the
+  log); with no document cached, npm and cargo fall back to a document built from the versions cached so far.
+  Anything else fails with 502. An upstream 404 is a 404.
+- **Docker Hub.** `docker.io`, `index.docker.io`, and `registry-1.docker.io` all mean the registry host, and
+  single-component names get the `library/` prefix, so `acme/hub/alpine` and `acme/hub/library/alpine` are the
+  same image (two packages). Requests answer the upstream's `WWW-Authenticate` challenge: a bearer token from its
+  realm, anonymously or with the registry's credentials as Basic auth, cached for its `expires_in`; or Basic
+  credentials directly. npm upstreams get `Basic` when a username is set and `Bearer` otherwise; cargo
+  upstreams get the bare token, as cargo sends it. Credentials go only to the upstream's own origin, not to a
+  tarball or `dl` host on another one.
+- **Indexes.** A client pulls an image index before the platform manifest it picks, and fetching every platform
+  would spend Docker Hub's pull limit, so a cached index refers (`manifest` refs) only to the platform
+  manifests already cached. Retention therefore judges later-cached platform manifests as roots; a pruned one is
+  fetched again on its next pull.
+- **Retention** applies to caches as to any registry. Cached npm and cargo versions carry no dist-tags, so
+  `keep_latest` and `max_age` decide; a deleted version is fetched again the next time it is asked for.
+
 ## Management API
 
 All under `/api/v1`, authenticated with an API token or a session. Browsers on `GANTRY_DASHBOARD_ORIGINS` may call
 it (and `/auth`) cross-origin.
 
 - `GET /me`, `GET|POST /orgs`, `GET /orgs/{org}`
-- `GET|POST /orgs/{org}/registries`, `GET|DELETE /orgs/{org}/registries/{registry}`
+- `GET|POST /orgs/{org}/registries` (`upstream` makes a pull-through cache), `GET|DELETE /orgs/{org}/registries/{registry}`
 - `GET /orgs/{org}/registries/{registry}/packages`, then `/{package}` (URL-encode slashes), `/versions`,
   `/versions/{version}`, `/tags`
 - `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
@@ -407,5 +471,5 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, 
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
-5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync); then upstream caching
-   proxies, SCIM, SAML, webhooks
+5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync)
+6. Pull-through caches for OCI registries, npm, and cargo (this phase); then SCIM, SAML, webhooks
