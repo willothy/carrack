@@ -56,3 +56,27 @@ export async function pushUntagged(request: APIRequestContext, repo: string): Pr
   expect((await request.delete(`${gantry}/v2/acme/containers/${repo}/manifests/${tag}`, { headers })).status()).toBe(202)
   return digest(manifest)
 }
+
+/** The cloud-mode dashboard and the stand-ins from e2e/stand-in.ts (or the real cloud, when pointed at it). */
+export const cloudDashboardPort = process.env.DASHBOARD_CLOUD_PORT ?? '3481'
+export const cloudApi = process.env.GANTRY_CLOUD_URL ?? `http://localhost:${process.env.STANDIN_CLOUD_PORT ?? 5581}`
+export const hosted = `http://app.localhost:${cloudDashboardPort}`
+export const linked = (slug = 'umbrella') => `http://${slug}.gantry.localhost:${cloudDashboardPort}`
+export const unique = (prefix: string) => `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
+
+/** Signs in through Gantry Cloud from a cloud-mode dashboard and lands on the org picker. */
+export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com') {
+  await page.goto(`${base}/sign-in`)
+  const button = page.getByRole('button', { name: 'Sign in with Gantry Cloud' })
+  // A click before hydration is lost, so retry until the page leaves sign-in.
+  await expect(async () => {
+    await button.click({ timeout: 1000 })
+    await expect(page).not.toHaveURL(/\/sign-in/, { timeout: 1000 })
+  }).toPass()
+  const email_ = page.getByLabel('Email')
+  if (await email_.isVisible().catch(() => false)) {
+    await email_.fill(email)
+    await page.getByRole('button', { name: 'Continue' }).click()
+  }
+  await expect(page).toHaveURL(`${base}/orgs`)
+}

@@ -1,0 +1,167 @@
+import { expect, test } from '@playwright/test'
+import { cloudApi, cloudSignIn, hosted, linked, unique } from './support'
+
+/**
+ * The hosted and linked shapes from handoffs/cloud-contract.md, against e2e/stand-in.ts: target resolution by host,
+ * one Gantry Cloud sign-in for every org, invitations, auto-join domains, org creation, and registering a
+ * self-hosted server from the Self-host area.
+ */
+
+test.describe('target resolution', () => {
+  test('an unknown host gets a clear page and a 404', async ({ page }) => {
+    const response = await page.goto(`${linked('nobody-here')}/`)
+    expect(response?.status()).toBe(404)
+    await expect(page.getByRole('heading', { name: 'There is no workspace here' })).toBeVisible()
+    await expect(page.getByText('nobody-here.gantry.localhost')).toBeVisible()
+    await expect(page.getByRole('link', { name: /Go to app\.localhost/ })).toHaveAttribute('href', hosted)
+  })
+
+  test('the CSP allows only the resolved server, plus the cloud on the primary host', async ({ request }) => {
+    const primary = await request.get(`${hosted}/sign-in`, { headers: { accept: 'text/html' } })
+    const tenant = await request.get(`${linked()}/sign-in`, { headers: { accept: 'text/html' } })
+    const policy = (csp: string | undefined) => csp?.split('; ').find((d) => d.startsWith('connect-src'))
+    // The dev server sends no CSP; run against a production build to check it.
+    test.skip(!primary.headers()['content-security-policy'], 'no CSP outside production builds')
+    const primaryConnect = policy(primary.headers()['content-security-policy'])!
+    const tenantConnect = policy(tenant.headers()['content-security-policy'])!
+    const servers = (await (await request.get(`${cloudApi}/v1/primary`)).json()) as { api_url: string }
+    const umbrella = (await (await request.get(`${cloudApi}/v1/tenants/umbrella`)).json()) as { api_url: string }
+    expect(primaryConnect).toBe(`connect-src 'self' ${new URL(servers.api_url).origin} ${new URL(cloudApi).origin}`)
+    expect(tenantConnect).toBe(`connect-src 'self' ${new URL(umbrella.api_url).origin}`)
+  })
+})
+
+test.describe('hosted', () => {
+  test('one sign-in covers every org, and switching orgs never signs in again', async ({ page }) => {
+    await cloudSignIn(page, hosted)
+    await expect(page.getByRole('heading', { name: 'Choose an organization' })).toBeVisible()
+    await expect(page.getByRole('link', { name: /Acme Inc\./ })).toBeVisible()
+    await expect(page.getByRole('link', { name: /Globex/ })).toBeVisible()
+
+    await page.getByRole('link', { name: /Acme Inc\./ }).click()
+    await expect(page).toHaveURL(`${hosted}/acme`)
+    await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Single sign-on' })).toHaveCount(0)
+
+    const requests: string[] = []
+    page.on('request', (r) => r.isNavigationRequest() && requests.push(r.url()))
+    await page.getByRole('button', { name: /Acme Inc\./ }).click()
+    await page.getByRole('menuitem', { name: /Globex/ }).click()
+    await expect(page).toHaveURL(`${hosted}/globex`)
+    await expect(page.getByRole('button', { name: /Globex/ })).toContainText('Member')
+    expect(requests.filter((url) => !url.startsWith(hosted))).toEqual([])
+  })
+
+  test('accepts an invitation and creates an org', async ({ page }) => {
+    await cloudSignIn(page, hosted)
+    const invitation = page.getByRole('listitem').filter({ hasText: 'invited you' }).filter({ hasText: 'Initech' })
+    await expect(invitation).toContainText('Bill invited you as a member')
+    await invitation.getByRole('button', { name: 'Accept the invitation to Initech' }).click()
+    await expect(page).toHaveURL(`${hosted}/initech`)
+
+    const slug = unique('org')
+    await page.goto(`${hosted}/orgs`)
+    await page.getByRole('button', { name: 'Create an org' }).click()
+    await page.getByLabel('Name', { exact: true }).fill(`Org ${slug}`)
+    await expect(page.getByLabel('Short name')).toHaveValue(`org-${slug}`)
+    await page.getByRole('button', { name: 'Create organization' }).click()
+    await expect(page).toHaveURL(`${hosted}/org-${slug}`)
+    await expect(page.getByRole('button', { name: new RegExp(`Org ${slug}`) })).toContainText('Administrator')
+  })
+
+  test('org admins invite people, revoke invitations, and set auto-join domains', async ({ page, browser }) => {
+    await cloudSignIn(page, hosted)
+    await page.goto(`${hosted}/acme/members`)
+    await page.getByRole('tab', { name: /Invitations/ }).click()
+
+    const email = `${unique('lin')}@example.com`
+    await page.getByRole('button', { name: 'Invite people' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Email').fill(email)
+    await dialog.getByRole('button', { name: 'Admin' }).click()
+    await dialog.getByRole('checkbox', { name: /Platform/ }).check()
+    await dialog.getByRole('button', { name: 'Send invitation' }).click()
+    const row = page.getByRole('row').filter({ hasText: email })
+    await expect(row).toContainText('Admin')
+    await expect(row).toContainText('platform')
+
+    const other = `${unique('rev')}@example.com`
+    await page.getByRole('button', { name: 'Invite people' }).click()
+    await page.getByRole('dialog').getByLabel('Email').fill(other)
+    await page.getByRole('dialog').getByRole('button', { name: 'Send invitation' }).click()
+    await page.getByRole('button', { name: `Revoke the invitation for ${other}` }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke invitation' }).click()
+    await expect(page.getByRole('row').filter({ hasText: other })).toHaveCount(0)
+
+    // The invited person signs in with their own Gantry Cloud account and accepts.
+    const invitee = await browser.newContext()
+    const invitedPage = await invitee.newPage()
+    await cloudSignIn(invitedPage, hosted, email)
+    await invitedPage.getByRole('button', { name: 'Accept the invitation to Acme Inc.' }).click()
+    await expect(invitedPage).toHaveURL(`${hosted}/acme`)
+    await expect(invitedPage.getByRole('button', { name: /Acme Inc\./ })).toContainText('Administrator')
+    await invitee.close()
+
+    const domain = `${unique('d')}.example`
+    await page.getByRole('tab', { name: 'Auto-join domains' }).click()
+    await page.getByPlaceholder('example.com').fill(domain)
+    await page.getByRole('button', { name: 'Add domain' }).click()
+    await expect(page.getByText(domain, { exact: true })).toBeVisible()
+
+    const joiner = await browser.newContext()
+    const joinerPage = await joiner.newPage()
+    await cloudSignIn(joinerPage, hosted, `sam@${domain}`)
+    await expect(joinerPage.getByRole('link', { name: /Acme Inc\./ })).toContainText('Member')
+    await joiner.close()
+
+    await page.getByRole('button', { name: `Remove ${domain}` }).click()
+    await expect(page.getByText(domain, { exact: true })).toHaveCount(0)
+  })
+
+  test('registers a self-hosted server and watches it go active', async ({ page, request }) => {
+    await cloudSignIn(page, hosted)
+    await page.getByRole('link', { name: 'Self-host' }).click()
+    await expect(page.getByRole('heading', { name: 'Self-host Gantry' })).toBeVisible()
+
+    const slug = unique('srv')
+    await page.getByRole('button', { name: 'Register a server' }).first().click()
+    await page.getByLabel('Name', { exact: true }).fill(`Server ${slug}`)
+    await page.getByRole('button', { name: 'Register', exact: true }).click()
+    await expect(page).toHaveURL(`${hosted}/self-host/server-${slug}`)
+
+    const token = await page.getByTestId('registration-token').inputValue()
+    expect(token).toMatch(/^gtr_/)
+    await page.getByLabel("Your server's public URL").fill('https://registry.example.com')
+    const snippet = page.locator('pre').filter({ hasText: 'docker run' })
+    await expect(snippet).toContainText(`GANTRY_CLOUD_REGISTRATION_TOKEN=${token}`)
+    await expect(snippet).toContainText(`GANTRY_CLOUD_URL=${new URL(cloudApi).origin}`)
+    await expect(snippet).toContainText('GANTRY_PUBLIC_URL=https://registry.example.com')
+    await expect(snippet).toContainText('GANTRY_ENCRYPTION_KEY=')
+    await expect(page.locator('[data-state="pending"]')).toBeVisible()
+
+    // What the customer's server does at its first start.
+    const tenantServer = (await (await request.get(`${cloudApi}/v1/tenants/umbrella`)).json()) as { api_url: string }
+    const registered = await request.post(`${cloudApi}/v1/servers/register`, { data: { registration_token: token, public_url: tenantServer.api_url } })
+    expect(registered.ok()).toBe(true)
+
+    await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 15_000 })
+    const open = page.getByRole('link', { name: 'Open dashboard' })
+    await expect(open).toHaveAttribute('href', linked(`server-${slug}`))
+    await open.click()
+    await expect(page.getByRole('heading', { name: `Sign in to Server ${slug}` })).toBeVisible()
+  })
+})
+
+test.describe('linked', () => {
+  test('signs in through Gantry Cloud and lists the server’s orgs, without org creation', async ({ page }) => {
+    await cloudSignIn(page, linked())
+    await expect(page.getByText('Organizations on localhost:')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Create an org' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Self-host' })).toHaveCount(0)
+    await page.getByRole('link', { name: /^Umbrella umbrella/ }).click()
+    await expect(page).toHaveURL(`${linked()}/umbrella`)
+    await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
+    await page.goto(`${linked()}/acme`)
+    await expect(page.getByRole('heading', { name: 'You are not a member of acme' })).toBeVisible()
+  })
+})
