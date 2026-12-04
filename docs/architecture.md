@@ -464,8 +464,7 @@ private network and read the answer back through the cache or an error message. 
   `token_endpoint`), and creating a trust policy resolve the URL and refuse it with 400 if it is not allowed, so
   the mistake shows up then rather than at the first pull or sign-in.
 
-A refused request is an upstream failure (502, or stale content for caches) and names the address and the
-setting
+A refused request is an upstream failure (502, or stale content for caches) and names the address and the setting
 that would allow it.
 
 ## Management API
