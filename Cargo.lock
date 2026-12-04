@@ -1324,28 +1324,33 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "futures",
  "gantry-core",
  "semver",
  "serde",
  "serde_json",
  "tracing",
+ "url",
 ]
 
 [[package]]
 name = "gantry-core"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "axum",
  "base64 0.22.1",
  "bytes",
  "chrono",
  "futures",
+ "gantry-outbound",
  "hex",
  "hmac 0.12.1",
  "ipnet",
  "object_store",
  "rand 0.9.5",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1410,9 +1415,11 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "futures",
  "gantry-core",
  "hex",
  "percent-encoding",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -1426,9 +1433,11 @@ name = "gantry-oci"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "gantry-core",
+ "reqwest",
  "serde",
  "serde_json",
  "tracing",
@@ -1441,6 +1450,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "gantry-outbound",
  "jsonwebtoken",
  "rand 0.9.5",
  "reqwest",
@@ -1454,10 +1464,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gantry-outbound"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "reqwest",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "gantry-server"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "axum",
  "base64 0.22.1",

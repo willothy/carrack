@@ -73,6 +73,7 @@ impl From<Error> for OciError {
             Error::Conflict(message) => Self::new(StatusCode::CONFLICT, "DENIED", message),
             Error::Unauthenticated => Self::unauthorized(),
             Error::Forbidden(_) => Self::denied(),
+            Error::Upstream(_) => Self::new(StatusCode::BAD_GATEWAY, "UNAVAILABLE", err.to_string()),
             Error::Storage(_) | Error::Database(_) | Error::Internal(_) => {
                 tracing::error!(error = %err, "registry request failed");
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN", "internal error")

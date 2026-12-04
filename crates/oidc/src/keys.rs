@@ -29,7 +29,7 @@ struct Keys {
 }
 
 impl Provider {
-    pub async fn discover(http: &reqwest::Client, issuer: &str) -> Result<Self> {
+    pub async fn discover(http: &gantry_outbound::Client, issuer: &str) -> Result<Self> {
         let metadata = discovery::fetch(http, issuer).await?;
         let set = fetch_keys(http, &metadata).await?;
         let now = Instant::now();
@@ -42,7 +42,7 @@ impl Provider {
 
     /// The key a token was signed with: by key id, or the only key when the
     /// token names none. Refetches the set once when the key is missing.
-    pub async fn key(&self, http: &reqwest::Client, kid: Option<&str>) -> Result<Jwk> {
+    pub async fn key(&self, http: &gantry_outbound::Client, kid: Option<&str>) -> Result<Jwk> {
         let mut keys = self.keys.lock().await;
         if let Some(key) = find(&keys.set, kid) {
             if keys.fetched_at.elapsed() < MAX_AGE {
@@ -70,9 +70,14 @@ fn find(set: &JwkSet, kid: Option<&str>) -> Option<Jwk> {
     }
 }
 
-async fn fetch_keys(http: &reqwest::Client, metadata: &Metadata) -> Result<JwkSet> {
+async fn fetch_keys(http: &gantry_outbound::Client, metadata: &Metadata) -> Result<JwkSet> {
     let issuer = &metadata.issuer;
-    let response = http.get(&metadata.jwks_uri).send().await.map_err(|e| OidcError::provider(issuer, e))?;
+    let response = http
+        .get(&metadata.jwks_uri)
+        .map_err(|e| OidcError::provider(issuer, e))?
+        .send()
+        .await
+        .map_err(|e| OidcError::provider(issuer, gantry_outbound::describe(e)))?;
     if !response.status().is_success() {
         return Err(OidcError::provider(issuer, format!("the key set returned {}", response.status())));
     }

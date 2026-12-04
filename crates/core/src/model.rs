@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Digest, Error, Result};
+use crate::{Digest, Error, Result, gc::Period};
 
 pub fn new_id() -> String {
     ulid::Ulid::new().to_string().to_lowercase()
@@ -111,6 +111,31 @@ pub struct Registry {
     pub visibility: Visibility,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Set for a pull-through cache: the registry serves what its upstream
+    /// has, caching it, and refuses publishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<Upstream>,
+}
+
+/// The registry a pull-through cache fetches from: an OCI registry's base URL
+/// (`https://registry-1.docker.io`), an npm registry
+/// (`https://registry.npmjs.org`), or a cargo sparse index
+/// (`https://index.crates.io`).
+#[derive(Clone, Debug, Serialize)]
+pub struct Upstream {
+    pub url: String,
+    pub username: Option<String>,
+    /// The password or token, sealed with `GANTRY_ENCRYPTION_KEY` and bound
+    /// to the registry id. Responses only say whether one is set.
+    #[serde(rename = "has_password", serialize_with = "is_set")]
+    pub password: Option<Vec<u8>>,
+    /// How long tags, packuments, and index files are served from the cache
+    /// before they are revalidated with the upstream.
+    pub ttl: Period,
+}
+
+fn is_set<S: serde::Serializer>(value: &Option<Vec<u8>>, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    serializer.serialize_bool(value.is_some())
 }
 
 #[derive(Clone, Debug, Serialize)]

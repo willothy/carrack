@@ -1,6 +1,5 @@
 pub mod api;
 mod auth;
-mod encryption;
 
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use gantry_oidc::Oidc;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use url::Url;
 
-pub use self::encryption::EncryptionKey;
+pub use gantry_core::encryption::EncryptionKey;
 
 /// Server settings beyond what the formats need.
 #[derive(Default)]
@@ -43,7 +42,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     let state = api::ApiState {
         gantry: gantry.clone(),
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
-        oidc: Arc::new(Oidc::default()),
+        oidc: Arc::new(Oidc::new(&gantry.outbound)),
         collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
         settings: Arc::new(settings),
     };

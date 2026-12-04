@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use clap::{Args, Parser, Subcommand};
 use gantry_core::gc::Period;
 use gantry_server::EncryptionKey;
+use ipnet::IpNet;
 use url::Url;
 
 #[derive(Parser)]
@@ -81,6 +82,11 @@ pub struct ServeArgs {
     /// (`openssl rand -base64 32`). Required to configure SSO.
     #[arg(long, env = "GANTRY_ENCRYPTION_KEY", hide_env_values = true)]
     pub encryption_key: Option<EncryptionKey>,
+    /// Comma-separated CIDRs that requests to user-configured URLs (upstreams,
+    /// OIDC issuers) may reach besides public addresses, such as an internal
+    /// Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none.
+    #[arg(long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
+    pub outbound_allow_cidrs: Vec<IpNet>,
     /// How often garbage collection runs, like 1h or 30m; 0 disables the
     /// schedule (POST /api/v1/gc still works).
     #[arg(long, env = "GANTRY_GC_INTERVAL", default_value = "1h")]

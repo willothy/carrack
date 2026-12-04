@@ -77,9 +77,13 @@ fn validate_grants(grants: &[Grant]) -> Result<(), ApiError> {
 }
 
 /// Issuers of SSO connections and trust policies are fetched over HTTP(S).
-fn validate_issuer(issuer: &str) -> Result<(), ApiError> {
+/// An issuer must be an http(s) URL Gantry may reach (see `gantry_outbound`).
+async fn validate_issuer(state: &ApiState, issuer: &str) -> Result<(), ApiError> {
     match url::Url::parse(issuer) {
-        Ok(url) if matches!(url.scheme(), "https" | "http") => Ok(()),
+        Ok(url) if matches!(url.scheme(), "https" | "http") => {
+            state.gantry.outbound.check_url(issuer).await.map_err(Error::invalid)?;
+            Ok(())
+        }
         _ => Err(Error::invalid("issuer must be an http(s) URL").into()),
     }
 }

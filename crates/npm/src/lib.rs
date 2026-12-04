@@ -9,10 +9,12 @@
 mod auth;
 mod dist_tags;
 mod error;
+mod integrity;
 mod names;
 mod packument;
 mod publish;
 mod tarballs;
+mod upstream;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -68,10 +70,22 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         if let Some(name) = route.package() {
             h.require(name, Action::Read)?;
         }
+        if let Some(upstream) = &registry.upstream
+            && parts.method != Method::GET
+            && route.package().is_some()
+        {
+            return Err(NpmError::forbidden(format!(
+                "{org}/{} is a read-only pull-through cache of {}; publish to a hosted registry",
+                registry.slug, upstream.url
+            )));
+        }
+        let proxy = registry.upstream.is_some();
         match (&parts.method, route) {
             (_, Route::Ping) => Ok(Json(json!({})).into_response()),
             (_, Route::Login) => Err(auth::login_unsupported(&gantry, org, &registry)),
             (&Method::GET, Route::Whoami) => h.whoami(),
+            (&Method::GET, Route::Packument(name)) if proxy => h.proxy_packument(&name, h.wants_abbreviated()).await,
+            (&Method::GET, Route::DistTags(name, None)) if proxy => h.proxy_dist_tags(&name).await,
             (&Method::GET, Route::Packument(name)) => h.get_packument(&name).await,
             (&Method::PUT, Route::Packument(name)) => h.put_packument(&name, body).await,
             (&Method::DELETE, Route::Packument(name)) => h.delete_package(&name).await,
@@ -90,7 +104,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
 /// A request against one npm registry. Each route module adds its handlers
 /// to this type.
 struct Handler<'a> {
-    gantry: &'a Gantry,
+    gantry: &'a Arc<Gantry>,
     ctx: &'a Ctx,
     org: &'a str,
     registry: &'a Registry,

@@ -19,6 +19,7 @@ use gantry_core::{
     meta::MetaStore,
     model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    upstream::UpstreamEntry,
 };
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
@@ -36,6 +37,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (2, include_str!("../migrations/0002_identity.sql")),
     (3, include_str!("../migrations/0003_gc.sql")),
     (4, include_str!("../migrations/0004_search.sql")),
+    (5, include_str!("../migrations/0005_upstreams.sql")),
 ];
 const READERS: usize = 4;
 
@@ -220,13 +222,15 @@ async fn touch_blobs(conn: &Connection, package_id: &str, digests: &[String], at
     Ok(())
 }
 
-/// Whether any version, in any registry, has `digest` as its digest or a ref.
+/// Whether any version, in any registry, has `digest` as its digest or a ref,
+/// or a pull-through cache entry names it.
 async fn version_references(conn: &Connection, digest: &str) -> Result<bool> {
     let rows = query(
         conn,
         "SELECT 1 WHERE EXISTS (SELECT 1 FROM versions WHERE digest = ?) \
-         OR EXISTS (SELECT 1 FROM version_refs WHERE digest = ?)",
-        params![digest, digest],
+         OR EXISTS (SELECT 1 FROM version_refs WHERE digest = ?) \
+         OR EXISTS (SELECT 1 FROM upstream_entries WHERE digest = ?)",
+        params![digest, digest, digest],
     )
     .await?;
     Ok(!rows.is_empty())
@@ -392,9 +396,10 @@ impl MetaStore for TursoMeta {
     }
 
     async fn create_registry(&self, registry: &Registry, audit: &AuditRecord) -> Result<()> {
+        let upstream = registry.upstream.as_ref();
         self.audited(
-            "INSERT INTO registries (id, org_id, slug, format, visibility, description, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO registries (id, org_id, slug, format, visibility, description, created_at, \
+             upstream_url, upstream_username, upstream_password, upstream_ttl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 registry.id.clone(),
                 registry.org_id.clone(),
@@ -403,6 +408,10 @@ impl MetaStore for TursoMeta {
                 registry.visibility.as_str(),
                 registry.description.clone(),
                 registry.created_at.timestamp_millis(),
+                upstream.map(|u| u.url.clone()),
+                upstream.and_then(|u| u.username.clone()),
+                upstream.and_then(|u| u.password.clone()),
+                upstream.map(|u| u.ttl.0.num_seconds()),
             ],
             audit,
         )
@@ -1353,7 +1362,8 @@ impl MetaStore for TursoMeta {
              (b.referenced_at < ? \
               AND NOT EXISTS (SELECT 1 FROM package_blobs pb WHERE pb.digest = b.digest AND pb.referenced_at >= ?) \
               AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.digest = b.digest) \
-              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest))) \
+              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest) \
+              AND NOT EXISTS (SELECT 1 FROM upstream_entries u WHERE u.digest = b.digest))) \
              ORDER BY b.digest LIMIT ?",
             params![after.map(Digest::to_string).unwrap_or_default(), cutoff, cutoff, limit as i64],
             rows::blob_candidate,
@@ -1585,6 +1595,47 @@ impl MetaStore for TursoMeta {
         }
         tx.commit().await?;
         Ok(free)
+    }
+
+    async fn upstream_entry(&self, registry_id: &str, key: &str) -> Result<Option<UpstreamEntry>> {
+        self.read_one(
+            &format!("SELECT {} FROM upstream_entries WHERE registry_id = ? AND key = ?", rows::UPSTREAM_ENTRY_COLS),
+            params![registry_id, key],
+            rows::upstream_entry,
+        )
+        .await
+    }
+
+    async fn put_upstream_entry(&self, entry: &UpstreamEntry) -> Result<()> {
+        let digest = entry.digest.to_string();
+        let tx = self.begin().await?;
+        if claimed_blob(&tx, std::slice::from_ref(&digest)).await?.is_some() {
+            return Err(Error::conflict(format!("blob {digest} is being garbage collected; fetch it again")));
+        }
+        let at = Utc::now().timestamp_millis();
+        tx.execute(
+            "INSERT INTO blobs (digest, size, created_at, referenced_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (digest) DO UPDATE SET referenced_at = excluded.referenced_at",
+            params![digest.clone(), entry.size, at, at],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO upstream_entries (registry_id, key, digest, size, etag, fetched_at) VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (registry_id, key) DO UPDATE SET digest = excluded.digest, size = excluded.size, \
+             etag = excluded.etag, fetched_at = excluded.fetched_at",
+            params![
+                entry.registry_id.clone(),
+                entry.key.clone(),
+                digest,
+                entry.size,
+                entry.etag.clone(),
+                entry.fetched_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
     }
 
     async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {

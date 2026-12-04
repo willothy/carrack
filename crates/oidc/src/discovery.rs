@@ -14,9 +14,14 @@ pub struct Metadata {
     pub token_endpoint_auth_methods_supported: Vec<String>,
 }
 
-pub async fn fetch(http: &reqwest::Client, issuer: &str) -> Result<Metadata> {
+pub async fn fetch(http: &gantry_outbound::Client, issuer: &str) -> Result<Metadata> {
     let url = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
-    let response = http.get(&url).send().await.map_err(|e| OidcError::provider(issuer, e))?;
+    let response = http
+        .get(&url)
+        .map_err(|e| OidcError::provider(issuer, e))?
+        .send()
+        .await
+        .map_err(|e| OidcError::provider(issuer, gantry_outbound::describe(e)))?;
     if !response.status().is_success() {
         return Err(OidcError::provider(issuer, format!("discovery returned {}", response.status())));
     }

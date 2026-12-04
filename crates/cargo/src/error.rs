@@ -47,6 +47,7 @@ impl From<Error> for CargoError {
             Error::Conflict(message) => Self::conflict(message),
             Error::Unauthenticated => Self::unauthorized(),
             Error::Forbidden(message) => Self::new(StatusCode::FORBIDDEN, message),
+            Error::Upstream(_) => Self::new(StatusCode::BAD_GATEWAY, err.to_string()),
             Error::Storage(_) | Error::Database(_) | Error::Internal(_) => {
                 tracing::error!(error = %err, "cargo request failed");
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

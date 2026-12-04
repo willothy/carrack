@@ -18,8 +18,9 @@ mod search;
 mod sso;
 mod support;
 mod tokens;
+mod upstream;
 
-pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*};
+pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*};
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
@@ -66,6 +67,10 @@ macro_rules! suite {
             latest_versions_are_the_newest,
             version_blobs_carry_sizes_and_media_types,
             audit_filters_by_actor_target_and_time,
+            upstream_registries_round_trip,
+            upstream_entries_replace_and_cascade,
+            upstream_entries_keep_their_blobs,
+            claims_race_upstream_entries,
         );
     };
     (@cases $open:path; $($case:ident),* $(,)?) => {

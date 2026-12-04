@@ -45,6 +45,7 @@ impl From<Error> for NpmError {
             Error::Conflict(message) => Self::new(StatusCode::CONFLICT, message),
             Error::Unauthenticated => Self::new(StatusCode::UNAUTHORIZED, "invalid or expired token"),
             Error::Forbidden(message) => Self::forbidden(message),
+            Error::Upstream(_) => Self::new(StatusCode::BAD_GATEWAY, err.to_string()),
             Error::Storage(_) | Error::Database(_) | Error::Internal(_) => {
                 tracing::error!(error = %err, "npm request failed");
                 Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

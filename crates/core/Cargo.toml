@@ -8,17 +8,20 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+aes-gcm.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
+gantry-outbound.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ipnet.workspace = true
 object_store.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

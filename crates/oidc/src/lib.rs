@@ -15,6 +15,7 @@ mod verify;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use gantry_outbound::Policy;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -29,22 +30,18 @@ pub use self::{
 /// Discovers providers and verifies their tokens, caching each issuer's
 /// metadata and signing keys.
 pub struct Oidc {
-    http: reqwest::Client,
+    http: gantry_outbound::Client,
     providers: Mutex<HashMap<String, Arc<Provider>>>,
 }
 
-impl Default for Oidc {
-    fn default() -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("the HTTP client builds with static settings");
+impl Oidc {
+    /// Reaches providers only at addresses `outbound` permits, without
+    /// following redirects.
+    pub fn new(outbound: &Policy) -> Self {
+        let http = outbound.client(reqwest::Client::builder().timeout(Duration::from_secs(10)), false);
         Self { http, providers: Mutex::default() }
     }
-}
 
-impl Oidc {
     async fn provider(&self, issuer: &str) -> Result<Arc<Provider>> {
         let mut providers = self.providers.lock().await;
         if let Some(provider) = providers.get(issuer).filter(|p| p.is_fresh()) {

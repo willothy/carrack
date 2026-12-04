@@ -6,7 +6,8 @@ A package and container registry in a box: one container, backed by object stora
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, optionally
-synced to Turso Cloud, or in Postgres for several replicas. A web dashboard lives in `dashboard/`; see
+synced to Turso Cloud, or in Postgres for several replicas. Any registry can instead be a pull-through cache of
+Docker Hub (or another OCI registry), npmjs, or crates.io. A web dashboard lives in `dashboard/`; see
 [docs/architecture.md](docs/architecture.md) for the design.
 
 ## Run it
@@ -74,6 +75,47 @@ cargo yank --registry acme my-crate --version 0.1.0
 
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
+
+### Pull-through caches
+
+A registry with an `upstream` is a read-only cache of another registry: clients read from Gantry, Gantry fetches
+what it does not have yet, and everything it fetched keeps working when the upstream is down. Route all dependency
+traffic through Gantry with one cache per upstream:
+
+```sh
+api() { curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d "$1"; }
+api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.docker.io",
+      "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
+api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
+api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+```
+
+- `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
+  `acme/hub/bitnami/redis` is `bitnami/redis`). Any OCI registry works as an upstream (GHCR, ECR, Quay).
+- npm: `registry=https://registry.example.com/npm/acme/npmjs/` in `.npmrc`, as for any Gantry npm registry.
+- cargo: replace crates.io in `~/.cargo/config.toml` (with the `cargo:token` credential provider above, and the
+  token in `CARGO_REGISTRIES_CRATES_IO_PROXY_TOKEN` or `cargo login --registry crates-io-proxy`):
+
+  ```toml
+  [registries.crates-io-proxy]
+  index = "sparse+https://registry.example.com/cargo/acme/crates-io/index/"
+
+  [source.crates-io]
+  replace-with = "crates-io-proxy"
+  ```
+
+Tags, packuments, and index files are revalidated with the upstream once they are older than `ttl` (default
+`5m`); manifests by digest, layers, tarballs, and `.crate` files are fetched once, verified against their digest,
+`integrity`, or `cksum`, and kept. Responses say how they were served in `x-gantry-cache`: `hit`, `miss`,
+`revalidated`, or `stale` (the upstream could not be reached). Cached content is ordinary versions, so the
+dashboard lists it, each newly cached version is audited (`version.cache`, actor `system`), and retention
+policies prune it. Upstream passwords need `GANTRY_ENCRYPTION_KEY` and are never returned. Publishing to a cache is
+refused.
+
+Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry refuses loopback, private, link-local
+(cloud metadata), and other special ranges when the URL is saved and again on every connection and redirect. To
+proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10.20.0.0/16`.
 
 ### SSO, teams, and trusted publishing
 
@@ -175,7 +217,8 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
 | `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
 | `GANTRY_DASHBOARD_ORIGINS` | | Comma-separated dashboard origins allowed by CORS on `/api` and `/auth` and as SSO redirect URIs |
-| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets; required to configure SSO |
+| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets and upstream passwords; required to configure SSO or a pull-through cache with credentials |
+| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Comma-separated CIDRs that upstreams and OIDC issuers may reach besides public addresses, such as an internal Artifactory or Keycloak (`10.0.0.0/8,fd00::/8`) |
 | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |
 | `GANTRY_LOG_JSON` | `false` | JSON logs |
 | `GANTRY_GC_INTERVAL` | `1h` | How often retention and garbage collection run; `0` disables the schedule |
@@ -207,6 +250,7 @@ cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
+cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
 ```
 
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless

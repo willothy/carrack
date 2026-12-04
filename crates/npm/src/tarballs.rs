@@ -3,16 +3,37 @@
 use axum::{
     Json,
     body::Body,
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::auth::Action;
+use gantry_core::{
+    auth::Action,
+    upstream::{CACHE_HEADER, CacheStatus},
+};
 use serde_json::json;
 
 use crate::{Handler, NpmError, Result, names};
 
 impl Handler<'_> {
+    /// Pull-through caches fetch tarballs they do not have yet.
     pub(crate) async fn get_tarball(&self, name: &str, file: &str) -> Result<Response> {
+        if self.registry.upstream.is_none() {
+            return self.cached_tarball(name, file).await;
+        }
+        match self.cached_tarball(name, file).await {
+            Err(err) if err.status == StatusCode::NOT_FOUND => {
+                let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
+                self.proxy_tarball(name, version).await
+            }
+            Ok(mut response) => {
+                response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(CacheStatus::Hit.as_str()));
+                Ok(response)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) async fn cached_tarball(&self, name: &str, file: &str) -> Result<Response> {
         let package = self.package(name).await?;
         let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
         let version = self.gantry.meta.version(&package.id, version).await?.ok_or_else(|| NpmError::not_found(file))?;

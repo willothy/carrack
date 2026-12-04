@@ -18,6 +18,7 @@ use crate::{
     },
     model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob},
     search::PackageCursor,
+    upstream::UpstreamEntry,
 };
 
 #[async_trait]
@@ -244,4 +245,15 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn acquire_lease(&self, name: &str, holder: &str, ttl: TimeDelta) -> Result<bool>;
     /// Gives up the lease if `holder` holds it.
     async fn release_lease(&self, name: &str, holder: &str) -> Result<()>;
+
+    /// What a pull-through cache registry last fetched for `key`.
+    async fn upstream_entry(&self, registry_id: &str, key: &str) -> Result<Option<UpstreamEntry>>;
+    /// Creates or replaces a cache entry and marks its blob referenced,
+    /// inserting the blob's row if it has none. An entry references its blob
+    /// for garbage collection the way a version does, so `claim_blob` never
+    /// takes it; like `link_blob`, this fails with `Error::Conflict` while
+    /// the blob is claimed. Not audited: an entry records what the upstream
+    /// said, not a change anyone made. Deleting the registry deletes its
+    /// entries.
+    async fn put_upstream_entry(&self, entry: &UpstreamEntry) -> Result<()>;
 }

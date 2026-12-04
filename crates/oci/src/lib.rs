@@ -15,6 +15,7 @@ mod names;
 mod referrers;
 mod tags;
 mod uploads;
+mod upstream;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -89,6 +90,16 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
             _ => Action::Write,
         };
         let repo = auth::authorize(&gantry, &ctx, route.name(), action).await?;
+        if let Some(upstream) = repo.registry.upstream.as_ref().filter(|_| action != Action::Read) {
+            return Err(OciError::new(
+                StatusCode::FORBIDDEN,
+                "DENIED",
+                format!(
+                    "{} is a read-only pull-through cache of {}; push to a hosted registry",
+                    repo.name.full, upstream.url
+                ),
+            ));
+        }
         let h = Handler { gantry: &gantry, ctx: &ctx, repo: &repo, headers: &parts.headers, query: &query };
         match (&parts.method, route) {
             (&Method::GET, Route::Manifest(_, reference)) => h.get_manifest(reference, false).await,
@@ -115,7 +126,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
 /// An authorized request against one repository. Each route module adds its
 /// handlers to this type.
 struct Handler<'a> {
-    gantry: &'a Gantry,
+    gantry: &'a Arc<Gantry>,
     ctx: &'a Ctx,
     repo: &'a Repo<'a>,
     headers: &'a HeaderMap,

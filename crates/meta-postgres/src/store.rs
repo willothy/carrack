@@ -14,6 +14,7 @@ use gantry_core::{
     meta::MetaStore,
     model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    upstream::UpstreamEntry,
 };
 use serde_json::Value;
 use sqlx::{
@@ -25,8 +26,11 @@ use sqlx::{
 
 use crate::rows::{self, db_err};
 
-const MIGRATIONS: &[(i64, &str)] =
-    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_search.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_search.sql")),
+    (3, include_str!("../migrations/0003_upstreams.sql")),
+];
 
 pub struct PostgresMeta {
     pool: PgPool,
@@ -262,9 +266,11 @@ impl MetaStore for PostgresMeta {
     }
 
     async fn create_registry(&self, registry: &Registry, audit: &AuditRecord) -> Result<()> {
+        let upstream = registry.upstream.as_ref();
         let query = sqlx::query(
-            "INSERT INTO registries (id, org_id, slug, format, visibility, description, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            "INSERT INTO registries (id, org_id, slug, format, visibility, description, created_at, \
+             upstream_url, upstream_username, upstream_password, upstream_ttl) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(&registry.id)
         .bind(&registry.org_id)
@@ -272,7 +278,11 @@ impl MetaStore for PostgresMeta {
         .bind(registry.format.as_str())
         .bind(registry.visibility.as_str())
         .bind(&registry.description)
-        .bind(registry.created_at);
+        .bind(registry.created_at)
+        .bind(upstream.map(|u| u.url.clone()))
+        .bind(upstream.and_then(|u| u.username.clone()))
+        .bind(upstream.and_then(|u| u.password.clone()))
+        .bind(upstream.map(|u| u.ttl.0.num_seconds()));
         self.audited(query, audit).await.map_err(|e| match e {
             Error::Conflict(_) => Error::conflict(format!("registry {} already exists", registry.slug)),
             e => e,
@@ -1311,7 +1321,8 @@ impl MetaStore for PostgresMeta {
              (b.referenced_at < $2 \
               AND NOT EXISTS (SELECT 1 FROM package_blobs pb WHERE pb.digest = b.digest AND pb.referenced_at >= $2) \
               AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.digest = b.digest) \
-              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest))) \
+              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest) \
+              AND NOT EXISTS (SELECT 1 FROM upstream_entries u WHERE u.digest = b.digest))) \
              ORDER BY b.digest LIMIT $3",
         )
         .bind(after.map(Digest::as_str).unwrap_or(""))
@@ -1351,7 +1362,8 @@ impl MetaStore for PostgresMeta {
                 .map_err(db_err)?;
         let referenced_by_version: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM versions WHERE digest = $1) \
-             OR EXISTS (SELECT 1 FROM version_refs WHERE digest = $1)",
+             OR EXISTS (SELECT 1 FROM version_refs WHERE digest = $1) \
+             OR EXISTS (SELECT 1 FROM upstream_entries WHERE digest = $1)",
         )
         .bind(&digest)
         .fetch_one(&mut *tx)
@@ -1616,5 +1628,53 @@ impl MetaStore for PostgresMeta {
             .await
             .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn upstream_entry(&self, registry_id: &str, key: &str) -> Result<Option<UpstreamEntry>> {
+        let sql =
+            concat!("SELECT ", upstream_entry_cols!(), " FROM upstream_entries WHERE registry_id = $1 AND key = $2");
+        sqlx::query_as(sql)
+            .bind(registry_id)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(rows::upstream_entry)
+            .transpose()
+    }
+
+    async fn put_upstream_entry(&self, entry: &UpstreamEntry) -> Result<()> {
+        let digest = entry.digest.to_string();
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        lock_digests(&mut tx, std::slice::from_ref(&digest)).await?;
+        if claimed_blob(&mut tx, std::slice::from_ref(&digest)).await?.is_some() {
+            return Err(Error::conflict(format!("blob {digest} is being garbage collected; fetch it again")));
+        }
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO blobs (digest, size, created_at, referenced_at) VALUES ($1, $2, $3, $3) \
+             ON CONFLICT (digest) DO UPDATE SET referenced_at = excluded.referenced_at",
+        )
+        .bind(&digest)
+        .bind(entry.size)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO upstream_entries (registry_id, key, digest, size, etag, fetched_at) \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (registry_id, key) DO UPDATE SET digest = excluded.digest, \
+             size = excluded.size, etag = excluded.etag, fetched_at = excluded.fetched_at",
+        )
+        .bind(&entry.registry_id)
+        .bind(&entry.key)
+        .bind(&digest)
+        .bind(entry.size)
+        .bind(&entry.etag)
+        .bind(entry.fetched_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
     }
 }

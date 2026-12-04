@@ -21,9 +21,20 @@ fn parse_range(value: &str, size: u64) -> Option<Range<u64>> {
 
 impl Handler<'_> {
     pub(crate) async fn get_blob(&self, digest: &Digest, head: bool) -> Result<Response> {
-        let package = self.package().await?.ok_or_else(OciError::blob_unknown)?;
-        let link = self.gantry.meta.package_blob(&package.id, digest).await?.ok_or_else(OciError::blob_unknown)?;
-        let size = link.size as u64;
+        let link = match self.package().await? {
+            Some(package) => self.gantry.meta.package_blob(&package.id, digest).await?,
+            None => None,
+        };
+        let link = match link {
+            Some(link) => link,
+            None if self.repo.registry.upstream.is_some() => return self.proxy_blob(digest, head).await,
+            None => return Err(OciError::blob_unknown()),
+        };
+        self.serve_blob(digest, link.size as u64, head).await
+    }
+
+    /// Serves a blob this repository links, honoring a `Range` header.
+    pub(crate) async fn serve_blob(&self, digest: &Digest, size: u64, head: bool) -> Result<Response> {
         let response = Response::builder()
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::ACCEPT_RANGES, "bytes")
