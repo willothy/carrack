@@ -15,6 +15,7 @@ mod owners;
 mod publish;
 mod registry;
 mod search;
+mod upstream;
 mod yank;
 
 use std::sync::Arc;

@@ -1324,11 +1324,13 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "futures",
  "gantry-core",
  "semver",
  "serde",
  "serde_json",
  "tracing",
+ "url",
 ]
 
 [[package]]

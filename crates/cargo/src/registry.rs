@@ -63,9 +63,19 @@ impl FromRequestParts<Arc<Gantry>> for Access {
 
 impl Access {
     /// Anonymous callers get 401 so cargo sends its token; known callers 403.
+    /// Pull-through caches refuse every change.
     pub fn authorize(&self, package: Option<&str>, action: Action) -> Result<()> {
         if self.ctx.principal.can(&self.registry, package, action) {
-            return Ok(());
+            return match &self.registry.upstream {
+                Some(upstream) if action != Action::Read => Err(CargoError::new(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "{}/{} is a read-only pull-through cache of {}; publish to a hosted registry",
+                        self.org, self.registry.slug, upstream.url
+                    ),
+                )),
+                _ => Ok(()),
+            };
         }
         if self.ctx.principal.token().is_none() {
             return Err(CargoError::unauthorized());
