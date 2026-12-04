@@ -1,8 +1,8 @@
 # Architecture
 
 Gantry is one Rust binary that serves several registry protocols over a shared package model. Blob content
-lives in object storage; transactional metadata lives in an embedded Turso database (optionally synced to Turso
-Cloud) or in Postgres.
+lives in object storage; transactional metadata lives in an embedded Turso database (optionally logged to the
+bucket or synced to Turso Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
@@ -19,6 +19,7 @@ flowchart LR
   end
   signin --> idp[(OIDC providers)]
   blobs --> bucket[(Object storage)]
+  meta -.->|change log, when logged| bucket
   meta -.-> cloud[(Turso Cloud, when synced)]
 ```
 
@@ -27,7 +28,7 @@ flowchart LR
 | Crate | Role |
 | --- | --- |
 | `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
-| `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally synced to Turso Cloud |
+| `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally logged to a bucket or synced to Turso Cloud |
 | `gantry-meta-postgres` | `MetaStore` on Postgres, for several replicas |
 | `gantry-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
 | `gantry-oci` | OCI Distribution v1.1 |
@@ -59,6 +60,7 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 | --- | --- |
 | `blobs/sha256/ab/abcd…` | Blob content |
 | `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
+| `meta/…` | The metadata change log, with `GANTRY_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
 
 ## Retention and garbage collection
 
@@ -176,6 +178,7 @@ blob storage, but it does lose the package index. Three backends trade operation
 | Backend | Select with | Durable when | Replicas |
 | --- | --- | --- | --- |
 | Embedded Turso | default; `GANTRY_DATA_DIR/meta.db` | the data volume survives | one |
+| Embedded Turso logged to the bucket | `GANTRY_META_LOG=bucket` (or a storage URL) | each write is acknowledged | one writer, enforced |
 | Embedded Turso synced to Turso Cloud | `GANTRY_TURSO_DATABASE_URL` (or `TURSO_DATABASE_URL`) and `GANTRY_TURSO_AUTH_TOKEN` (or `TURSO_AUTH_TOKEN`) | each write is acknowledged | one writer |
 | Postgres | `GANTRY_DATABASE_URL=postgres://...` | Postgres commits (its own replication and backups) | many |
 
@@ -229,8 +232,67 @@ transactions at read committed, with locks where Turso relies on its single writ
 
 Data does not move between backends: switching starts from an empty index.
 
-A bucket-only design for self-hosters (Turso's change log shipped to object storage) is researched but not
-built.
+### Bucket change log
+
+For self-hosters with nothing but a bucket. Each write transaction's row changes, captured by Turso's change data
+capture (CDC) on the writer connection, become one object in the bucket before the write is acknowledged, and
+logical snapshots bound the log. It is Gantry's own format, not a file or WAL copy. `GANTRY_META_LOG=bucket` keeps
+it under `meta/` in the storage bucket; a storage URL puts it anywhere else. It cannot be combined with Postgres
+or Turso Cloud sync, and startup refuses the combination.
+
+```mermaid
+flowchart LR
+  tx[Write transaction, CDC on] --> commit[COMMIT locally]
+  commit --> seg[Encode the captured row changes as segment n]
+  seg --> put[PUT log/g/n.seg, create only]
+  put -->|created| ack[Acknowledge; drop the shipped CDC rows]
+  put -->|exists, not ours| fence[Fenced: refuse writes from now on]
+  put -->|error| fail[Fail the request; the rows ship with the next segment]
+  ack -.->|every GANTRY_META_LOG_SNAPSHOT_EVERY segments| snap[snap/g/n.snap, then prune]
+```
+
+| Key under `meta/` | Contents |
+| --- | --- |
+| `database` | The id of the database the log holds; a data directory with another id refuses to use the log |
+| `log/<generation>/<seq>.seg` | Segment `seq` (from 1): every row change of one write transaction (or several, after a failed PUT), as the row's values after the change or its deletion, plus the schema version. Or a seal, which closes the generation |
+| `snap/<generation>/<seq>.snap` | Every logged table's rows, by rowid, and `sqlite_sequence`, as of segment `seq`. Each generation starts with snapshot 0 |
+
+Segments and snapshots are versioned binary (an 8-byte magic, a format version, a trailing SHA-256); a reader
+refuses a version it does not know. Records are decoded from CDC's after-images in Rust (Turso's
+`bin_record_json_object` cannot format BLOB columns). Cascaded deletes and `REPLACE` conflict deletes appear in
+CDC as deletes of their own, so replay runs with foreign keys off. DDL is not replayed from the log: a restore runs
+Gantry's migrations up to each segment's schema version.
+
+- **Writes.** `WriteTx::commit` commits, then ships everything in `turso_cdc` as the next segment while still
+  holding the write lock, so segment order is commit order. Only after the create-only PUT succeeds does the
+  request succeed; the shipped CDC rows and the local `seq` are then updated in one uncaptured transaction. A
+  failed PUT fails the request, but the change is committed locally (and visible on this replica) and ships with
+  the next segment, the same contract as Turso Cloud sync. A PUT that landed but reported failure is recognized
+  by content on the next attempt (the existing segment is a prefix of what is being shipped), not mistaken for
+  another writer.
+- **Fencing.** Segment numbers are dense and created with `If-None-Match: *` (`PutMode::Create`), so two writers
+  cannot both write segment `n`: the loser's request fails and it refuses every write after that, while reads keep
+  working. A restore seals the old generation by creating the segment after its last one, so the writer it
+  replaces is fenced at its next write. A data directory that the log has moved past (a newer generation, a later
+  snapshot or segment) refuses to start; move its `meta.db` aside to restore.
+- **Snapshots** run in the background every `GANTRY_META_LOG_SNAPSHOT_EVERY` segments (or 64 MiB of segments). A
+  snapshot takes the write lock only to pin a read transaction at the last shipped segment, then reads, encodes,
+  and uploads without blocking writers. It then deletes this generation's covered segments and older snapshots,
+  and older generations except each one's last segment, which keeps fencing their writers.
+- **Startup.** With an existing `meta.db` Gantry checks that the log holds this database, ships anything a crash
+  left between commit and PUT, and refuses to start if the bucket is unreachable. An existing database with an empty
+  log becomes the log's first generation. With a missing or empty `meta.db` Gantry restores: the newest
+  generation's newest snapshot, then its segments in order until the first missing one (a gap is logged as an
+  error, and the segments after it are not applied), into `meta.db.restore`. It then seals that generation,
+  writes snapshot 0 of the next one (create only, so two restorers cannot both win), and moves the file into place.
+- **Exactness.** The shared suite runs on a bucket-logged store in memory and on S3 (MinIO), and after every case
+  restores onto an empty disk and compares every table row for row (rowids, `sqlite_sequence` included) and
+  verifies the audit chains. `scripts/meta-log-e2e.sh` deletes the data directory of a gantry that served real
+  docker, npm, and cargo clients, restarts it, and checks that the API reports the same state and everything
+  pulls, installs, and builds.
+- **Cost.** One PUT per write transaction: tens of milliseconds on S3, a few on MinIO or R2 in-region. Reads stay
+  local. Snapshots are built in memory, which suits a registry index; very large indexes would want a streamed
+  multipart upload.
 
 ## Authentication and authorization
 
@@ -407,5 +469,5 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, 
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
-5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync); then upstream caching
+5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log); then upstream caching
    proxies, SCIM, SAML, webhooks
