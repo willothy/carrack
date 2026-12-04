@@ -446,7 +446,9 @@ sequenceDiagram
 ### Accounts and sign-in
 
 People sign in with GitHub (the account's verified primary email), Google (an ID token with `email_verified`), an
-email link (single use, 15 minutes, behind a button so mail scanners do not spend it), or their company's OIDC
+email link (single use, 15 minutes, behind a button so mail scanners do not spend it; at most 5 per address per
+15 minutes and 20 per client address per hour, counted in Postgres under advisory locks, with the same "check your
+email" page whether or not a link went out), or their company's OIDC
 provider. Each upstream account is an identity keyed by provider and subject; an identity seen for the first time
 joins the account with the same verified email, or creates one. Upstream IdPs are reached through
 `gantry_outbound` and verified with `gantry-oidc` (discovery, key rotation, PKCE, nonce), as on the servers. The
@@ -487,7 +489,8 @@ Registration runs after the listener is bound, retrying with backoff up to five 
 for the same cloud, token, and public URL is reused on restart. Every org signs in through the cloud with the
 phase 3 endpoints (`/auth/{org}/login` or the org-independent `/auth/login`), sessions have no org, and per-org
 SSO connections are refused. The cloud is configured by the operator, so the server reaches it whatever its
-address. On the hosted server, any person signed in through the cloud may create an org and administers it.
+address. On the hosted server, any person signed in through the cloud may create an org and administers it
+(`MetaStore::create_org_with_admin` writes the org and its admin in one transaction).
 
 ### Audit
 
