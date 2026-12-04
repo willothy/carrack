@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{Handler, NpmError, Result, TAG_LIMIT, names};
 
-const ABBREVIATED: &str = "application/vnd.npm.install-v1+json";
+pub(crate) const ABBREVIATED: &str = "application/vnd.npm.install-v1+json";
 
 /// Version fields the abbreviated (install) document keeps, per npm's
 /// registry API.
@@ -51,6 +51,13 @@ const ABBREVIATED_FIELDS: &[&str] = &[
 const BODY_LIMIT: usize = 256 * 1024 * 1024;
 
 impl Handler<'_> {
+    /// Installs ask for the abbreviated document; edits (`?write=true`) and
+    /// everything else get the full one.
+    pub(crate) fn wants_abbreviated(&self) -> bool {
+        let accept = self.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        accept.contains(ABBREVIATED) && self.query.get("write").is_none_or(|w| w != "true")
+    }
+
     pub(crate) async fn get_packument(&self, name: &str) -> Result<Response> {
         let package = self.package(name).await?;
         let versions = self.gantry.meta.list_versions(&package.id).await?;
@@ -58,8 +65,7 @@ impl Handler<'_> {
             return Err(NpmError::not_found(name));
         }
         let tags = self.gantry.meta.list_tags(&package.id, None, TAG_LIMIT).await?;
-        let accept = self.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        let abbreviated = accept.contains(ABBREVIATED) && self.query.get("write").is_none_or(|w| w != "true");
+        let abbreviated = self.wants_abbreviated();
         let modified = versions
             .iter()
             .map(|v| v.created_at)

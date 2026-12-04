@@ -56,7 +56,7 @@ async fn create(
     if body.name.trim().is_empty() {
         return Err(Error::invalid("name is required").into());
     }
-    validate_issuer(&body.issuer)?;
+    validate_issuer(&state, &body.issuer).await?;
     pins_workload(&body.issuer, &body.claims).map_err(Error::invalid)?;
     if body.grants.is_empty() {
         return Err(Error::invalid("a trust policy needs at least one grant").into());

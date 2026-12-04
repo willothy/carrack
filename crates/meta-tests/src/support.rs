@@ -35,6 +35,7 @@ pub async fn registry(meta: &dyn MetaStore, org: &Org, slug: &str) -> Registry {
         visibility: Visibility::Private,
         description: Some("images".into()),
         created_at: Utc::now(),
+        upstream: None,
     };
     meta.create_registry(&registry, &audit(Some(&org.id), "registry.create")).await.unwrap();
     registry

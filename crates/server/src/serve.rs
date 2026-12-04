@@ -11,6 +11,7 @@ use gantry_core::{
     blob::BlobStore,
     gc::{Collector, GcConfig},
     model::{Org, new_id, validate_slug},
+    outbound,
     service::GantryConfig,
 };
 use gantry_server::Settings;
@@ -41,7 +42,13 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let (bucket, storage_location) = storage::open(&storage_url)?;
     let metadata = meta::open(&args, (&bucket, &storage_location)).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let gantry = Arc::new(Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config).await?);
+    let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
+        .await?
+        .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
+    if let Some(key) = &args.encryption_key {
+        gantry = gantry.with_encryption_key(key.clone());
+    }
+    let gantry = Arc::new(gantry);
     if let Some(token) = &args.bootstrap_token {
         gantry.ensure_bootstrap_token(token).await?;
     }

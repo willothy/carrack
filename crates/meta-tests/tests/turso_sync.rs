@@ -44,6 +44,7 @@ async fn an_empty_disk_restores_from_the_remote() {
         visibility: Visibility::Private,
         description: None,
         created_at: chrono::Utc::now(),
+        upstream: None,
     };
     let (package_id, kept_id) = {
         let meta = TursoMeta::open_synced(first_disk.path().join("meta.db"), &remote).await.unwrap();

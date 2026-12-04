@@ -147,6 +147,10 @@ fn take_frame(body: &mut Bytes, what: &str) -> Result<Bytes> {
 }
 
 pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
+    if access.registry.upstream.is_some() {
+        // Refuses before reading the upload: pull-through caches take no publishes.
+        access.authorize(None, Action::Write)?;
+    }
     let mut body = to_bytes(body, MAX_PUBLISH).await.map_err(|_| {
         CargoError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("crates are limited to {} MiB", MAX_PUBLISH >> 20))
     })?;

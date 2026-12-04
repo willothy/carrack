@@ -1,4 +1,6 @@
-//! Packages, their versions, and their tags.
+//! Packages, their versions, and their tags, and package search.
+
+use std::collections::HashMap;
 
 use axum::{
     Json, Router,
@@ -6,19 +8,23 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
+use chrono::{DateTime, Utc};
 use gantry_core::{
-    Error,
+    Ctx, Error,
     auth::Action,
-    model::{Package, Tag, Version},
+    model::{Package, Registry, RegistryFormat, Tag, Version, total_sizes},
+    search::PackageCursor,
 };
+use gantry_oci::contents::{BlobEntry, ManifestEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, authorized_package, error::ApiError, readable_registry};
+use super::{ApiState, auth::Auth, authorized_package, error::ApiError, member_org, readable_registry};
 
 pub(super) fn routes() -> Router<ApiState> {
     let package = "/api/v1/orgs/{org}/registries/{registry}/packages/{package}";
     Router::new()
+        .route("/api/v1/orgs/{org}/packages", get(search_org))
         .route("/api/v1/orgs/{org}/registries/{registry}/packages", get(list))
         .route(package, get(show).delete(delete))
         .route(&format!("{package}/versions"), get(list_versions))
@@ -28,16 +34,86 @@ pub(super) fn routes() -> Router<ApiState> {
 
 #[derive(Deserialize)]
 struct Page {
+    /// A name substring to search for, ignoring case and treating `-` and `_`
+    /// alike.
+    q: Option<String>,
     after: Option<String>,
     limit: Option<usize>,
 }
 
+impl Page {
+    fn limit(&self) -> usize {
+        self.limit.unwrap_or(100).clamp(1, 1000)
+    }
+
+    fn query(&self) -> Option<&str> {
+        self.q.as_deref().map(str::trim).filter(|q| !q.is_empty())
+    }
+
+    /// Search pages continue after `<package id>:<name>`, since names repeat
+    /// across registries.
+    fn cursor(&self) -> Result<Option<PackageCursor>, ApiError> {
+        let Some(after) = &self.after else { return Ok(None) };
+        let (id, name) = after.split_once(':').ok_or_else(|| Error::invalid("invalid search cursor"))?;
+        Ok(Some(PackageCursor { name: name.to_owned(), id: id.to_owned() }))
+    }
+}
+
+/// A package in a listing, with its registry and newest version.
+#[derive(Serialize)]
+struct PackageSummary {
+    #[serde(flatten)]
+    package: Package,
+    registry: String,
+    format: RegistryFormat,
+    /// The most recently published version.
+    latest_version: Option<String>,
+    latest_published_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Serialize)]
 struct PackagePage {
-    packages: Vec<Package>,
+    packages: Vec<PackageSummary>,
     next: Option<String>,
 }
 
+/// Keeps the packages the caller may read, adds their latest versions, and
+/// sets `next` from the unfiltered page.
+async fn summarize(
+    state: &ApiState,
+    ctx: &Ctx,
+    registries: &[Registry],
+    mut packages: Vec<Package>,
+    limit: usize,
+    next: impl Fn(&Package) -> String,
+) -> Result<PackagePage, ApiError> {
+    let next = (packages.len() > limit).then(|| next(&packages[limit - 1]));
+    packages.truncate(limit);
+    let registries: HashMap<&str, &Registry> = registries.iter().map(|r| (r.id.as_str(), r)).collect();
+    packages.retain(|p| {
+        registries.get(p.registry_id.as_str()).is_some_and(|r| ctx.principal.can(r, Some(&p.name), Action::Read))
+    });
+    let ids: Vec<String> = packages.iter().map(|p| p.id.clone()).collect();
+    let latest: HashMap<String, Version> =
+        state.gantry.meta.latest_versions(&ids).await?.into_iter().map(|v| (v.package_id.clone(), v)).collect();
+    let packages = packages
+        .into_iter()
+        .map(|package| {
+            let registry = registries[package.registry_id.as_str()];
+            let latest = latest.get(&package.id);
+            PackageSummary {
+                registry: registry.slug.clone(),
+                format: registry.format,
+                latest_version: latest.map(|v| v.version.clone()),
+                latest_published_at: latest.map(|v| v.created_at),
+                package,
+            }
+        })
+        .collect();
+    Ok(PackagePage { packages, next })
+}
+
+/// Packages by name, or with `q`, the packages whose names contain it.
 async fn list(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
@@ -45,12 +121,39 @@ async fn list(
     Query(page): Query<Page>,
 ) -> Result<Json<PackagePage>, ApiError> {
     let (_, registry) = readable_registry(&state, &ctx, &org, &registry).await?;
-    let limit = page.limit.unwrap_or(100).clamp(1, 1000);
-    let mut packages = state.gantry.meta.list_packages(&registry.id, page.after.as_deref(), limit + 1).await?;
-    let next = (packages.len() > limit).then(|| packages[limit - 1].name.clone());
-    packages.truncate(limit);
-    packages.retain(|p| ctx.principal.can(&registry, Some(&p.name), Action::Read));
-    Ok(Json(PackagePage { packages, next }))
+    let limit = page.limit();
+    let meta = &state.gantry.meta;
+    let registries = [registry];
+    let page = match page.query() {
+        Some(query) => {
+            let ids = [registries[0].id.clone()];
+            let found = meta.search_packages(&ids, query, page.cursor()?.as_ref(), limit + 1).await?;
+            summarize(&state, &ctx, &registries, found, limit, |p| format!("{}:{}", p.id, p.name)).await?
+        }
+        None => {
+            let found = meta.list_packages(&registries[0].id, page.after.as_deref(), limit + 1).await?;
+            summarize(&state, &ctx, &registries, found, limit, |p| p.name.clone()).await?
+        }
+    };
+    Ok(Json(page))
+}
+
+/// Packages whose names contain `q` across every registry of the org the
+/// caller can read.
+async fn search_org(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+    Query(page): Query<Page>,
+) -> Result<Json<PackagePage>, ApiError> {
+    let org = member_org(&state, &ctx, &org, false).await?;
+    let query = page.query().ok_or_else(|| Error::invalid("search needs a query `q`"))?;
+    let mut registries = state.gantry.meta.list_registries(&org.id).await?;
+    registries.retain(|r| ctx.principal.can(r, None, Action::Read));
+    let ids: Vec<String> = registries.iter().map(|r| r.id.clone()).collect();
+    let limit = page.limit();
+    let found = state.gantry.meta.search_packages(&ids, query, page.cursor()?.as_ref(), limit + 1).await?;
+    Ok(Json(summarize(&state, &ctx, &registries, found, limit, |p| format!("{}:{}", p.id, p.name)).await?))
 }
 
 async fn show(
@@ -73,23 +176,64 @@ async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A version with the bytes it takes in storage: its own artifact, the blobs
+/// it references, and for an OCI index its manifests, each blob once.
+#[derive(Serialize)]
+struct VersionSummary {
+    #[serde(flatten)]
+    version: Version,
+    total_size: i64,
+}
+
+#[derive(Serialize)]
+struct VersionDetail {
+    #[serde(flatten)]
+    version: Version,
+    total_size: i64,
+    /// OCI only: an image's config and layers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blobs: Option<Vec<BlobEntry>>,
+    /// OCI only: an index's manifests, with their platforms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifests: Option<Vec<ManifestEntry>>,
+}
+
 async fn list_versions(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(path): Path<(String, String, String)>,
-) -> Result<Json<Vec<Version>>, ApiError> {
+) -> Result<Json<Vec<VersionSummary>>, ApiError> {
     let (_, _, package) = authorized_package(&state, &ctx, path, Action::Read).await?;
-    Ok(Json(state.gantry.meta.list_versions(&package.id).await?))
+    let versions = state.gantry.meta.list_versions(&package.id).await?;
+    let totals = total_sizes(&versions, &state.gantry.meta.version_blobs(&package.id).await?);
+    let summaries = versions
+        .into_iter()
+        .map(|version| VersionSummary { total_size: totals.get(&version.id).copied().unwrap_or(version.size), version })
+        .collect();
+    Ok(Json(summaries))
 }
 
 async fn show_version(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path((org, registry, package, version)): Path<(String, String, String, String)>,
-) -> Result<Json<Version>, ApiError> {
-    let (_, _, package) = authorized_package(&state, &ctx, (org, registry, package), Action::Read).await?;
-    let found = state.gantry.meta.version(&package.id, &version).await?;
-    Ok(Json(found.ok_or_else(|| Error::not_found(format!("version {version}")))?))
+) -> Result<Json<VersionDetail>, ApiError> {
+    let (_, registry, package) = authorized_package(&state, &ctx, (org, registry, package), Action::Read).await?;
+    let meta = &state.gantry.meta;
+    let found =
+        meta.version(&package.id, &version).await?.ok_or_else(|| Error::not_found(format!("version {version}")))?;
+    if registry.format == RegistryFormat::Oci {
+        let contents = gantry_oci::contents::contents(&state.gantry, &package, &found).await?;
+        return Ok(Json(VersionDetail {
+            version: found,
+            total_size: contents.total_size,
+            blobs: Some(contents.blobs),
+            manifests: Some(contents.manifests),
+        }));
+    }
+    let totals = total_sizes(std::slice::from_ref(&found), &meta.version_blobs(&package.id).await?);
+    let total_size = totals.get(&found.id).copied().unwrap_or(found.size);
+    Ok(Json(VersionDetail { version: found, total_size, blobs: None, manifests: None }))
 }
 
 async fn delete_version(

@@ -13,7 +13,7 @@ port=${PORT:-5089}
 dex_port=${DEX_PORT:-5590}
 dex_image=${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}
 work=$(mktemp -d)
-dex=gantry-sso-e2e-$$
+dex=${DEX_CONTAINER:-gantry-sso-e2e-$$}
 trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 issuer="http://localhost:$dex_port/dex"
@@ -51,6 +51,7 @@ step "start Gantry at $base"
 token=$("$gantry" token generate)
 GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
   GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboard" \
+  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 \
   GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$gantry" >"$work/gantry.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done

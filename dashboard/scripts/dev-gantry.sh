@@ -17,7 +17,7 @@ dashboards=${GANTRY_DEV_DASHBOARDS:-http://localhost:3480,http://localhost:3481}
 base="http://localhost:$port"
 host="localhost:$port"
 issuer="http://localhost:$dex_port/dex"
-dex=gantry-dashboard-dex-$port
+dex=${GANTRY_DEV_DEX_CONTAINER:-gantry-dashboard-dex-$port}
 
 mkdir -p "$state"
 [ -f "$state/bootstrap-token" ] || "$gantry" token generate >"$state/bootstrap-token"
@@ -70,6 +70,8 @@ seed_oci() {
   step "OCI: build tiny images and push them with docker"
   export DOCKER_CONFIG="$state/docker"
   mkdir -p "$DOCKER_CONFIG"
+  # A fresh DOCKER_CONFIG loses the buildx plugin, and the legacy builder hangs on some engines.
+  [ -e "$HOME/.docker/cli-plugins" ] && ln -sfn "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
   echo "$writer" | docker login "$host" -u seed --password-stdin
   image() {
     local ref=$1 content=$2 dir
@@ -87,6 +89,32 @@ seed_oci() {
   image containers/team/worker:2026.12.1 "worker 2026.12.1"
   image containers/team/worker:2026.12.2 "worker 2026.12.2"
   image base-images/runtime:3 "runtime 3"
+  image containers/api:v1.2.0-rc.1 "api 1.2.0-rc.1"
+  # Untag the release candidate, so retention has an untagged manifest to judge.
+  curl -sf -u "seed:$token" -X DELETE "$base/v2/acme/containers/api/manifests/v1.2.0-rc.1" >/dev/null
+
+  step "OCI: a multi-platform image (an image per platform, then an index over both)"
+  for arch in amd64 arm64; do
+    dir=$(mktemp -d)
+    awk -v a="$arch" 'BEGIN { for (i = 0; i < 6000; i++) printf "%s line %d of the web bundle\n", a, i }' >"$dir/bundle.txt"
+    echo "web 1.0.0 for $arch" >"$dir/release.txt"
+    printf 'FROM scratch\nCOPY bundle.txt /srv/bundle.txt\nCOPY release.txt /release.txt\n' >"$dir/Dockerfile"
+    docker build -q --platform "linux/$arch" -t "$host/acme/containers/web:1.0.0-$arch" "$dir" >/dev/null
+    docker push -q "$host/acme/containers/web:1.0.0-$arch"
+    rm -rf "$dir"
+  done
+  manifests=$(for arch in amd64 arm64; do
+    digest=$(curl -sf -u "seed:$writer" -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+      -o "$state/web-$arch.json" -D - "$base/v2/acme/containers/web/manifests/1.0.0-$arch" |
+      awk 'tolower($1) == "docker-content-digest:" { gsub("\r", "", $2); print $2 }')
+    jq -n --arg d "$digest" --arg a "$arch" --argjson s "$(wc -c <"$state/web-$arch.json" | tr -d ' ')" \
+      '{mediaType: "application/vnd.docker.distribution.manifest.v2+json", digest: $d, size: $s, platform: {os: "linux", architecture: $a}}'
+  done | jq -s .)
+  jq -n --argjson m "$manifests" '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: $m}' >"$state/web-index.json"
+  curl -sf -u "seed:$writer" -X PUT -H 'Content-Type: application/vnd.oci.image.index.v1+json' \
+    --data-binary @"$state/web-index.json" "$base/v2/acme/containers/web/manifests/1.0.0" >/dev/null
+  curl -sf -u "seed:$writer" -X PUT -H 'Content-Type: application/vnd.oci.image.index.v1+json' \
+    --data-binary @"$state/web-index.json" "$base/v2/acme/containers/web/manifests/latest" >/dev/null
 }
 
 seed_npm() {

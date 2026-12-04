@@ -22,6 +22,10 @@ pub enum Error {
     Database(String),
     #[error("{0}")]
     Internal(String),
+    /// A pull-through cache's upstream failed, or sent content that does not
+    /// verify, and nothing cached can answer instead.
+    #[error("upstream: {0}")]
+    Upstream(String),
 }
 
 impl Error {
@@ -43,5 +47,9 @@ impl Error {
 
     pub fn internal(msg: impl Display) -> Self {
         Self::Internal(msg.to_string())
+    }
+
+    pub fn upstream(msg: impl Display) -> Self {
+        Self::Upstream(msg.to_string())
     }
 }

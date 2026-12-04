@@ -40,7 +40,7 @@ pub enum Scope {
     /// Retention for every registry with an enabled policy, then the sweep.
     Instance,
     /// Retention for one registry, whatever its policy's `enabled` says.
-    Registry(Org, Registry),
+    Registry(Org, Box<Registry>),
 }
 
 pub struct RunRequest {

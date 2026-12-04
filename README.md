@@ -6,8 +6,9 @@ A package and container registry in a box: one container, backed by object stora
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
-durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. The dashboard is next; see
-[docs/architecture.md](docs/architecture.md).
+durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io. A web dashboard lives in `dashboard/`; see
+[docs/architecture.md](docs/architecture.md) for the design.
 
 ## Run it
 
@@ -75,6 +76,47 @@ cargo yank --registry acme my-crate --version 0.1.0
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
 
+### Pull-through caches
+
+A registry with an `upstream` is a read-only cache of another registry: clients read from Gantry, Gantry fetches
+what it does not have yet, and everything it fetched keeps working when the upstream is down. Route all dependency
+traffic through Gantry with one cache per upstream:
+
+```sh
+api() { curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d "$1"; }
+api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.docker.io",
+      "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
+api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
+api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+```
+
+- `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
+  `acme/hub/bitnami/redis` is `bitnami/redis`). Any OCI registry works as an upstream (GHCR, ECR, Quay).
+- npm: `registry=https://registry.example.com/npm/acme/npmjs/` in `.npmrc`, as for any Gantry npm registry.
+- cargo: replace crates.io in `~/.cargo/config.toml` (with the `cargo:token` credential provider above, and the
+  token in `CARGO_REGISTRIES_CRATES_IO_PROXY_TOKEN` or `cargo login --registry crates-io-proxy`):
+
+  ```toml
+  [registries.crates-io-proxy]
+  index = "sparse+https://registry.example.com/cargo/acme/crates-io/index/"
+
+  [source.crates-io]
+  replace-with = "crates-io-proxy"
+  ```
+
+Tags, packuments, and index files are revalidated with the upstream once they are older than `ttl` (default
+`5m`); manifests by digest, layers, tarballs, and `.crate` files are fetched once, verified against their digest,
+`integrity`, or `cksum`, and kept. Responses say how they were served in `x-gantry-cache`: `hit`, `miss`,
+`revalidated`, or `stale` (the upstream could not be reached). Cached content is ordinary versions, so the
+dashboard lists it, each newly cached version is audited (`version.cache`, actor `system`), and retention
+policies prune it. Upstream passwords need `GANTRY_ENCRYPTION_KEY` and are never returned. Publishing to a cache is
+refused.
+
+Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry refuses loopback, private, link-local
+(cloud metadata), and other special ranges when the URL is saved and again on every connection and redirect. To
+proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10.20.0.0/16`.
+
 ### SSO, teams, and trusted publishing
 
 Set `GANTRY_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `GANTRY_DASHBOARD_ORIGINS`, register
@@ -130,6 +172,10 @@ curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/
 curl -X POST 'https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/run?dry_run=true' \
   -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
 
+# What would a policy delete, before saving it? Reads only: no run, no lease, no audit event.
+curl -X POST https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/preview \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d '{"keep_latest": 3}'
+
 # Run retention and the sweep now (instance administrators), and see past runs.
 curl -X POST https://registry.example.com/api/v1/gc -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
 curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
@@ -138,6 +184,23 @@ curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANT
 Policy fields: `keep_latest` (newest N per package), `max_age` (keep versions younger than this), and for OCI
 `untagged_max_age`; a version goes when no configured rule keeps it. `packages` limits the policy to matching
 names, and `"enabled": false` keeps scheduled runs from applying it. Durations are `30m`, `24h`, `7d`, or `2w`.
+
+### Search, sizes, and the audit log
+
+```sh
+# Packages whose names contain "api" (ignoring case, and - versus _), across every registry you can read,
+# or in one registry. Listings carry each package's latest version and when it was published.
+curl 'https://registry.example.com/api/v1/orgs/acme/packages?q=api' -H "Authorization: Bearer $TOKEN"
+curl 'https://registry.example.com/api/v1/orgs/acme/registries/containers/packages?q=api' -H "Authorization: Bearer $TOKEN"
+
+# An image's total size, config and layers (digest, size, media type), or an index's platforms.
+curl https://registry.example.com/api/v1/orgs/acme/registries/containers/packages/api/versions/sha256:... \
+  -H "Authorization: Bearer $TOKEN"
+
+# Token events by one actor in the last day, under one registry.
+curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&actor=ada@acme.dev&target_prefix=acme/containers/&since=$(date -u -v-1d +%FT%TZ)" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 ## Configuration
 
@@ -156,7 +219,8 @@ names, and `"enabled": false` keeps scheduled runs from applying it. Durations a
 | `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
 | `GANTRY_DASHBOARD_ORIGINS` | | Comma-separated dashboard origins allowed by CORS on `/api` and `/auth` and as SSO redirect URIs |
-| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets; required to configure SSO |
+| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets and upstream passwords; required to configure SSO or a pull-through cache with credentials |
+| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Comma-separated CIDRs that upstreams and OIDC issuers may reach besides public addresses, such as an internal Artifactory or Keycloak (`10.0.0.0/8,fd00::/8`) |
 | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |
 | `GANTRY_LOG_JSON` | `false` | JSON logs |
 | `GANTRY_GC_INTERVAL` | `1h` | How often retention and garbage collection run; `0` disables the schedule |
@@ -195,6 +259,7 @@ cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses po
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 cargo build -p gantry-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
+cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
 ```
 
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless
@@ -224,7 +289,8 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members and teams,
-single sign-on, and trust policies. It is one build that runs on Vercel, as a Node server, or as a container, and it
+single sign-on, and trust policies, with package search (press ⌘K), OCI image sizes and layers, retention policies
+with a live preview of what they delete, and garbage collection runs for instance administrators. It is one build that runs on Vercel, as a Node server, or as a container, and it
 works against any Gantry server: the browser calls the Gantry API directly with the signed-in token, so a server on a
 private network works as long as the user's browser can reach it. People sign in with an API token or, when the org
 has it configured, single sign-on. The token is kept in memory and in the tab's `sessionStorage` only, and every page
@@ -258,5 +324,10 @@ cargo build -p gantry-server
 cd dashboard
 scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
 GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
-pnpm test                                                # Playwright smoke test; starts both if they are not running
+pnpm test                                                # Playwright tests; starts both if they are not running
+SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts  # the newer screens in light and dark
 ```
+
+The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_PORT`, `GANTRY_DEV_DEX_PORT`,
+`GANTRY_DEV_DEX_CONTAINER`, and `GANTRY_DEV_DASHBOARDS`; point the tests at a running dashboard with
+`PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly).

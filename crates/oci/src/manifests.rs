@@ -6,16 +6,16 @@ use axum::{
 use gantry_core::{
     Digest,
     digest::{Algorithm, Hasher},
-    model::{BlobLink, Publish, RefKind, VersionRef},
+    model::{BlobLink, Publish, RefKind, Version, VersionRef},
 };
 use serde_json::{Value, json};
 
 use crate::{Handler, INDEX_MEDIA_TYPE, OciError, Reference, Result, names};
 
-const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The content a manifest points at: config and layers, index entries, and its subject.
-fn manifest_refs(doc: &Value) -> Result<Vec<VersionRef>> {
+pub(crate) fn manifest_refs(doc: &Value) -> Result<Vec<VersionRef>> {
     let config = doc.get("config").map(|d| (RefKind::Blob, d));
     let layers = doc.get("layers").and_then(Value::as_array).into_iter().flatten().map(|d| (RefKind::Blob, d));
     let manifests =
@@ -50,8 +50,28 @@ fn external_layers(doc: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// The version metadata recorded for a manifest: what referrers and
+/// responses need without reading the manifest back.
+pub(crate) fn manifest_metadata(doc: &Value, media_type: &str) -> Value {
+    let subject = doc.get("subject").and_then(|s| s.get("digest")).and_then(Value::as_str);
+    let artifact_type = doc
+        .get("artifactType")
+        .or_else(|| doc.get("config").and_then(|c| c.get("mediaType")))
+        .cloned()
+        .unwrap_or(Value::Null);
+    json!({
+        "mediaType": media_type,
+        "artifactType": artifact_type,
+        "annotations": doc.get("annotations").cloned().unwrap_or(Value::Null),
+        "subject": subject,
+    })
+}
+
 impl Handler<'_> {
     pub(crate) async fn get_manifest(&self, reference: Reference<'_>, head: bool) -> Result<Response> {
+        if self.repo.registry.upstream.is_some() {
+            return self.proxy_manifest(reference, head).await;
+        }
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
         let version = match reference {
             Reference::Digest(digest) => self.gantry.meta.version(&package.id, digest.as_str()).await?,
@@ -61,6 +81,10 @@ impl Handler<'_> {
             },
         };
         let version = version.ok_or_else(OciError::manifest_unknown)?;
+        self.manifest_response(&version, head).await
+    }
+
+    pub(crate) async fn manifest_response(&self, version: &Version, head: bool) -> Result<Response> {
         let digest = version.digest.clone().ok_or_else(OciError::manifest_unknown)?;
         let media_type = version.metadata.get("mediaType").and_then(Value::as_str).unwrap_or(INDEX_MEDIA_TYPE);
         let body = if head { Body::empty() } else { Body::from(self.gantry.blobs.read(&digest).await?) };
@@ -135,17 +159,7 @@ impl Handler<'_> {
         self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
 
         let subject = doc.get("subject").and_then(|s| s.get("digest")).and_then(Value::as_str).map(str::to_owned);
-        let artifact_type = doc
-            .get("artifactType")
-            .or_else(|| doc.get("config").and_then(|c| c.get("mediaType")))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let metadata = json!({
-            "mediaType": media_type,
-            "artifactType": artifact_type,
-            "annotations": doc.get("annotations").cloned().unwrap_or(Value::Null),
-            "subject": subject,
-        });
+        let metadata = manifest_metadata(&doc, &media_type);
         let audit = self.audit(
             "version.publish",
             &format!("@{digest}"),

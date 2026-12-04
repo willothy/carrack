@@ -80,6 +80,7 @@ async fn registry(meta: &dyn MetaStore, org: &Org, slug: &str) -> gantry_core::R
         visibility: Visibility::Private,
         description: None,
         created_at: chrono::Utc::now(),
+        upstream: None,
     };
     meta.create_registry(&registry, &record(Some(&org.id), "registry.create")).await?;
     Ok(registry)

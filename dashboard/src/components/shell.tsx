@@ -6,6 +6,7 @@ import {
   KeyRoundIcon,
   LogInIcon,
   LogOutIcon,
+  RecycleIcon,
   ScrollTextIcon,
   ShieldCheckIcon,
   UsersIcon,
@@ -41,11 +42,12 @@ import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { GantryMark } from './brand'
+import { PackageSearch } from './search'
 
 type Features = { members: boolean; sso: boolean; trust: boolean }
 
 export function Shell({ features, onSignOut, children }: { features: Features; onSignOut: () => Promise<void>; children: ReactNode }) {
-  const { org, isAdmin } = useOrg()
+  const { org, isAdmin, credential } = useOrg()
   const pathname = useLocation({ select: (location) => location.pathname })
   const base = `/${encodeURIComponent(org.slug)}`
   const nav = [
@@ -55,6 +57,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
     { to: '/$org/members', label: 'Members', icon: UsersIcon, show: features.members },
     { to: '/$org/sso', label: 'Single sign-on', icon: ShieldCheckIcon, show: features.sso },
     { to: '/$org/trust', label: 'Trust policies', icon: WorkflowIcon, show: features.trust },
+    { to: '/$org/gc', label: 'Garbage collection', icon: RecycleIcon, show: credential.instanceAdmin === true },
   ] as const
 
   return (
@@ -87,10 +90,14 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
         </SidebarFooter>
       </Sidebar>
       <SidebarInset>
-        <header className="flex h-12 items-center gap-2 border-b px-4 md:hidden">
-          <SidebarTrigger />
-          <GantryMark size={18} />
-          <span className="text-sm font-medium">{org.name || org.slug}</span>
+        <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur-sm md:px-10">
+          <div className="flex items-center gap-2 md:hidden">
+            <SidebarTrigger />
+            <GantryMark size={18} />
+          </div>
+          <div className="mx-auto flex w-full max-w-[1080px] justify-end">
+            <PackageSearch />
+          </div>
         </header>
         <div className="px-5 py-7 md:px-10 md:py-9">
           <div className="mx-auto max-w-[1080px]">{children}</div>

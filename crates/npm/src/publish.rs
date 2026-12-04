@@ -11,58 +11,21 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
 use gantry_core::{
-    Error,
     auth::Action,
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, VersionRef},
 };
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha1::Sha1;
-use sha2::{Digest as _, Sha256, Sha384, Sha512};
+use sha2::{Digest as _, Sha512};
 
-use crate::{Handler, NpmError, Result, names};
+use crate::{Handler, NpmError, Result, integrity::Integrity, names};
 
 #[derive(Deserialize)]
 struct Attachment {
     data: String,
     length: Option<usize>,
-}
-
-/// Checks the tarball against every hash the client declared in `dist`
-/// (`shasum` and each `integrity` entry); at least one must be present.
-fn verify(dist: &Map<String, Value>, tarball: &[u8]) -> Result<()> {
-    let mismatch = |expected: &str, actual: String| -> NpmError {
-        Error::DigestMismatch { expected: expected.to_owned(), actual }.into()
-    };
-    let mut checked = false;
-    if let Some(shasum) = dist.get("shasum").and_then(Value::as_str) {
-        let actual = hex::encode(Sha1::digest(tarball));
-        if !shasum.eq_ignore_ascii_case(&actual) {
-            return Err(mismatch(shasum, actual));
-        }
-        checked = true;
-    }
-    for entry in dist.get("integrity").and_then(Value::as_str).unwrap_or_default().split_whitespace() {
-        let (algorithm, expected) =
-            entry.split_once('-').ok_or_else(|| NpmError::invalid(format!("invalid integrity {entry:?}")))?;
-        let expected = expected.split('?').next().unwrap_or_default();
-        let actual = match algorithm {
-            "sha512" => B64.encode(Sha512::digest(tarball)),
-            "sha384" => B64.encode(Sha384::digest(tarball)),
-            "sha256" => B64.encode(Sha256::digest(tarball)),
-            "sha1" => B64.encode(Sha1::digest(tarball)),
-            _ => continue,
-        };
-        if actual != expected {
-            return Err(mismatch(entry, format!("{algorithm}-{actual}")));
-        }
-        checked = true;
-    }
-    if !checked {
-        return Err(NpmError::invalid("the version's dist has no shasum or integrity to verify the tarball against"));
-    }
-    Ok(())
 }
 
 impl Handler<'_> {
@@ -99,7 +62,9 @@ impl Handler<'_> {
             .get_mut("dist")
             .and_then(Value::as_object_mut)
             .ok_or_else(|| NpmError::invalid(format!("{name}@{version} has no dist")))?;
-        verify(dist, &tarball)?;
+        let mut integrity = Integrity::new(dist)?;
+        integrity.update(&tarball);
+        integrity.verify()?;
 
         let package = self.gantry.meta.package(&self.registry.id, name).await?;
         let mut has_latest = false;
@@ -151,23 +116,5 @@ impl Handler<'_> {
             )));
         }
         Ok((StatusCode::CREATED, Json(json!({ "ok": true, "id": name }))).into_response())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verifies_declared_hashes() {
-        let tarball = b"tarball bytes";
-        let sha512 = format!("sha512-{}", B64.encode(Sha512::digest(tarball)));
-        let shasum = hex::encode(Sha1::digest(tarball));
-        let dist = |value: Value| value.as_object().unwrap().clone();
-        assert!(verify(&dist(json!({ "integrity": sha512, "shasum": shasum })), tarball).is_ok());
-        assert!(verify(&dist(json!({ "integrity": format!("sha1-abc {sha512}") })), tarball).is_err());
-        assert!(verify(&dist(json!({ "integrity": "md5-xyz" })), tarball).is_err(), "nothing verifiable");
-        assert!(verify(&dist(json!({ "shasum": "00" })), tarball).is_err());
-        assert!(verify(&dist(json!({ "integrity": sha512 })), b"other bytes").is_err());
     }
 }

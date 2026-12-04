@@ -1,14 +1,15 @@
 //! Row shapes for each query, as tuples sqlx decodes, and their conversions
 //! into the model. Each `*_cols!` lists the columns its tuple expects, in order.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Error, Result,
     audit::{Actor, AuditEvent},
     auth::{Grant, Token},
-    gc::{BlobCandidate, GcRun, GcStats},
+    gc::{BlobCandidate, GcRun, GcStats, Period},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User},
-    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
+    upstream::UpstreamEntry,
 };
 use ipnet::IpNet;
 use serde_json::Value;
@@ -36,13 +37,50 @@ pub fn org((id, slug, name, created_at): OrgRow) -> Result<Org> {
 
 macro_rules! registry_cols {
     () => {
-        "id, org_id, slug, format, visibility, description, created_at"
+        "id, org_id, slug, format, visibility, description, created_at, \
+         upstream_url, upstream_username, upstream_password, upstream_ttl"
     };
 }
-pub type RegistryRow = (String, String, String, String, String, Option<String>, Ts);
+pub type RegistryRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Ts,
+    Option<String>,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<i64>,
+);
 
-pub fn registry((id, org_id, slug, format, visibility, description, created_at): RegistryRow) -> Result<Registry> {
-    Ok(Registry { id, org_id, slug, format: format.parse()?, visibility: visibility.parse()?, description, created_at })
+pub fn registry(
+    (id, org_id, slug, format, visibility, description, created_at, url, username, password, ttl): RegistryRow,
+) -> Result<Registry> {
+    let upstream =
+        url.map(|url| Upstream { url, username, password, ttl: Period(TimeDelta::seconds(ttl.unwrap_or(0))) });
+    Ok(Registry {
+        id,
+        org_id,
+        slug,
+        format: format.parse()?,
+        visibility: visibility.parse()?,
+        description,
+        created_at,
+        upstream,
+    })
+}
+
+macro_rules! upstream_entry_cols {
+    () => {
+        "registry_id, key, digest, size, etag, fetched_at"
+    };
+}
+pub type UpstreamEntryRow = (String, String, String, i64, Option<String>, Ts);
+
+pub fn upstream_entry((registry_id, key, digest, size, etag, fetched_at): UpstreamEntryRow) -> Result<UpstreamEntry> {
+    Ok(UpstreamEntry { registry_id, key, digest: digest.parse()?, size, etag, fetched_at })
 }
 
 macro_rules! package_cols {
@@ -386,6 +424,14 @@ pub fn version_ref(kind: &str, digest: &str) -> Result<VersionRef> {
         other => return Err(Error::Database(format!("unknown ref kind {other:?}"))),
     };
     Ok(VersionRef { kind, digest: digest.parse()? })
+}
+
+/// `version_id, kind, digest, size, media_type`.
+pub type VersionBlobRow = (String, String, String, Option<i64>, Option<String>);
+
+pub fn version_blob((version_id, kind, digest, size, media_type): VersionBlobRow) -> Result<VersionBlob> {
+    let VersionRef { kind, digest } = version_ref(&kind, &digest)?;
+    Ok(VersionBlob { version_id, kind, digest, size, media_type })
 }
 
 macro_rules! gc_run_cols {
