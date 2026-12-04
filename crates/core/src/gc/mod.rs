@@ -16,7 +16,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use self::{
-    retention::{Planned, Rule, plan},
+    retention::{Planned, PreviewVersion, RetentionPreview, Rule, plan, preview},
     run::{BlobReport, Collector, GcConfig, GcReport, RunRequest, Scope, VersionReport},
 };
 use crate::{

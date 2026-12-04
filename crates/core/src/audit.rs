@@ -82,6 +82,17 @@ pub struct AuditQuery {
     /// Only events with a sequence number above this, for paging forwards.
     pub after: Option<i64>,
     pub action: Option<String>,
+    /// Only events whose action starts with this, such as `token.`.
+    pub action_prefix: Option<String>,
+    /// Only events whose actor has this id (a user, token, or workload
+    /// subject) or this name (an email, token name, or issuer).
+    pub actor: Option<String>,
+    /// Only events whose target starts with this, such as `acme/containers/`.
+    pub target_prefix: Option<String>,
+    /// Only events at or after this time.
+    pub since: Option<DateTime<Utc>>,
+    /// Only events before this time.
+    pub until: Option<DateTime<Utc>>,
     pub limit: usize,
     pub ascending: bool,
 }

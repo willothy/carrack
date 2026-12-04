@@ -16,7 +16,8 @@ use crate::{
         Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
         UserIdentity,
     },
-    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version},
+    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob},
+    search::PackageCursor,
 };
 
 #[async_trait]
@@ -37,6 +38,25 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn package_by_folded_name(&self, registry_id: &str, name: &str) -> Result<Option<Package>>;
     /// Packages ordered by name, starting after `after`.
     async fn list_packages(&self, registry_id: &str, after: Option<&str>, limit: usize) -> Result<Vec<Package>>;
+    /// Packages in any of `registry_ids` whose folded name (see
+    /// [`crate::search`]) contains the folded `query`, ordered by name then id
+    /// and starting after `after`. Answered from the name grams, so the cost
+    /// follows the packages that share a gram with the query rather than the
+    /// size of the registries. An empty query matches nothing.
+    async fn search_packages(
+        &self,
+        registry_ids: &[String],
+        query: &str,
+        after: Option<&PackageCursor>,
+        limit: usize,
+    ) -> Result<Vec<Package>>;
+    /// The most recently published version of each of `package_ids` that has
+    /// one (newest `created_at`, then highest id), in any order.
+    async fn latest_versions(&self, package_ids: &[String]) -> Result<Vec<Version>>;
+    /// Every reference of every version of a package, with the referenced
+    /// blob's size (`None` without a blob row) and the media type the package
+    /// linked it with, in any order.
+    async fn version_blobs(&self, package_id: &str) -> Result<Vec<VersionBlob>>;
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()>;
 
     /// Records that a package may serve a blob, creating the package if needed.

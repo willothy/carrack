@@ -1,5 +1,5 @@
 use axum::{Json, extract::Query};
-use gantry_core::auth::Action;
+use gantry_core::{auth::Action, search::PackageCursor};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -14,30 +14,36 @@ pub struct SearchQuery {
 }
 
 /// `cargo search`: crate names containing the query, ignoring case and
-/// treating `-` and `_` alike. Scans the registry's package list, which is
-/// fine at private-registry sizes.
+/// treating `-` and `_` alike, or every crate for an empty query. Reads only
+/// the matching crates (through the name index), counting all of them for
+/// `meta.total`.
 pub async fn search(access: Access, Query(query): Query<SearchQuery>) -> Result<Json<Value>> {
     access.authorize(None, Action::Read)?;
-    let needle = query.q.unwrap_or_default().to_ascii_lowercase().replace('_', "-");
+    let needle = query.q.unwrap_or_default().trim().to_owned();
     let limit = query.per_page.unwrap_or(10).clamp(1, 100);
     let meta = &access.gantry.meta;
-    let (mut total, mut found, mut after) = (0, Vec::new(), None);
+    let registries = [access.registry.id.clone()];
+    let (mut total, mut found, mut after) = (0, Vec::new(), None::<PackageCursor>);
     loop {
-        let page = meta.list_packages(&access.registry.id, after.as_deref(), PAGE).await?;
+        let page = if needle.is_empty() {
+            meta.list_packages(&registries[0], after.as_ref().map(|c| c.name.as_str()), PAGE).await?
+        } else {
+            meta.search_packages(&registries, &needle, after.as_ref(), PAGE).await?
+        };
         for package in &page {
-            if package.name.to_ascii_lowercase().replace('_', "-").contains(&needle)
-                && access.ctx.principal.can(&access.registry, Some(&package.name), Action::Read)
-            {
+            if access.ctx.principal.can(&access.registry, Some(&package.name), Action::Read) {
                 total += 1;
                 if found.len() < limit {
                     found.push(package.clone());
                 }
             }
         }
-        if page.len() < PAGE {
-            break;
+        match page.last() {
+            Some(last) if page.len() == PAGE => {
+                after = Some(PackageCursor { name: last.name.clone(), id: last.id.clone() })
+            }
+            _ => break,
         }
-        after = page.last().map(|p| p.name.clone());
     }
     let mut crates = Vec::with_capacity(found.len());
     for package in found {

@@ -1,10 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
+import { ChevronRightIcon } from 'lucide-react'
+import { Fragment, useId, useState } from 'react'
 import { CodeBlock, CopyButton, Mono } from '@/components/copy'
+import { ManifestContents } from '@/components/manifest'
 import { FormatBadge } from '@/components/registry'
 import { ErrorState, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -12,6 +16,7 @@ import type { Registry, Tag, Version } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { formatBytes, shortDigest } from '@/lib/format'
 import { queries } from '@/lib/queries'
+import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/$org/registries/$registry/packages/$')({
   head: ({ params }) => ({ meta: [{ title: `${params._splat} · Gantry` }] }),
@@ -71,6 +76,7 @@ function PackagePage() {
       {header}
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
+        {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
         {registry.data.format !== 'cargo' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
@@ -90,6 +96,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
   const { registryUrl } = useTarget()
   const host = new URL(registryUrl).host
   const current = defaultVersion(registry, versions, tags)
+  const currentVersion = registry.format === 'oci' ? versionOfTag(versions, tags, current) : versions.find((v) => v.version === current)
   const install = {
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
@@ -99,11 +106,12 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
     { label: registry.format === 'oci' ? 'Manifests' : 'Versions', value: versions.length },
     { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' },
+    { label: registry.format === 'oci' ? 'Image size' : 'Size', value: currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—' },
     { label: 'Last published', value: <RelativeTime iso={versions[0]?.created_at} fallback="Never" /> },
   ].filter((s) => !s.hide)
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
-      <Card className="grid grid-cols-2 gap-px bg-border py-0">
+      <Card className="grid grid-cols-2 gap-px bg-border py-0 [&>:last-child:nth-child(odd)]:col-span-2">
         {stats.map((s) => (
           <div key={s.label} className="flex flex-col gap-1 bg-card px-4 py-3">
             <span className="text-xs text-muted-foreground">{s.label}</span>
@@ -116,6 +124,30 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         <CodeBlock code={install} />
       </div>
     </div>
+  )
+}
+
+function versionOfTag(versions: Version[], tags: Tag[], tag: string | undefined): Version | undefined {
+  const id = tags.find((t) => t.name === tag)?.version_id
+  return versions.find((v) => v.id === id)
+}
+
+/** The default tag's layers, or its platforms for a multi-platform image. */
+function Image({ registry, name, versions, tags }: { registry: Registry; name: string; versions: Version[]; tags: Tag[] }) {
+  const tag = defaultVersion(registry, versions, tags)
+  const version = versionOfTag(versions, tags, tag) ?? versions[0]
+  if (!version) return null
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="flex items-baseline gap-2 text-sm font-semibold">
+        {/index|manifest\.list/.test(String(version.metadata?.mediaType ?? '')) ? 'Platforms' : 'Layers'}
+        <span className="font-normal text-muted-foreground">
+          {tag ? <Mono>{tag}</Mono> : <Mono>{shortDigest(version.version)}</Mono>}
+          {version.total_size !== undefined && ` · ${formatBytes(version.total_size)}`}
+        </span>
+      </h2>
+      <ManifestContents registry={registry.slug} name={name} digest={version.version} />
+    </section>
   )
 }
 
@@ -133,7 +165,7 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
             <TableRow>
               <TableHead>Tag</TableHead>
               <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-              <TableHead>{oci ? 'Manifest size' : 'Size'}</TableHead>
+              <TableHead>Size</TableHead>
               <TableHead className="text-right">Updated</TableHead>
             </TableRow>
           </TableHeader>
@@ -148,7 +180,7 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
                       <Mono className="font-medium">{tag.name}</Mono>
                     </TableCell>
                     <TableCell>{oci ? <Digest digest={tag.version} /> : <Mono>{tag.version}</Mono>}</TableCell>
-                    <TableCell className="text-muted-foreground">{version ? formatBytes(version.size) : '—'}</TableCell>
+                    <TableCell className="text-muted-foreground tabular-nums">{version ? formatBytes(version.total_size ?? version.size) : '—'}</TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       <RelativeTime iso={tag.updated_at} />
                     </TableCell>
@@ -171,9 +203,14 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
       <Table>
         <TableHeader>
           <TableRow>
+            {oci && (
+              <TableHead className="w-8">
+                <span className="sr-only">Contents</span>
+              </TableHead>
+            )}
             <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
             <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : 'Checksum'}</TableHead>
-            <TableHead>{oci ? 'Manifest size' : 'Size'}</TableHead>
+            <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
           </TableRow>
@@ -182,7 +219,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
             return (
-              <TableRow key={v.id} className={v.yanked ? 'text-muted-foreground' : undefined}>
+              <VersionRow key={v.id} registry={registry} version={v} columns={6}>
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {oci ? <Digest digest={v.version} /> : <Mono className="font-medium">{v.version}</Mono>}
@@ -194,7 +231,9 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
-                <TableCell className="text-muted-foreground">{formatBytes(v.size)}</TableCell>
+                <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
+                  {formatBytes(v.total_size ?? v.size)}
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   <RelativeTime iso={v.created_at} />
                 </TableCell>
@@ -211,12 +250,39 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                   </div>
                   {deprecated && <p className="mt-1 max-w-xs truncate text-right text-xs text-muted-foreground">{deprecated}</p>}
                 </TableCell>
-              </TableRow>
+              </VersionRow>
             )
           })}
         </TableBody>
       </Table>
     </section>
+  )
+}
+
+/** A version's row; OCI rows expand to the manifest's layers or platforms. */
+function VersionRow({ registry, version, columns, children }: { registry: Registry; version: Version; columns: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const name = Route.useParams()._splat ?? ''
+  if (registry.format !== 'oci') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
+  return (
+    <Fragment>
+      <TableRow className={cn(open && 'bg-muted/40')}>
+        <TableCell className="pr-0">
+          <Button variant="ghost" size="icon-xs" aria-expanded={open} aria-controls={id} aria-label={`Contents of ${shortDigest(version.version)}`} onClick={() => setOpen(!open)} className="text-muted-foreground">
+            <ChevronRightIcon className={cn('transition-transform duration-150 ease-(--ease-out)', open && 'rotate-90')} />
+          </Button>
+        </TableCell>
+        {children}
+      </TableRow>
+      {open && (
+        <TableRow id={id} className="bg-muted/40 hover:bg-muted/40">
+          <TableCell colSpan={columns} className="px-4 py-3 whitespace-normal">
+            <ManifestContents registry={registry.slug} name={name} digest={version.version} />
+          </TableCell>
+        </TableRow>
+      )}
+    </Fragment>
   )
 }
 

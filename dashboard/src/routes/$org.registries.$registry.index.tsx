@@ -1,8 +1,10 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { BoxesIcon, SearchIcon } from 'lucide-react'
 import { useState } from 'react'
+import { Mono } from '@/components/copy'
 import { FormatBadge, VisibilityLabel } from '@/components/registry'
+import { RetentionEditor } from '@/components/retention'
 import { SetupInstructions } from '@/components/setup'
 import { EmptyState, ErrorState, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
@@ -11,14 +13,18 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useDebounced } from '@/hooks/use-debounced'
 import type { Registry } from '@/lib/api'
 import { useOrg } from '@/lib/context'
+import { shortDigest } from '@/lib/format'
 import { queries } from '@/lib/queries'
 
-type Tab = 'packages' | 'setup'
+type Tab = 'packages' | 'setup' | 'retention'
 
 export const Route = createFileRoute('/$org/registries/$registry/')({
-  validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({ tab: search.tab === 'setup' ? 'setup' : undefined }),
+  validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
+    tab: search.tab === 'setup' || search.tab === 'retention' ? search.tab : undefined,
+  }),
   head: ({ params }) => ({ meta: [{ title: `${params.registry} · Gantry` }] }),
   component: RegistryPage,
 })
@@ -56,10 +62,11 @@ function RegistryPage() {
         description={registry.data.description}
         actions={<VisibilityLabel visibility={registry.data.visibility} />}
       />
-      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'setup' ? 'setup' : undefined }, replace: true })} className="gap-5">
+      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'packages' ? undefined : (next as Tab) }, replace: true })} className="gap-5">
         <TabsList variant="line">
           <TabsTrigger value="packages">Packages</TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
+          {scope.isAdmin && <TabsTrigger value="retention">Retention</TabsTrigger>}
         </TabsList>
         <TabsContent value="packages">
           <Packages registry={registry.data} />
@@ -67,6 +74,11 @@ function RegistryPage() {
         <TabsContent value="setup">
           <SetupInstructions registry={registry.data} />
         </TabsContent>
+        {scope.isAdmin && (
+          <TabsContent value="retention">
+            <RetentionEditor registry={registry.data} />
+          </TabsContent>
+        )}
       </Tabs>
     </>
   )
@@ -75,17 +87,19 @@ function RegistryPage() {
 function Packages({ registry }: { registry: Registry }) {
   const scope = useOrg()
   const [filter, setFilter] = useState('')
+  const q = useDebounced(filter.trim(), 150)
   const packages = useInfiniteQuery({
-    queryKey: [scope.org.slug, 'registries', registry.slug, 'packages'],
-    queryFn: ({ pageParam }) => scope.client.packages(scope.org.slug, registry.slug, pageParam),
+    queryKey: [scope.org.slug, 'registries', registry.slug, 'packages', q],
+    queryFn: ({ pageParam }) => scope.client.packages(scope.org.slug, registry.slug, { after: pageParam, q: q || undefined }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next ?? undefined,
+    placeholderData: keepPreviousData,
   })
 
   if (packages.isPending) return <SkeletonRows columns={3} />
   if (packages.isError) return <ErrorState error={packages.error} retry={() => packages.refetch()} />
   const all = packages.data.pages.flatMap((page) => page.packages)
-  if (all.length === 0) {
+  if (all.length === 0 && !q && !filter) {
     return (
       <EmptyState
         icon={<BoxesIcon />}
@@ -100,32 +114,32 @@ function Packages({ registry }: { registry: Registry }) {
       </EmptyState>
     )
   }
-  const needle = filter.trim().toLowerCase()
-  const shown = needle ? all.filter((p) => p.name.toLowerCase().includes(needle)) : all
 
   return (
     <div className="flex flex-col gap-3">
       <div className="relative max-w-xs">
         <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter packages" aria-label="Filter packages" className="bg-card pl-8" />
+        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search packages" aria-label="Search packages in this registry" className="bg-card pl-8" />
+        {packages.isFetching && !packages.isFetchingNextPage && <Spinner className="absolute top-1/2 right-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />}
       </div>
       <Table>
         <TableHeader>
           <TableRow>
             <TableHead>Package</TableHead>
-            <TableHead>Updated</TableHead>
+            <TableHead>Latest</TableHead>
+            <TableHead>Published</TableHead>
             <TableHead className="text-right">Created</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {shown.length === 0 ? (
+          {all.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={3} className="text-center text-muted-foreground">
-                No loaded package matches “{filter}”.
+              <TableCell colSpan={4} className="text-center text-muted-foreground">
+                No package matches “{q || filter}”.
               </TableCell>
             </TableRow>
           ) : (
-            shown.map((p) => (
+            all.map((p) => (
               <TableRow key={p.id}>
                 <TableCell>
                   <Link to="/$org/registries/$registry/packages/$" params={{ org: scope.org.slug, registry: registry.slug, _splat: p.name }} className="font-mono text-[13px] font-medium">
@@ -133,7 +147,14 @@ function Packages({ registry }: { registry: Registry }) {
                   </Link>
                 </TableCell>
                 <TableCell className="text-muted-foreground">
-                  <RelativeTime iso={p.updated_at} />
+                  {p.latest_version ? (
+                    <Mono title={p.latest_version}>{p.latest_version.includes(':') ? shortDigest(p.latest_version) : p.latest_version}</Mono>
+                  ) : (
+                    <span className="text-subtle">—</span>
+                  )}
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  <RelativeTime iso={p.latest_published_at} />
                 </TableCell>
                 <TableCell className="text-right text-muted-foreground">
                   <RelativeTime iso={p.created_at} />

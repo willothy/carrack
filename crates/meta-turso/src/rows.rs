@@ -5,7 +5,7 @@ use gantry_core::{
     auth::Token,
     gc::{BlobCandidate, GcRun, RetentionPolicy},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User},
-    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionBlob, VersionRef},
 };
 use turso::{Row, Value};
 
@@ -112,6 +112,12 @@ pub const TAG_COLS: &str = "t.name, t.version_id, v.version, t.updated_at";
 
 pub fn tag(row: &Row) -> Result<Tag> {
     Ok(Tag { name: text(row, 0)?, version_id: text(row, 1)?, version: text(row, 2)?, updated_at: ts(row, 3)? })
+}
+
+/// \`version_id, kind, digest, size, media_type\`.
+pub fn version_blob(row: &Row) -> Result<VersionBlob> {
+    let VersionRef { kind, digest } = version_ref(row, 1)?;
+    Ok(VersionBlob { version_id: text(row, 0)?, kind, digest, size: opt_int(row, 3)?, media_type: opt_text(row, 4)? })
 }
 
 pub fn blob_link(row: &Row) -> Result<BlobLink> {
