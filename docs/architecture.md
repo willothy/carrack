@@ -36,7 +36,8 @@ flowchart LR
 | `gantry-cargo` | Cargo sparse registry and web API |
 | `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
-| `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, and `/auth` sign-in |
+| `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
+| `gantry-cloud` | The `gantry-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
 
 Formats are crates implementing `Format`, registered in `gantry_server::app`.
 
@@ -312,7 +313,7 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 | --- | --- | --- |
 | API token | `gty_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
 | User-bound API token | `gty_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
-| User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it; 12 hours |
+| User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Gantry Cloud; 12 hours |
 | Trusted publishing token | `gty_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
 | Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake) |
 
@@ -329,9 +330,21 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
   tokens (`"user_bound": false`). A bound token's effective permission is the intersection of its grants and
   its owner's role and team grants, loaded on every request, so it never exceeds its owner and loses access the
   moment they leave a team or the org.
-- **Sessions are org-scoped**: a session acts only in the org whose SSO connection issued it, so each org's IdP
-  and domain rules govern access to that org. `GET /api/v1/me` lists all of the user's orgs and names the
-  session's org.
+- **Sessions are org-scoped** with per-org SSO: a session acts only in the org whose SSO connection issued it, so
+  each org's IdP and domain rules govern access to that org. `GET /api/v1/me` lists all of the user's orgs and
+  names the session's org. A session from Gantry Cloud has no org (`session.org` is null) and acts in each org
+  the user belongs to with their role and teams there: `Credential::orgs` holds that access per org, loaded from
+  the current memberships and team grants on every request, so removing a member or a grant cuts a live session
+  off at its next request.
+- **Invitations and auto-join domains** are how people join an org besides an administrator adding them. An
+  invitation (`email`, `role`, team slugs, seven days) is accepted by a session whose verified email matches and
+  whose IdP is trusted for that org: Gantry Cloud, or the org's own SSO connection, never another org's IdP (its
+  administrators control what email it asserts). Signing in through an org's connection accepts that org's open
+  invitation, even outside its allowed domains. An auto-join domain adds people at a verified email domain with
+  the domain's role: every sign-in through Gantry Cloud, or, with per-org SSO, new members signing in through that
+  org's connection (the domain's role replaces the default). Accepting is one transaction
+  (`MetaStore::accept_invitation`): the membership (a current member keeps their role), the teams that still
+  exist, and the invitation's removal.
 - Formats accept `Bearer`, `Basic` (the credential as password), or a bare token header (cargo's style), so
   `docker login`, `.npmrc`, and cargo credentials take sessions and user-bound tokens as they take any token.
 
@@ -397,6 +410,90 @@ Events done with a session or a user-bound token name the user (`kind: user`, th
 credential they used; trusted publishing exchanges name the workload (`kind: workload`). Logins, logouts,
 provisioning, membership and team changes (including IdP syncs), SSO configuration, trust policies, and token
 exchanges are all audited.
+
+## Gantry Cloud
+
+`gantry-cloud` is the control plane for the hosted service and for self-hosted servers linked to it. Identity lives
+there; authorization stays on each registry server, so the same server code runs in every deployment shape:
+
+| Shape | Registry server | Sign-in |
+| --- | --- | --- |
+| Hosted | Gantry-run, many orgs, `GANTRY_CLOUD_PRIMARY` with static client credentials | Gantry Cloud |
+| Linked self-hosted | The customer's, registered with a tenant's registration token | Gantry Cloud |
+| Full self-hosted | The customer's, no cloud | Per-org SSO (above) |
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant D as Dashboard
+  participant G as Registry server
+  participant C as Gantry Cloud
+  participant U as GitHub / Google / company IdP
+  D->>B: redirect to G /auth/login (state, PKCE)
+  B->>G: GET /auth/login
+  G->>B: redirect to C /oauth/authorize (state, nonce, PKCE)
+  B->>C: GET /oauth/authorize
+  C->>B: no cloud session: /login
+  B->>U: sign in (or follow an email link)
+  U->>C: callback; C verifies, links the account, sets its session cookie
+  C->>B: redirect to G /auth/callback?code
+  B->>G: GET /auth/callback
+  G->>C: redeem code (client secret, PKCE), verify ID token against C's keys
+  G->>G: user by (cloud issuer, sub); auto-join domains; one-time code
+  G->>B: redirect to the dashboard; D redeems the code for a gtu_ session
+```
+
+### Accounts and sign-in
+
+People sign in with GitHub (the account's verified primary email), Google (an ID token with `email_verified`), an
+email link (single use, 15 minutes, behind a button so mail scanners do not spend it), or their company's OIDC
+provider. Each upstream account is an identity keyed by provider and subject; an identity seen for the first time
+joins the account with the same verified email, or creates one. Upstream IdPs are reached through
+`gantry_outbound` and verified with `gantry-oidc` (discovery, key rotation, PKCE, nonce), as on the servers. The
+cloud's own pages (`/login`) are server-rendered in the dashboard's theme; a browser session is an HttpOnly,
+`SameSite=Lax` cookie (`gcs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
+
+**Company SSO.** A company connects its IdP (`PUT /v1/companies/{id}/sso`) and proves each email domain with a TXT
+record at `_gantry-verification.<domain>`. A verified domain belongs to one company. People at it choose "Continue
+with company SSO", and the cloud accepts from that IdP only verified emails at the company's verified domains, so
+a company cannot sign in someone else's address. ID tokens name the companies a session signed in through
+(`companies`).
+
+### OpenID Connect provider
+
+Discovery, `/oauth/jwks`, `/oauth/authorize` (authorization code; PKCE S256 required for the public dashboard
+client), `/oauth/token`, `/oauth/userinfo`, and `/oauth/revoke`. Clients are first-party, so signing in is the
+consent. ID tokens are RS256 for ten minutes with `sub` (the cloud user id), `email`, `email_verified`, `name`,
+`picture`, and `companies`. Signing keys are sealed with the encryption key; a new one takes over every
+`GANTRY_CLOUD_KEY_ROTATION` (or on `Cloud::rotate_signing_key`) and replaced keys stay published for a day.
+Access tokens are `gtc_` rows: the dashboard's (scope `cloud`, 12 hours) reach the `/v1` API; others only
+`userinfo`. Codes live 60 seconds and are single-use.
+
+### Tenants and registration
+
+A tenant maps a slug to a linked server. Its owner gets a registration token (`gtr_`, 24 hours, single use,
+rotatable). The server posts it with its public URL to `/v1/servers/register`; before answering, the cloud calls
+`GET {public_url}/cloud/challenge?nonce=…` and requires `HMAC-SHA256(token, nonce)`, which only the token's holder
+can compute, so a tenant cannot claim a URL it does not serve. The callback goes through `gantry_outbound`, so it
+cannot reach the cloud's private network or metadata addresses. The server then gets an OIDC client (redirect URI
+`{public_url}/auth/callback`), stores it sealed with its own encryption key, and adds the tenant's dashboard
+origin to its CORS and redirect allowlist. Registering again with a rotated token moves the tenant and replaces
+the client secret. `GET /v1/tenants/{slug}` is the public lookup of active tenants (cached 60 seconds).
+
+### The server in cloud mode
+
+`GANTRY_CLOUD_URL` with a registration token (linked) or `GANTRY_CLOUD_PRIMARY` and client credentials (hosted).
+Registration runs after the listener is bound, retrying with backoff up to five minutes; a stored registration
+for the same cloud, token, and public URL is reused on restart. Every org signs in through the cloud with the
+phase 3 endpoints (`/auth/{org}/login` or the org-independent `/auth/login`), sessions have no org, and per-org
+SSO connections are refused. The cloud is configured by the operator, so the server reaches it whatever its
+address. On the hosted server, any person signed in through the cloud may create an org and administers it.
+
+### Audit
+
+Cloud mutations (accounts and identities, sign-ins and sign-outs, tokens, tenants and registrations, companies,
+domain verification, key rotation) are recorded in the same transaction in one hash chain, hashed exactly like a
+server's chains (`gantry_core::audit`); `Cloud::verify_audit` recomputes it.
 
 ## Audit log
 
@@ -541,7 +638,8 @@ that would allow it.
 All under `/api/v1`, authenticated with an API token or a session. Browsers on `GANTRY_DASHBOARD_ORIGINS` may call
 it (and `/auth`) cross-origin.
 
-- `GET /me`, `GET|POST /orgs`, `GET /orgs/{org}`
+- `GET /me`, `GET|POST /orgs` (`POST` for instance administrators, and for anyone signed in through Gantry Cloud
+  on the hosted server), `GET /orgs/{org}`
 - `GET|POST /orgs/{org}/registries` (`upstream` makes a pull-through cache), `GET|DELETE /orgs/{org}/registries/{registry}`
 - `GET /orgs/{org}/registries/{registry}/packages` (`?q=` to search), then `/{package}` (URL-encode slashes),
   `/versions`, `/versions/{version}`, `/tags`
@@ -550,7 +648,9 @@ it (and `/auth`) cross-origin.
 - `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
 - `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
   `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
-- `GET|PUT|DELETE /orgs/{org}/sso`
+- `GET|PUT|DELETE /orgs/{org}/sso` (`PUT` is refused in cloud mode)
+- `GET|POST /orgs/{org}/invitations`, `DELETE /orgs/{org}/invitations/{id}`, `GET|PUT /orgs/{org}/domains`
+  (org administrators); `GET /invitations` and `POST /invitations/{id}/accept` for the signed-in person
 - `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
 - `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`; filters below
 - `GET|PUT /orgs/{org}/registries/{registry}/retention`, `POST /orgs/{org}/registries/{registry}/retention/run`
@@ -610,14 +710,20 @@ use `(chain, actor_id, seq)`, `(chain, actor_name, seq)`, and `(chain, at)`. Tur
 order over one that narrows a range, so on Turso an actor filter runs as two ordered scans (by id and by name)
 merged with `UNION`, and a prefix filter names its index (`INDEXED BY`); Postgres plans these from statistics.
 
-Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
+Org slugs the dashboard uses as top-level paths are reserved (`model::RESERVED_ORG_SLUGS`: `orgs`, `self-host`,
+`sign-in`, `sso`, `cloud`, `api`, `auth`, `admin`, `settings`, `new`, `www`, `gantry`).
+
+Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /auth/login` (cloud mode),
+`GET /auth/{org}/sso`, `GET /auth/{org}/login`,
 `GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
 ## Roadmap
 
 1. Core, Turso metadata, OCI, management API
 2. npm and cargo formats
-3. OIDC SSO, teams and roles, trusted publishing (this phase)
+3. OIDC SSO, teams and roles, trusted publishing
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
-6. Pull-through caches for OCI registries, npm, and cargo (this phase); then SCIM, SAML, webhooks
+6. Pull-through caches for OCI registries, npm, and cargo
+7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode (this phase); then SCIM, SAML,
+   webhooks
