@@ -123,7 +123,9 @@ async fn org_sign_in(
     let profile = profile(&claims, connection.groups_claim.as_deref())?;
     let domain = profile.email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
     if !connection.allowed_domains.is_empty() && !connection.allowed_domains.iter().any(|d| d == domain) {
-        let invited = meta.invitations_for_email(&profile.email).await?.iter().any(|i| i.org_id == org.id);
+        let now = Utc::now();
+        let invitations = meta.invitations_for_email(&profile.email).await?;
+        let invited = invitations.iter().any(|i| i.org_id == org.id && i.expires_at > now);
         if !invited {
             return Err(Failure::denied(format!("{} is not an allowed email domain for this org", domain)));
         }
