@@ -13,7 +13,7 @@ port=${PORT:-5089}
 dex_port=${DEX_PORT:-5590}
 dex_image=${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}
 work=$(mktemp -d)
-dex=gantry-sso-e2e-$$
+dex=${DEX_CONTAINER:-gantry-sso-e2e-$$}
 trap 'kill "$server" 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 issuer="http://localhost:$dex_port/dex"
