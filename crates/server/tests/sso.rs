@@ -205,6 +205,7 @@ async fn start() -> Harness {
     let settings = Settings {
         dashboard_origins: vec![DASHBOARD.parse().unwrap()],
         encryption_key: Some(STANDARD.encode([42u8; 32]).parse().unwrap()),
+        ..Default::default()
     };
     let app = gantry_server::app_with(gantry, settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

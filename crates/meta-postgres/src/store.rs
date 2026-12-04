@@ -1,17 +1,18 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::Token,
+    gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
         UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, new_id},
+    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, new_id},
 };
 use serde_json::Value;
 use sqlx::{
@@ -105,6 +106,51 @@ async fn version_in(conn: &mut PgConnection, package_id: &str, version: &str) ->
         .map_err(db_err)?
         .map(rows::version)
         .transpose()
+}
+
+/// Takes a transaction-scoped advisory lock per digest, in sorted order.
+/// Garbage collection's claim and every link, touch, or publish of a blob
+/// take it first, so a claim and a new reference to the same blob never
+/// interleave: whichever commits second sees the other.
+async fn lock_digests(conn: &mut PgConnection, digests: &[String]) -> Result<()> {
+    let mut sorted: Vec<&String> = digests.iter().collect();
+    sorted.sort();
+    sorted.dedup();
+    for digest in sorted {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(digest)
+            .execute(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// The first of `digests` that garbage collection has claimed, if any.
+async fn claimed_blob(conn: &mut PgConnection, digests: &[String]) -> Result<Option<String>> {
+    sqlx::query_scalar("SELECT digest FROM blobs WHERE claimed_at IS NOT NULL AND digest = ANY($1) LIMIT 1")
+        .bind(digests)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)
+}
+
+/// Marks blob rows, and the package's links to them, as referenced at `at`.
+async fn touch_blobs(conn: &mut PgConnection, package_id: &str, digests: &[String], at: DateTime<Utc>) -> Result<()> {
+    sqlx::query("UPDATE blobs SET referenced_at = $1 WHERE digest = ANY($2)")
+        .bind(at)
+        .bind(digests)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    sqlx::query("UPDATE package_blobs SET referenced_at = $1 WHERE package_id = $2 AND digest = ANY($3)")
+        .bind(at)
+        .bind(package_id)
+        .bind(digests)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    Ok(())
 }
 
 impl PostgresMeta {
@@ -295,21 +341,29 @@ impl MetaStore for PostgresMeta {
 
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let digest = blob.digest.to_string();
+        lock_digests(&mut tx, std::slice::from_ref(&digest)).await?;
+        if claimed_blob(&mut tx, std::slice::from_ref(&digest)).await?.is_some() {
+            return Err(Error::conflict(format!("blob {digest} is being garbage collected; upload it again")));
+        }
         let now = Utc::now();
-        sqlx::query("INSERT INTO blobs (digest, size, created_at) VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING")
-            .bind(blob.digest.as_str())
-            .bind(blob.size)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO blobs (digest, size, created_at, referenced_at) VALUES ($1, $2, $3, $3) \
+             ON CONFLICT (digest) DO UPDATE SET referenced_at = excluded.referenced_at",
+        )
+        .bind(&digest)
+        .bind(blob.size)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
         let package = package_for_write(&mut tx, registry_id, package_name).await?;
         sqlx::query(
-            "INSERT INTO package_blobs (package_id, digest, media_type, created_at) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (package_id, digest) DO NOTHING",
+            "INSERT INTO package_blobs (package_id, digest, media_type, created_at, referenced_at) \
+             VALUES ($1, $2, $3, $4, $4) ON CONFLICT (package_id, digest) DO UPDATE SET referenced_at = excluded.referenced_at",
         )
         .bind(&package.id)
-        .bind(blob.digest.as_str())
+        .bind(&digest)
         .bind(&blob.media_type)
         .bind(now)
         .execute(&mut *tx)
@@ -342,8 +396,27 @@ impl MetaStore for PostgresMeta {
 
     async fn publish(&self, publish: &Publish, audit: &AuditRecord) -> Result<Published> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let digests: Vec<String> =
+            publish.digest.iter().chain(publish.refs.iter().map(|r| &r.digest)).map(Digest::to_string).collect();
+        // Digests before the package row, the order link_blob takes them in.
+        lock_digests(&mut tx, &digests).await?;
         let package = package_for_write(&mut tx, &publish.registry_id, &publish.package_name).await?;
-        let (version, created) = match version_in(&mut tx, &package.id, &publish.version).await? {
+        // Share-locked so a concurrent delete_version_if_unreferenced either
+        // waits for this publish (and sees its tags) or goes first (and this
+        // publish creates the version again).
+        let existing = sqlx::query_as(concat!(
+            "SELECT ",
+            version_cols!(),
+            " FROM versions v WHERE v.package_id = $1 AND v.version = $2 FOR SHARE"
+        ))
+        .bind(&package.id)
+        .bind(&publish.version)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .map(rows::version)
+        .transpose()?;
+        let (version, created) = match existing {
             Some(existing) if existing.digest == publish.digest => (existing, false),
             Some(_) => {
                 return Err(Error::conflict(format!(
@@ -352,6 +425,27 @@ impl MetaStore for PostgresMeta {
                 )));
             }
             None => {
+                if let Some(claimed) = claimed_blob(&mut tx, &digests).await? {
+                    return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
+                }
+                for reference in publish.refs.iter().filter(|r| matches!(r.kind, RefKind::Manifest | RefKind::Subject))
+                {
+                    // Share-locked like the version above, so the referenced
+                    // version cannot be deleted under this one.
+                    let found = sqlx::query("SELECT 1 FROM versions WHERE package_id = $1 AND digest = $2 FOR SHARE")
+                        .bind(&package.id)
+                        .bind(reference.digest.as_str())
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                    if reference.kind == RefKind::Manifest && found.is_none() {
+                        return Err(Error::conflict(format!(
+                            "manifest {} is not in {}",
+                            reference.digest, publish.package_name
+                        )));
+                    }
+                }
+                touch_blobs(&mut tx, &package.id, &digests, Utc::now()).await?;
                 let version = Version {
                     id: new_id(),
                     package_id: package.id.clone(),
@@ -1060,6 +1154,343 @@ impl MetaStore for PostgresMeta {
 
     async fn delete_trust_policy(&self, id: &str, audit: &AuditRecord) -> Result<()> {
         self.audited(sqlx::query("DELETE FROM trust_policies WHERE id = $1").bind(id), audit).await?;
+        Ok(())
+    }
+
+    async fn touch_blob_links(&self, package_id: &str, digests: &[Digest]) -> Result<Vec<Digest>> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let digests: Vec<String> = digests.iter().map(Digest::to_string).collect();
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        lock_digests(&mut tx, &digests).await?;
+        touch_blobs(&mut tx, package_id, &digests, Utc::now()).await?;
+        let linked: Vec<String> =
+            sqlx::query_scalar("SELECT digest FROM package_blobs WHERE package_id = $1 AND digest = ANY($2)")
+                .bind(package_id)
+                .bind(&digests)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        linked.iter().map(|d| d.parse()).collect()
+    }
+
+    async fn unreferenced_blobs(
+        &self,
+        cutoff: DateTime<Utc>,
+        after: Option<&Digest>,
+        limit: usize,
+    ) -> Result<Vec<BlobCandidate>> {
+        sqlx::query_as(
+            "SELECT b.digest, b.size, b.claimed_at FROM blobs b WHERE b.digest > $1 AND (b.claimed_at IS NOT NULL OR \
+             (b.referenced_at < $2 \
+              AND NOT EXISTS (SELECT 1 FROM package_blobs pb WHERE pb.digest = b.digest AND pb.referenced_at >= $2) \
+              AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.digest = b.digest) \
+              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest))) \
+             ORDER BY b.digest LIMIT $3",
+        )
+        .bind(after.map(Digest::as_str).unwrap_or(""))
+        .bind(cutoff)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(rows::blob_candidate)
+        .collect()
+    }
+
+    async fn missing_blobs(&self, digests: &[Digest]) -> Result<Vec<Digest>> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: Vec<&str> = digests.iter().map(Digest::as_str).collect();
+        let known: Vec<String> = sqlx::query_scalar("SELECT digest FROM blobs WHERE digest = ANY($1)")
+            .bind(&wanted)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(digests.iter().filter(|d| !known.iter().any(|k| k == d.as_str())).cloned().collect())
+    }
+
+    async fn claim_blob(&self, digest: &Digest, size: i64, cutoff: DateTime<Utc>) -> Result<bool> {
+        let digest = digest.to_string();
+        let now = Utc::now();
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        lock_digests(&mut tx, std::slice::from_ref(&digest)).await?;
+        let row: Option<(DateTime<Utc>, Option<DateTime<Utc>>)> =
+            sqlx::query_as("SELECT referenced_at, claimed_at FROM blobs WHERE digest = $1 FOR UPDATE")
+                .bind(&digest)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let referenced_by_version: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM versions WHERE digest = $1) \
+             OR EXISTS (SELECT 1 FROM version_refs WHERE digest = $1)",
+        )
+        .bind(&digest)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let claimed = match row {
+            Some((_, Some(_))) => true,
+            _ if referenced_by_version => false,
+            Some((referenced_at, None)) => {
+                let fresh_link: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM package_blobs WHERE digest = $1 AND referenced_at >= $2)",
+                )
+                .bind(&digest)
+                .bind(cutoff)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if referenced_at >= cutoff || fresh_link {
+                    false
+                } else {
+                    sqlx::query("DELETE FROM package_blobs WHERE digest = $1")
+                        .bind(&digest)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                    sqlx::query("UPDATE blobs SET claimed_at = $1 WHERE digest = $2")
+                        .bind(now)
+                        .bind(&digest)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                    true
+                }
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO blobs (digest, size, created_at, referenced_at, claimed_at) VALUES ($1, $2, $3, $3, $3)",
+                )
+                .bind(&digest)
+                .bind(size)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                true
+            }
+        };
+        tx.commit().await.map_err(db_err)?;
+        Ok(claimed)
+    }
+
+    async fn delete_claimed_blob(&self, digest: &Digest) -> Result<()> {
+        sqlx::query("DELETE FROM blobs WHERE digest = $1 AND claimed_at IS NOT NULL")
+            .bind(digest.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn stale_uploads(&self, before: DateTime<Utc>, after: Option<&str>, limit: usize) -> Result<Vec<Upload>> {
+        sqlx::query_as(concat!(
+            "SELECT ",
+            upload_cols!(),
+            " FROM uploads WHERE updated_at < $1 AND id > $2 ORDER BY id LIMIT $3"
+        ))
+        .bind(before)
+        .bind(after.unwrap_or(""))
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(rows::upload)
+        .collect()
+    }
+
+    async fn retention_versions(&self, package_id: &str) -> Result<Vec<RetentionVersion>> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // One snapshot for the three reads.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let versions: Vec<Version> = sqlx::query_as(concat!(
+            "SELECT ",
+            version_cols!(),
+            " FROM versions v WHERE v.package_id = $1 ORDER BY v.created_at, v.id"
+        ))
+        .bind(package_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(rows::version)
+        .collect::<Result<_>>()?;
+        let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+        let tag_rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT version_id, name FROM tags WHERE package_id = $1 ORDER BY name")
+                .bind(package_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        for (version_id, name) in tag_rows {
+            tags.entry(version_id).or_default().push(name);
+        }
+        let mut refs: HashMap<String, Vec<_>> = HashMap::new();
+        let ref_rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT r.version_id, r.kind, r.digest FROM version_refs r JOIN versions v ON v.id = r.version_id \
+             WHERE v.package_id = $1",
+        )
+        .bind(package_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for (version_id, kind, digest) in ref_rows {
+            refs.entry(version_id).or_default().push(rows::version_ref(&kind, &digest)?);
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(versions
+            .into_iter()
+            .map(|version| RetentionVersion {
+                tags: tags.remove(&version.id).unwrap_or_default(),
+                refs: refs.remove(&version.id).unwrap_or_default(),
+                version,
+            })
+            .collect())
+    }
+
+    async fn delete_version_if_unreferenced(&self, version_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // Locked first: a publish tagging or referencing this version waits for
+        // the delete, or the checks below see what it committed.
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT package_id, digest FROM versions WHERE id = $1 FOR UPDATE")
+                .bind(version_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let Some((package_id, digest)) = row else {
+            return Ok(false);
+        };
+        let tagged: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tags WHERE version_id = $1)")
+            .bind(version_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let referenced = match &digest {
+            Some(digest) => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM version_refs r JOIN versions v ON v.id = r.version_id \
+                 WHERE v.package_id = $1 AND r.digest = $2 AND r.version_id != $3 AND r.kind IN ('manifest', 'subject'))",
+            )
+            .bind(&package_id)
+            .bind(digest)
+            .bind(version_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?,
+            None => false,
+        };
+        if tagged || referenced {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM versions WHERE id = $1").bind(version_id).execute(&mut *tx).await.map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn retention_policy(&self, registry_id: &str) -> Result<Option<RetentionPolicy>> {
+        let policy: Option<Json<RetentionPolicy>> =
+            sqlx::query_scalar("SELECT policy FROM retention_policies WHERE registry_id = $1")
+                .bind(registry_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        Ok(policy.map(|p| p.0))
+    }
+
+    async fn put_retention_policy(
+        &self,
+        registry_id: &str,
+        policy: &RetentionPolicy,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let query = sqlx::query(
+            "INSERT INTO retention_policies (registry_id, policy, updated_at) VALUES ($1, $2, $3) \
+             ON CONFLICT (registry_id) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
+        )
+        .bind(registry_id)
+        .bind(Json(policy))
+        .bind(Utc::now());
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn put_gc_run(&self, run: &GcRun) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO gc_runs (id, kind, org_id, registry_id, trigger, requested_by, dry_run, status, started_at, \
+             finished_at, stats, errors) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             ON CONFLICT (id) DO UPDATE SET status = excluded.status, finished_at = excluded.finished_at, \
+             stats = excluded.stats, errors = excluded.errors",
+        )
+        .bind(&run.id)
+        .bind(run.kind.as_str())
+        .bind(&run.org_id)
+        .bind(&run.registry_id)
+        .bind(run.trigger.as_str())
+        .bind(&run.requested_by)
+        .bind(run.dry_run)
+        .bind(run.status.as_str())
+        .bind(run.started_at)
+        .bind(run.finished_at)
+        .bind(Json(&run.stats))
+        .bind(Json(&run.errors))
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn list_gc_runs(&self, before: Option<&str>, limit: usize) -> Result<Vec<GcRun>> {
+        sqlx::query_as(concat!(
+            "SELECT ",
+            gc_run_cols!(),
+            " FROM gc_runs WHERE $1::text IS NULL OR id < $1 ORDER BY id DESC LIMIT $2"
+        ))
+        .bind(before)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(rows::gc_run)
+        .collect()
+    }
+
+    async fn acquire_lease(&self, name: &str, holder: &str, ttl: TimeDelta) -> Result<bool> {
+        let now = Utc::now();
+        // One statement: the upsert locks the lease row and applies only when
+        // the lease is free, expired, or already the holder's.
+        let acquired: Option<String> = sqlx::query_scalar(
+            "INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, $3) \
+             ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at \
+             WHERE leases.holder = excluded.holder OR leases.expires_at <= $4 RETURNING holder",
+        )
+        .bind(name)
+        .bind(holder)
+        .bind(now + ttl)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(acquired.is_some())
+    }
+
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {
+        sqlx::query("DELETE FROM leases WHERE name = $1 AND holder = $2")
+            .bind(name)
+            .bind(holder)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 }

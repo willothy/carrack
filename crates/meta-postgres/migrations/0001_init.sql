@@ -44,6 +44,8 @@ CREATE TABLE versions (
     UNIQUE (package_id, version)
 );
 
+CREATE INDEX versions_by_digest ON versions (digest);
+
 CREATE TABLE version_refs (
     version_id TEXT NOT NULL REFERENCES versions (id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -63,10 +65,14 @@ CREATE TABLE tags (
 
 CREATE INDEX tags_by_version ON tags (version_id);
 
+-- `referenced_at` and `claimed_at` drive garbage collection; see the
+-- MetaStore docs on claim_blob.
 CREATE TABLE blobs (
     digest TEXT PRIMARY KEY,
     size BIGINT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL
+    created_at TIMESTAMPTZ NOT NULL,
+    referenced_at TIMESTAMPTZ NOT NULL,
+    claimed_at TIMESTAMPTZ
 );
 
 CREATE TABLE package_blobs (
@@ -74,6 +80,7 @@ CREATE TABLE package_blobs (
     digest TEXT NOT NULL REFERENCES blobs (digest),
     media_type TEXT,
     created_at TIMESTAMPTZ NOT NULL,
+    referenced_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (package_id, digest)
 );
 
@@ -244,3 +251,30 @@ CREATE TABLE trust_policies (
 );
 
 CREATE INDEX trust_policies_by_org ON trust_policies (org_id);
+
+CREATE TABLE retention_policies (
+    registry_id TEXT PRIMARY KEY REFERENCES registries (id) ON DELETE CASCADE,
+    policy JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE gc_runs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    org_id TEXT,
+    registry_id TEXT,
+    trigger TEXT NOT NULL,
+    requested_by TEXT,
+    dry_run BOOLEAN NOT NULL,
+    status TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    stats JSONB NOT NULL,
+    errors JSONB NOT NULL
+);
+
+CREATE TABLE leases (
+    name TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);

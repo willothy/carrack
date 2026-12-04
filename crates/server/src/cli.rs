@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
+use gantry_core::gc::Period;
 use gantry_server::EncryptionKey;
 use url::Url;
 
@@ -80,6 +81,21 @@ pub struct ServeArgs {
     /// (`openssl rand -base64 32`). Required to configure SSO.
     #[arg(long, env = "GANTRY_ENCRYPTION_KEY", hide_env_values = true)]
     pub encryption_key: Option<EncryptionKey>,
+    /// How often garbage collection runs, like 1h or 30m; 0 disables the
+    /// schedule (POST /api/v1/gc still works).
+    #[arg(long, env = "GANTRY_GC_INTERVAL", default_value = "1h")]
+    pub gc_interval: Period,
+    /// Blobs and objects created or last referenced within this period are
+    /// never collected, which protects uploads and pushes in progress.
+    #[arg(long, env = "GANTRY_GC_GRACE", default_value = "24h")]
+    pub gc_grace: Period,
+    /// Upload sessions idle for longer than this are deleted with their parts.
+    #[arg(long, env = "GANTRY_UPLOAD_TTL", default_value = "24h")]
+    pub upload_ttl: Period,
+    /// Allow a grace period or upload TTL under an hour, down to zero. For
+    /// tests only: collection can then fail pushes and uploads in progress.
+    #[arg(long, env = "GANTRY_GC_TEST_MODE", default_value_t = false, action = clap::ArgAction::Set)]
+    pub gc_test_mode: bool,
     /// Log as JSON lines instead of human-readable text.
     #[arg(long, env = "GANTRY_LOG_JSON", default_value_t = false, action = clap::ArgAction::Set)]
     pub log_json: bool,

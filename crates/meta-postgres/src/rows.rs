@@ -6,8 +6,9 @@ use gantry_core::{
     Error, Result,
     audit::{Actor, AuditEvent},
     auth::{Grant, Token},
+    gc::{BlobCandidate, GcRun, GcStats},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User},
-    model::{BlobLink, Org, Package, Registry, Tag, Upload, Version},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
 };
 use ipnet::IpNet;
 use serde_json::Value;
@@ -368,5 +369,60 @@ pub fn trust_policy(
         ttl_seconds,
         created_at,
         created_by,
+    })
+}
+
+pub type BlobCandidateRow = (String, i64, Option<Ts>);
+
+pub fn blob_candidate((digest, size, claimed_at): BlobCandidateRow) -> Result<BlobCandidate> {
+    Ok(BlobCandidate { digest: digest.parse()?, size, claimed: claimed_at.is_some() })
+}
+
+pub fn version_ref(kind: &str, digest: &str) -> Result<VersionRef> {
+    let kind = match kind {
+        "blob" => RefKind::Blob,
+        "manifest" => RefKind::Manifest,
+        "subject" => RefKind::Subject,
+        other => return Err(Error::Database(format!("unknown ref kind {other:?}"))),
+    };
+    Ok(VersionRef { kind, digest: digest.parse()? })
+}
+
+macro_rules! gc_run_cols {
+    () => {
+        "id, kind, org_id, registry_id, trigger, requested_by, dry_run, status, started_at, finished_at, stats, errors"
+    };
+}
+pub type GcRunRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    bool,
+    String,
+    Ts,
+    Option<Ts>,
+    Json<GcStats>,
+    Json<Vec<String>>,
+);
+
+pub fn gc_run(
+    (id, kind, org_id, registry_id, trigger, requested_by, dry_run, status, started_at, finished_at, stats, errors): GcRunRow,
+) -> Result<GcRun> {
+    Ok(GcRun {
+        id,
+        kind: kind.parse()?,
+        org_id,
+        registry_id,
+        trigger: trigger.parse()?,
+        requested_by,
+        dry_run,
+        status: status.parse()?,
+        started_at,
+        finished_at,
+        stats: stats.0,
+        errors: errors.0,
     })
 }

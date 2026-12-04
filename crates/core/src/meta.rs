@@ -4,13 +4,14 @@
 //! the change and the audit event atomically.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::{
     Digest, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord},
     auth::Token,
+    gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
         UserIdentity,
@@ -39,13 +40,18 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()>;
 
     /// Records that a package may serve a blob, creating the package if needed.
+    /// Fails with `Error::Conflict` while garbage collection has claimed the
+    /// blob (see below); callers write the object before linking it.
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package>;
     async fn package_blob(&self, package_id: &str, digest: &Digest) -> Result<Option<BlobLink>>;
     async fn unlink_blob(&self, package_id: &str, digest: &Digest, audit: &AuditRecord) -> Result<bool>;
 
     /// Records a version, its references, and its tags. Publishing a version
     /// that exists with the same digest only moves the tags; a different
-    /// digest under the same version is a conflict.
+    /// digest under the same version is a conflict. Creating a version also
+    /// fails with `Error::Conflict` when its digest or a ref names a blob that
+    /// garbage collection has claimed, or a `manifest` ref names no version of
+    /// the package.
     async fn publish(&self, publish: &Publish, audit: &AuditRecord) -> Result<Published>;
     async fn version(&self, package_id: &str, version: &str) -> Result<Option<Version>>;
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
@@ -134,4 +140,88 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn trust_policy(&self, org_id: &str, id: &str) -> Result<Option<TrustPolicy>>;
     async fn list_trust_policies(&self, org_id: &str) -> Result<Vec<TrustPolicy>>;
     async fn delete_trust_policy(&self, id: &str, audit: &AuditRecord) -> Result<()>;
+
+    // Retention and garbage collection. docs/architecture.md ("Garbage
+    // collection") explains how these methods make the sweep safe against
+    // concurrent uploads, mounts, and publishes.
+    //
+    // Every blob row and every package link carries a `referenced_at` time.
+    // `link_blob` sets both to now (inserting or not), `publish` sets both for
+    // the version's digest and refs, and `touch_blob_links` sets them for the
+    // links it finds. Rows created before these columns existed take their
+    // `created_at`. A blob row may be *claimed* by garbage collection; while
+    // it is claimed, `link_blob` and a `publish` whose digest or refs name it
+    // fail with `Error::Conflict` and change nothing. A claim is never undone:
+    // the claimed blob's object is deleted, then its row.
+    //
+    // A blob is *referenced* when a package links it with `referenced_at` at or
+    // after the cutoff, or any version (in any registry) has it as its digest
+    // or in its refs. Links older than the cutoff whose blob no version
+    // references are stale: no version of their package uses them.
+
+    /// Marks the package's links to `digests` as referenced now (and their blob
+    /// rows) and returns the digests the package links, in any order. Formats
+    /// call it to check that a version's content is linked right before
+    /// publishing the version: a link returned here cannot become stale, and so
+    /// cannot be collected, until the grace period passes.
+    async fn touch_blob_links(&self, package_id: &str, digests: &[Digest]) -> Result<Vec<Digest>>;
+    /// Blobs that garbage collection may delete, ordered by digest and starting
+    /// after `after`: claimed blobs, and unclaimed blobs that are not
+    /// referenced and whose own `referenced_at` is before `cutoff`. A read;
+    /// the decision is made again by `claim_blob`.
+    async fn unreferenced_blobs(
+        &self,
+        cutoff: DateTime<Utc>,
+        after: Option<&Digest>,
+        limit: usize,
+    ) -> Result<Vec<BlobCandidate>>;
+    /// The subset of `digests` that have no blob row, in any order.
+    async fn missing_blobs(&self, digests: &[Digest]) -> Result<Vec<Digest>>;
+    /// Decides, in one transaction, whether garbage collection may delete a
+    /// blob, and claims it if so. Returns true when the blob is now claimed:
+    /// - it was already claimed (an interrupted run; only the lease holder
+    ///   collects, so a claimed blob is never in use by another run's caller);
+    /// - it has a row that is not referenced and whose `referenced_at` is
+    ///   before `cutoff`: its stale links are deleted and the row claimed;
+    /// - it has no row and no version references it: a row of `size` is
+    ///   inserted, already claimed. Callers pass only objects whose last
+    ///   modification is before `cutoff`.
+    ///
+    /// Otherwise it changes nothing and returns false.
+    async fn claim_blob(&self, digest: &Digest, size: i64, cutoff: DateTime<Utc>) -> Result<bool>;
+    /// Deletes a claimed blob's row once its object is gone. Does nothing for
+    /// an unclaimed or missing row.
+    async fn delete_claimed_blob(&self, digest: &Digest) -> Result<()>;
+    /// Upload sessions whose last chunk (or creation, if none) is before
+    /// `before`, ordered by id and starting after the id `after`.
+    async fn stale_uploads(&self, before: DateTime<Utc>, after: Option<&str>, limit: usize) -> Result<Vec<Upload>>;
+    /// Every version of a package, oldest first, with its tags and refs.
+    async fn retention_versions(&self, package_id: &str) -> Result<Vec<RetentionVersion>>;
+    /// Deletes a version, recording `audit`, unless (checked in the same
+    /// transaction) a tag points at it or another version of the package has
+    /// its digest among its refs (an index containing it, or a referrer of it).
+    /// Returns whether it was deleted; a missing version is not.
+    async fn delete_version_if_unreferenced(&self, version_id: &str, audit: &AuditRecord) -> Result<bool>;
+    async fn retention_policy(&self, registry_id: &str) -> Result<Option<RetentionPolicy>>;
+    /// Creates or replaces a registry's retention policy. Deleting the
+    /// registry deletes its policy.
+    async fn put_retention_policy(
+        &self,
+        registry_id: &str,
+        policy: &RetentionPolicy,
+        audit: &AuditRecord,
+    ) -> Result<()>;
+    /// Creates or replaces the run with `run.id`.
+    async fn put_gc_run(&self, run: &GcRun) -> Result<()>;
+    /// Runs newest first, starting after (older than) the run `before`.
+    async fn list_gc_runs(&self, before: Option<&str>, limit: usize) -> Result<Vec<GcRun>>;
+    /// Takes or renews the named lease for `holder` until now plus `ttl`, in
+    /// one transaction. Succeeds when nobody holds the lease, the holder's lease
+    /// has expired, or `holder` already holds it; returns false, changing
+    /// nothing, while another holder's lease is unexpired. Expiry compares
+    /// times from the calling process's clock, so replicas need clocks that
+    /// agree to well within `ttl`.
+    async fn acquire_lease(&self, name: &str, holder: &str, ttl: TimeDelta) -> Result<bool>;
+    /// Gives up the lease if `holder` holds it.
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<()>;
 }
