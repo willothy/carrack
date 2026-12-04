@@ -21,6 +21,7 @@ use gantry_core::{
     auth::Action,
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, Registry, VersionRef},
+    outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Document, Fetched, Source},
 };
 use serde_json::Value;
@@ -35,7 +36,7 @@ async fn upstream_document(gantry: &Arc<Gantry>, registry: &Registry, path: &str
     let url = format!("{}/{path}", upstream.url.trim_end_matches('/'));
     let credentials = gantry.upstream.credentials(registry)?;
     upstream::document(gantry, registry, &format!("index/{path}"), move |http| {
-        let request = http.get(url);
+        let request = http.get(&url).map_err(Error::upstream)?;
         Ok(match credentials {
             Some(credentials) => request.header(header::AUTHORIZATION, credentials.password),
             None => request,
@@ -142,16 +143,16 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
 
     let http = access.gantry.upstream.http.clone();
     let open = move || async move {
-        let mut request = http.get(url.clone());
+        let mut request = http.get(url.as_str()).map_err(Error::upstream)?;
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, token);
         }
-        let response = request.send().await.map_err(|err| Error::upstream(err.without_url()))?;
+        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(Error::not_found(format!("{url}"))),
             status if status.is_success() => Ok(Source {
                 size: response.content_length(),
-                body: response.bytes_stream().map_err(|err| Error::upstream(err.without_url())).boxed(),
+                body: response.bytes_stream().map_err(|err| Error::upstream(outbound::describe(err))).boxed(),
             }),
             status => Err(Error::upstream(format!("{url} answered {status}"))),
         }

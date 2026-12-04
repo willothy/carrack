@@ -22,4 +22,5 @@ pub mod upstream;
 
 pub use digest::Digest;
 pub use error::{Error, Result};
+pub use gantry_outbound as outbound;
 pub use service::{Ctx, Gantry};

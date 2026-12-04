@@ -19,6 +19,7 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, VersionRef},
+    outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Credentials, Document, Fetched, Source},
 };
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ impl Handler<'_> {
             false => (format!("packuments/full/{name}"), "application/json"),
         };
         upstream::document(self.gantry, self.registry, &key, move |http| {
-            let request = http.get(url).header(header::ACCEPT, accept);
+            let request = http.get(&url).map_err(Error::upstream)?.header(header::ACCEPT, accept);
             Ok(match &credentials {
                 Some(credentials) => authorize(request, credentials),
                 None => request,
@@ -139,19 +140,19 @@ impl Handler<'_> {
         let target = format!("{}/{}/{name}@{version}", self.org, self.registry.slug);
         let (hashing, checking) = (integrity.clone(), integrity);
         let open = move || async move {
-            let request = http.get(tarball.clone());
+            let request = http.get(tarball.as_str()).map_err(Error::upstream)?;
             let request = match &credentials {
                 Some(credentials) => authorize(request, credentials),
                 None => request,
             };
-            let response = request.send().await.map_err(|err| Error::upstream(err.without_url()))?;
+            let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
             match response.status() {
                 StatusCode::NOT_FOUND => Err(Error::not_found(format!("tarball {tarball}"))),
                 status if status.is_success() => Ok(Source {
                     size: response.content_length(),
                     body: response
                         .bytes_stream()
-                        .map_err(|err| Error::upstream(err.without_url()))
+                        .map_err(|err| Error::upstream(outbound::describe(err)))
                         .map_ok(move |chunk| {
                             if let Some(integrity) = hashing.lock().expect("integrity poisoned").as_mut() {
                                 integrity.update(&chunk);

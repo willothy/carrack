@@ -27,6 +27,7 @@ use futures::{
     future::{BoxFuture, Shared},
     stream::BoxStream,
 };
+use gantry_outbound::{Policy, describe};
 use reqwest::{StatusCode, header};
 
 use crate::{Digest, Error, Gantry, Result, digest::Algorithm, encryption::EncryptionKey, model::Registry};
@@ -82,23 +83,22 @@ pub struct Credentials {
 type Flight = Shared<BoxFuture<'static, std::result::Result<Arc<dyn Any + Send + Sync>, Arc<Error>>>>;
 
 /// The HTTP client, credential decryption, auth token cache, and in-flight
-/// fetches every proxy registry shares.
+/// fetches every proxy registry shares. The client only reaches what the
+/// outbound policy permits (see `gantry_outbound`).
 pub struct Upstreams {
-    pub http: reqwest::Client,
-    key: Option<EncryptionKey>,
+    pub http: gantry_outbound::Client,
+    pub(crate) key: Option<EncryptionKey>,
     tokens: Mutex<HashMap<String, (String, Instant)>>,
     flights: Arc<Mutex<HashMap<String, Flight>>>,
 }
 
 impl Upstreams {
-    pub fn new(key: Option<EncryptionKey>) -> Self {
-        let http = reqwest::Client::builder()
+    pub fn new(key: Option<EncryptionKey>, outbound: &Policy) -> Self {
+        let builder = reqwest::Client::builder()
             .user_agent(concat!("gantry/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(60))
-            .build()
-            .expect("the HTTP client builds");
-        Self { http, key, tokens: Mutex::default(), flights: Arc::default() }
+            .read_timeout(Duration::from_secs(60));
+        Self { http: outbound.client(builder, true), key, tokens: Mutex::default(), flights: Arc::default() }
     }
 
     fn key(&self) -> Result<&EncryptionKey> {
@@ -215,7 +215,7 @@ pub struct Document {
 /// upstream fails and the document is cached, the cached one is served stale.
 pub async fn document<R>(gantry: &Arc<Gantry>, registry: &Registry, key: &str, request: R) -> Result<Option<Document>>
 where
-    R: FnOnce(&reqwest::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
+    R: FnOnce(&gantry_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
 {
     let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
     let entry = gantry.meta.upstream_entry(&registry.id, key).await?;
@@ -254,13 +254,13 @@ async fn refresh<R>(
     request: R,
 ) -> Result<Option<Document>>
 where
-    R: FnOnce(&reqwest::Client) -> Result<reqwest::RequestBuilder>,
+    R: FnOnce(&gantry_outbound::Client) -> Result<reqwest::RequestBuilder>,
 {
     let mut request = request(&gantry.upstream.http)?;
     if let Some(etag) = previous.as_ref().and_then(|e| e.etag.as_deref()) {
         request = request.header(header::IF_NONE_MATCH, etag);
     }
-    let response = request.send().await.map_err(|err| Error::upstream(without_url(err)))?;
+    let response = request.send().await.map_err(|err| Error::upstream(describe(err)))?;
     let url = response.url().clone();
     let status = response.status();
     let now = Utc::now();
@@ -279,7 +279,7 @@ where
     }
     tracing::info!(registry = registry_id, key, %status, "fetched a document from the upstream");
     let etag = response.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", without_url(err))))?;
+    let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
     let digest = gantry.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let entry = UpstreamEntry { registry_id, key, digest, size: body.len() as i64, etag, fetched_at: now };
     gantry.meta.put_upstream_entry(&entry).await?;
@@ -288,11 +288,6 @@ where
     gantry.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let unchanged = previous.is_some_and(|p| p.digest == entry.digest);
     Ok(Some(Document { body, status: if unchanged { CacheStatus::Revalidated } else { CacheStatus::Miss } }))
-}
-
-/// reqwest errors name the URL, which can carry credentials in its query.
-fn without_url(err: reqwest::Error) -> String {
-    err.without_url().to_string()
 }
 
 /// The upstream response a blob fetch reads.

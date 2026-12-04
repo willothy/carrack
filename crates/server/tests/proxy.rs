@@ -26,6 +26,7 @@ use gantry_core::{
     Gantry,
     audit::{ActorKind, AuditQuery},
     blob::{BlobStore, Bucket},
+    outbound::Policy,
     service::GantryConfig,
 };
 use object_store::memory::InMemory;
@@ -146,7 +147,13 @@ async fn start() -> Server {
     let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
     let key = B64.encode([9u8; 32]).parse().unwrap();
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap().with_encryption_key(key));
+    let gantry = Arc::new(
+        Gantry::new(meta, blobs, config)
+            .await
+            .unwrap()
+            .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()]))
+            .with_encryption_key(key),
+    );
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
     let app = gantry_server::app(gantry.clone()).into_make_service_with_connect_info::<SocketAddr>();

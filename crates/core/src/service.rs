@@ -27,6 +27,7 @@ use crate::{
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
     upstream::Upstreams,
 };
+use gantry_outbound::Policy;
 
 #[derive(Clone, Debug)]
 pub struct GantryConfig {
@@ -42,6 +43,8 @@ pub struct Gantry {
     pub blobs: BlobStore,
     pub sessions: SessionSigner,
     pub config: GantryConfig,
+    /// Which addresses requests to user-configured URLs may reach.
+    pub outbound: Policy,
     /// What pull-through cache registries share: see [`crate::upstream`].
     pub upstream: Upstreams,
     last_touched: Mutex<HashMap<String, DateTime<Utc>>>,
@@ -94,14 +97,23 @@ impl Gantry {
             blobs,
             sessions: SessionSigner::new(key),
             config,
-            upstream: Upstreams::new(None),
+            outbound: Policy::default(),
+            upstream: Upstreams::new(None, &Policy::default()),
             last_touched: Mutex::default(),
         })
     }
 
     /// Sets the key upstream passwords are sealed with (`GANTRY_ENCRYPTION_KEY`).
     pub fn with_encryption_key(mut self, key: EncryptionKey) -> Self {
-        self.upstream = Upstreams::new(Some(key));
+        self.upstream = Upstreams::new(Some(key), &self.outbound);
+        self
+    }
+
+    /// Lets requests to user-configured URLs reach the policy's allowed
+    /// ranges (`GANTRY_OUTBOUND_ALLOW_CIDRS`) besides public addresses.
+    pub fn with_outbound(mut self, policy: Policy) -> Self {
+        self.upstream = Upstreams::new(self.upstream.key.take(), &policy);
+        self.outbound = policy;
         self
     }
 

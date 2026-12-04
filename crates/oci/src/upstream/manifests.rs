@@ -10,6 +10,7 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     digest::{Algorithm, Hasher},
     model::{BlobLink, Publish, RefKind, Version},
+    outbound,
     upstream::{CACHE_HEADER, CacheStatus, UpstreamEntry},
 };
 use reqwest::Method;
@@ -195,7 +196,7 @@ impl Remote {
         }
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (announced, content_type) = (header("docker-content-digest"), header("content-type"));
-        let bytes = response.bytes().await.map_err(|err| Error::upstream(err.without_url()))?;
+        let bytes = response.bytes().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
         if bytes.len() > MANIFEST_LIMIT {
             return Err(Error::upstream(format!("{}:{reference} is larger than 4 MiB", self.repository)));
         }

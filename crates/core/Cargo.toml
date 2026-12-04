@@ -15,6 +15,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
+gantry-outbound.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ipnet.workspace = true

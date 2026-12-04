@@ -10,6 +10,7 @@ use futures::{StreamExt, TryStreamExt};
 use gantry_core::{
     Digest, Error,
     model::BlobLink,
+    outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Fetched, Source},
 };
 use reqwest::Method;
@@ -117,7 +118,7 @@ impl Remote {
             StatusCode::NOT_FOUND => Err(Error::not_found(format!("blob {digest}"))),
             status if status.is_success() => Ok(Source {
                 size: response.content_length(),
-                body: response.bytes_stream().map_err(|err| Error::upstream(err.without_url())).boxed(),
+                body: response.bytes_stream().map_err(|err| Error::upstream(outbound::describe(err))).boxed(),
             }),
             status => Err(Error::upstream(format!("{}@{digest}: the upstream answered {status}", self.repository))),
         }

@@ -14,7 +14,7 @@ mod manifests;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{Error, Gantry, Result, model::Registry, upstream::Credentials};
+use gantry_core::{Error, Gantry, Result, model::Registry, outbound, upstream::Credentials};
 use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
 
@@ -63,14 +63,17 @@ impl Remote {
         let scope = format!("repository:{}:pull", self.repository);
         let token_key = format!("{}|{scope}", self.registry.id);
         let send = |authorization: Option<String>| {
-            let mut request = self.gantry.upstream.http.request(method.clone(), &url);
-            if let Some(accept) = accept {
-                request = request.header(header::ACCEPT, accept);
+            let request = self.gantry.upstream.http.request(method.clone(), &url);
+            async move {
+                let mut request = request.map_err(Error::upstream)?;
+                if let Some(accept) = accept {
+                    request = request.header(header::ACCEPT, accept);
+                }
+                if let Some(authorization) = authorization {
+                    request = request.header(header::AUTHORIZATION, authorization);
+                }
+                request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))
             }
-            if let Some(authorization) = authorization {
-                request = request.header(header::AUTHORIZATION, authorization);
-            }
-            async move { request.send().await.map_err(|err| Error::upstream(err.without_url())) }
         };
         let cached = self.gantry.upstream.cached_token(&token_key).map(|token| format!("Bearer {token}"));
         let response = send(cached).await?;
@@ -114,15 +117,15 @@ impl Remote {
         if let Some(service) = params.get("service") {
             query.push(("service", service));
         }
-        let mut request = self.gantry.upstream.http.get(realm).query(&query);
+        let mut request = self.gantry.upstream.http.get(realm).map_err(Error::upstream)?.query(&query);
         if let Some(credentials) = credentials {
             request = request.header(header::AUTHORIZATION, basic(credentials));
         }
-        let response = request.send().await.map_err(|err| Error::upstream(err.without_url()))?;
+        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
         if !response.status().is_success() {
             return Err(Error::upstream(format!("the upstream's token endpoint answered {}", response.status())));
         }
-        let body: TokenResponse = response.json().await.map_err(|err| Error::upstream(err.without_url()))?;
+        let body: TokenResponse = response.json().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
         let token =
             body.token.or(body.access_token).ok_or_else(|| Error::upstream("the token endpoint sent no token"))?;
         // Renew a little early so a token does not expire in flight.
