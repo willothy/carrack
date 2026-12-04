@@ -7,7 +7,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use gantry_core::{
     Error,
-    auth::{Grant, Token},
+    auth::{Grant, Token, TokenKind},
     service::NewToken,
 };
 use ipnet::IpNet;
@@ -71,7 +71,9 @@ async fn create(
         return Err(Error::invalid("expires_at is in the past").into());
     }
     let new = NewToken {
+        kind: TokenKind::Api,
         org_id: Some(org.id),
+        user_id: None,
         name: body.name,
         description: body.description,
         grants: body.grants,

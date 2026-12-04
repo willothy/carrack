@@ -18,6 +18,11 @@ pub enum ActorKind {
     Anonymous,
     Token,
     System,
+    /// A person; `id` is the user id and `name` their email.
+    User,
+    /// A CI job using trusted publishing; `id` is its OIDC subject and
+    /// `name` the issuer.
+    Workload,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,11 +30,19 @@ pub struct Actor {
     pub kind: ActorKind,
     pub id: Option<String>,
     pub name: Option<String>,
+    /// The token or session a user acted through. Omitted when absent so
+    /// events recorded before it existed keep their hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl Actor {
     pub fn system() -> Self {
-        Self { kind: ActorKind::System, id: None, name: None }
+        Self { kind: ActorKind::System, id: None, name: None, token: None }
+    }
+
+    pub fn user(user: &crate::identity::User) -> Self {
+        Self { kind: ActorKind::User, id: Some(user.id.clone()), name: Some(user.email.clone()), token: None }
     }
 }
 

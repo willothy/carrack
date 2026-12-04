@@ -1,10 +1,13 @@
 //! Credentials and authorization.
 //!
 //! API tokens (`gty_<id>_<secret>`) are long-lived, org-scoped credentials
-//! with fine-grained grants. Only a SHA-256 of the secret is stored. Session
-//! tokens (`gts_...`) are short-lived HMAC-signed tokens minted for protocols
-//! like the OCI token handshake; they point back at the API token that minted
-//! them, so revoking that token revokes every session it issued.
+//! with fine-grained grants. Only a SHA-256 of the secret is stored. A token
+//! may be bound to a user, and then it can never do more than that user can
+//! do right now. User sessions (`gtu_<id>_<secret>`) come from SSO sign-in,
+//! live in the same table as tokens, and act with the user's permissions in
+//! the org that issued them. Protocol sessions (`gts_...`) are short-lived
+//! HMAC-signed tokens minted for handshakes like OCI's; they point back at the
+//! credential that minted them, so revoking it revokes every session it issued.
 
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
@@ -18,10 +21,12 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     audit::{Actor, ActorKind},
+    identity::{Role, User},
     model::{Registry, Visibility},
 };
 
 pub const TOKEN_PREFIX: &str = "gty_";
+pub const USER_SESSION_PREFIX: &str = "gtu_";
 pub const SESSION_PREFIX: &str = "gts_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,11 +94,49 @@ pub fn glob_match(pattern: &str, value: &str) -> bool {
     rest.len() >= last.len() && rest.ends_with(last)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TokenKind {
+    /// An API token (`gty_`), acting with its grants.
+    #[default]
+    Api,
+    /// A user's sign-in session (`gtu_`), acting with the user's permissions.
+    Session,
+    /// A short-lived API token minted by trusted publishing.
+    Exchange,
+}
+
+impl TokenKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Api => "api",
+            Self::Session => "session",
+            Self::Exchange => "exchange",
+        }
+    }
+}
+
+impl std::str::FromStr for TokenKind {
+    type Err = crate::Error;
+
+    fn from_str(s: &str) -> crate::Result<Self> {
+        match s {
+            "api" => Ok(Self::Api),
+            "session" => Ok(Self::Session),
+            "exchange" => Ok(Self::Exchange),
+            other => Err(crate::Error::invalid(format!("unknown token kind {other:?}"))),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Token {
     pub id: String,
+    pub kind: TokenKind,
     /// `None` only for instance tokens, which administer the whole server.
     pub org_id: Option<String>,
+    /// The user this token is bound to; it never does more than they can.
+    pub user_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub grants: Vec<Grant>,
@@ -115,16 +158,33 @@ impl Token {
     }
 }
 
-/// Returns `(id, secret, full token)`.
+/// Returns `(id, secret, full token)` for an API token.
 pub fn generate_token() -> (String, String, String) {
+    generate(TOKEN_PREFIX)
+}
+
+/// Returns `(id, secret, full session)` for a user session.
+pub fn generate_user_session() -> (String, String, String) {
+    generate(USER_SESSION_PREFIX)
+}
+
+fn generate(prefix: &str) -> (String, String, String) {
     let id = crate::model::new_id();
     let secret: String = rand::rng().sample_iter(Alphanumeric).take(40).map(char::from).collect();
-    let full = format!("{TOKEN_PREFIX}{id}_{secret}");
+    let full = format!("{prefix}{id}_{secret}");
     (id, secret, full)
 }
 
 pub fn parse_token(token: &str) -> Option<(&str, &str)> {
-    let (id, secret) = token.strip_prefix(TOKEN_PREFIX)?.split_once('_')?;
+    split_credential(token.strip_prefix(TOKEN_PREFIX)?)
+}
+
+pub fn parse_user_session(session: &str) -> Option<(&str, &str)> {
+    split_credential(session.strip_prefix(USER_SESSION_PREFIX)?)
+}
+
+fn split_credential(rest: &str) -> Option<(&str, &str)> {
+    let (id, secret) = rest.split_once('_')?;
     (id.len() == 26 && secret.len() == 40).then_some((id, secret))
 }
 
@@ -137,27 +197,99 @@ pub fn secret_matches(secret: &str, stored_hash: &str) -> bool {
     hash_secret(secret).as_bytes().ct_eq(stored_hash.as_bytes()).into()
 }
 
+/// What the owner of a session or user-bound token may do in the
+/// credential's org, loaded fresh for every request.
+#[derive(Clone, Debug)]
+pub struct UserAccess {
+    pub user: User,
+    /// `None` once the user has left the org.
+    pub role: Option<Role>,
+    /// The grants of the user's teams in the org.
+    pub grants: Vec<Grant>,
+}
+
+impl UserAccess {
+    pub fn allows(&self, registry: &str, package: Option<&str>, action: Action) -> bool {
+        match self.role {
+            Some(Role::Admin) => true,
+            Some(Role::Member) => self.grants.iter().any(|g| g.allows(registry, package, action)),
+            None => false,
+        }
+    }
+}
+
+/// An authenticated token or session, with its owner's access when it has one.
+#[derive(Clone, Debug)]
+pub struct Credential {
+    pub token: Token,
+    pub user: Option<UserAccess>,
+}
+
+impl Credential {
+    /// The credential's own limits. Sessions carry no grants: they are
+    /// limited only by their user.
+    fn token_allows(&self, check: impl Fn(&Grant) -> bool) -> bool {
+        match self.token.kind {
+            TokenKind::Session => true,
+            TokenKind::Api | TokenKind::Exchange => self.token.grants.iter().any(check),
+        }
+    }
+
+    /// The owner's limits. A credential that should have an owner but has
+    /// none loaded is refused rather than treated as unbound.
+    fn owner_allows(&self, check: impl Fn(&UserAccess) -> bool) -> bool {
+        match &self.user {
+            Some(user) => check(user),
+            None => self.token.kind != TokenKind::Session && self.token.user_id.is_none(),
+        }
+    }
+
+    fn in_org(&self, org_id: &str) -> bool {
+        self.token.org_id.as_deref() == Some(org_id)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Principal {
     Anonymous,
-    Token(Arc<Token>),
+    /// An API token or a user session.
+    Token(Arc<Credential>),
 }
 
 impl Principal {
-    pub fn token(&self) -> Option<&Token> {
+    pub fn credential(&self) -> Option<&Credential> {
         match self {
             Self::Anonymous => None,
-            Self::Token(token) => Some(token),
+            Self::Token(credential) => Some(credential),
         }
+    }
+
+    pub fn token(&self) -> Option<&Token> {
+        self.credential().map(|c| &c.token)
+    }
+
+    /// The user behind a session or user-bound token.
+    pub fn user(&self) -> Option<&User> {
+        self.credential().and_then(|c| c.user.as_ref()).map(|u| &u.user)
     }
 
     pub fn is_instance_admin(&self) -> bool {
         self.token().is_some_and(|t| t.instance_admin)
     }
 
+    /// Whether the caller belongs to the org at all: an org token, or a user
+    /// credential whose owner is still a member.
+    pub fn is_member(&self, org_id: &str) -> bool {
+        self.credential()
+            .is_some_and(|c| c.token.instance_admin || (c.in_org(org_id) && c.owner_allows(|u| u.role.is_some())))
+    }
+
     pub fn is_org_admin(&self, org_id: &str) -> bool {
-        self.token().is_some_and(|t| {
-            t.instance_admin || (t.org_id.as_deref() == Some(org_id) && t.grants.iter().any(Grant::is_org_admin))
+        self.credential().is_some_and(|c| {
+            c.token.instance_admin
+                || (c.in_org(org_id)
+                    && c.token_allows(Grant::is_org_admin)
+                    && c.owner_allows(|u| u.role == Some(Role::Admin)))
         })
     }
 
@@ -165,17 +297,28 @@ impl Principal {
         if action == Action::Read && registry.visibility == Visibility::Public {
             return true;
         }
-        self.token().is_some_and(|t| {
-            t.instance_admin
-                || (t.org_id.as_deref() == Some(registry.org_id.as_str())
-                    && t.grants.iter().any(|g| g.allows(&registry.slug, package, action)))
+        self.credential().is_some_and(|c| {
+            c.token.instance_admin
+                || (c.in_org(&registry.org_id)
+                    && c.token_allows(|g| g.allows(&registry.slug, package, action))
+                    && c.owner_allows(|u| u.allows(&registry.slug, package, action)))
         })
     }
 
+    /// Who audit events name: the user when there is one, with the
+    /// credential they used, else the token.
     pub fn actor(&self) -> Actor {
-        match self {
-            Self::Anonymous => Actor { kind: ActorKind::Anonymous, id: None, name: None },
-            Self::Token(t) => Actor { kind: ActorKind::Token, id: Some(t.id.clone()), name: Some(t.name.clone()) },
+        match self.credential() {
+            None => Actor { kind: ActorKind::Anonymous, id: None, name: None, token: None },
+            Some(Credential { token, user: Some(access) }) => {
+                Actor { token: Some(token.id.clone()), ..Actor::user(&access.user) }
+            }
+            Some(Credential { token, user: None }) => Actor {
+                kind: ActorKind::Token,
+                id: Some(token.id.clone()),
+                name: Some(token.name.clone()),
+                token: None,
+            },
         }
     }
 }
@@ -271,5 +414,77 @@ mod tests {
         assert!(SessionSigner::new(b"other".to_vec()).verify(&token).is_none());
         let tampered = token.replacen("gts_e", "gts_f", 1);
         assert!(signer.verify(&tampered).is_none());
+    }
+
+    fn credential(kind: TokenKind, grants: Vec<Grant>, user: Option<UserAccess>) -> Principal {
+        let token = Token {
+            id: "t".into(),
+            kind,
+            org_id: Some("org".into()),
+            user_id: user.as_ref().map(|u| u.user.id.clone()),
+            name: "t".into(),
+            description: None,
+            grants,
+            instance_admin: false,
+            allowed_cidrs: Vec::new(),
+            expires_at: None,
+            created_at: Utc::now(),
+            created_by: None,
+            last_used_at: None,
+            revoked_at: None,
+        };
+        Principal::Token(Arc::new(Credential { token, user }))
+    }
+
+    fn access(role: Option<Role>, grants: Vec<Grant>) -> UserAccess {
+        let user =
+            User { id: "u".into(), email: "u@x".into(), name: None, created_at: Utc::now(), last_login_at: None };
+        UserAccess { user, role, grants }
+    }
+
+    #[test]
+    fn user_credentials_never_exceed_their_owner() {
+        let registry = Registry {
+            id: "r".into(),
+            org_id: "org".into(),
+            slug: "containers".into(),
+            format: crate::model::RegistryFormat::Oci,
+            visibility: Visibility::Private,
+            description: None,
+            created_at: Utc::now(),
+        };
+        let all = Grant { registries: "*".into(), packages: "*".into(), actions: vec![Action::Admin] };
+        let read = Grant { registries: "containers".into(), packages: "*".into(), actions: vec![Action::Read] };
+        let write = Grant { registries: "containers".into(), packages: "api".into(), actions: vec![Action::Write] };
+
+        let session = credential(TokenKind::Session, vec![], Some(access(Some(Role::Member), vec![write.clone()])));
+        assert!(session.can(&registry, Some("api"), Action::Write));
+        assert!(!session.can(&registry, Some("web"), Action::Write));
+        assert!(session.is_member("org") && !session.is_org_admin("org"));
+
+        let admin = credential(TokenKind::Session, vec![], Some(access(Some(Role::Admin), vec![])));
+        assert!(admin.can(&registry, Some("web"), Action::Delete) && admin.is_org_admin("org"));
+        assert!(!admin.is_org_admin("other") && !admin.is_member("other"));
+
+        let bound = credential(TokenKind::Api, vec![all.clone()], Some(access(Some(Role::Member), vec![read.clone()])));
+        assert!(bound.can(&registry, Some("api"), Action::Read));
+        assert!(!bound.can(&registry, Some("api"), Action::Write));
+        assert!(!bound.is_org_admin("org"));
+
+        let narrow = credential(TokenKind::Api, vec![read], Some(access(Some(Role::Admin), vec![])));
+        assert!(!narrow.can(&registry, Some("api"), Action::Write));
+
+        let departed = credential(TokenKind::Api, vec![all.clone()], Some(access(None, vec![write])));
+        assert!(!departed.can(&registry, Some("api"), Action::Read));
+        assert!(!departed.is_member("org"));
+
+        let orphaned = credential(TokenKind::Session, vec![], None);
+        assert!(!orphaned.can(&registry, Some("api"), Action::Read) && !orphaned.is_member("org"));
+
+        let unbound = credential(TokenKind::Api, vec![all], None);
+        assert!(unbound.is_org_admin("org"));
+        assert_eq!(unbound.actor().kind, ActorKind::Token);
+        assert_eq!(admin.actor().kind, ActorKind::User);
+        assert_eq!(admin.actor().token.as_deref(), Some("t"));
     }
 }
