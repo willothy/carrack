@@ -248,12 +248,13 @@ fn image(fake: &Fake, repository: &str, layer: &[u8], arch: &str) -> (Bytes, Byt
 
 #[tokio::test]
 async fn oci_pull_through() {
-    let fake = Fake::start(Some(("robot", "s3cret"))).await;
+    let password = gantry_core::model::new_id();
+    let fake = Fake::start(Some(("robot", &password))).await;
     let server = start().await;
-    let upstream = json!({ "url": fake.base, "username": "robot", "password": "s3cret", "ttl": "1h" });
+    let upstream = json!({ "url": fake.base, "username": "robot", "password": password, "ttl": "1h" });
     let registry = server.proxy("hub", "oci", upstream).await;
     assert_eq!(registry["upstream"]["has_password"], json!(true), "{registry}");
-    assert!(!registry.to_string().contains("s3cret"), "{registry}");
+    assert!(!registry.to_string().contains(&password), "{registry}");
     let token = server.token().await;
     let layer = vec![7u8; 300_000];
     let (index, manifest) = image(&fake, "team/app", &layer, "amd64");
@@ -315,7 +316,7 @@ async fn oci_pull_through() {
     assert!(push.text().await.unwrap().contains("pull-through cache"));
 
     // With a zero TTL every tag read revalidates; a moved tag is followed.
-    let upstream = json!({ "url": fake.base, "username": "robot", "password": "s3cret", "ttl": "0" });
+    let upstream = json!({ "url": fake.base, "username": "robot", "password": password, "ttl": "0" });
     server.proxy("fresh", "oci", upstream).await;
     let fresh = "/v2/acme/fresh/team/app/manifests/latest";
     assert_eq!(cache_status(&server.get(fresh, &token, &[]).await), "miss");
