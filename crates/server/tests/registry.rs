@@ -1,0 +1,217 @@
+//! End-to-end checks over HTTP: the OCI handshake, permissions, and the
+//! management API working together. The OCI conformance suite covers the
+//! protocol itself (see scripts/oci-conformance.sh).
+
+use std::{net::SocketAddr, sync::Arc};
+
+use gantry_core::{
+    Gantry,
+    blob::{BlobStore, Bucket},
+    service::GantryConfig,
+};
+use gantry_meta_turso::TursoMeta;
+use object_store::memory::InMemory;
+use reqwest::{Client, StatusCode, header};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+struct Server {
+    base: String,
+    admin: String,
+    http: Client,
+    _dir: tempfile::TempDir,
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(data)))
+}
+
+async fn start() -> Server {
+    let dir = tempfile::tempdir().unwrap();
+    let meta = Arc::new(TursoMeta::open(dir.path().join("meta.db")).await.unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    let admin = gantry_core::auth::generate_token().2;
+    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Server { base, admin, http: Client::new(), _dir: dir }
+}
+
+impl Server {
+    async fn api(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.admin);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn token(&self, grants: Value) -> String {
+        let (status, body) = self
+            .api(reqwest::Method::POST, "/api/v1/orgs/acme/tokens", Some(json!({ "name": "t", "grants": grants })))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// Runs the bearer handshake the way docker does and returns a session token.
+    async fn session(&self, credential: Option<&str>) -> String {
+        let mut request = self.http.get(format!("{}/v2/token?service=x&scope=repository:a:pull", self.base));
+        if let Some(credential) = credential {
+            request = request.basic_auth("user", Some(credential));
+        }
+        let body: Value = request.send().await.unwrap().json().await.unwrap();
+        body["token"].as_str().unwrap().to_owned()
+    }
+
+    async fn push_image(&self, session: &str, repo: &str, tag: &str) -> (StatusCode, String) {
+        let layer = b"layer bytes".repeat(1000);
+        let config = br#"{"architecture":"arm64","os":"linux"}"#;
+        for blob in [&layer[..], &config[..]] {
+            let start = self
+                .http
+                .post(format!("{}/v2/{repo}/blobs/uploads/", self.base))
+                .bearer_auth(session)
+                .send()
+                .await
+                .unwrap();
+            if start.status() != StatusCode::ACCEPTED {
+                return (start.status(), String::new());
+            }
+            let location = start.headers()[header::LOCATION].to_str().unwrap().to_owned();
+            let (first, rest) = blob.split_at(blob.len() / 2);
+            let patch = self
+                .http
+                .patch(format!("{}{location}", self.base))
+                .bearer_auth(session)
+                .header(header::CONTENT_RANGE, format!("0-{}", first.len() - 1))
+                .body(first.to_vec())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(patch.status(), StatusCode::ACCEPTED);
+            let location = patch.headers()[header::LOCATION].to_str().unwrap().to_owned();
+            let put = self
+                .http
+                .put(format!("{}{location}?digest={}", self.base, digest(blob)))
+                .bearer_auth(session)
+                .body(rest.to_vec())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(put.status(), StatusCode::CREATED);
+        }
+        let manifest = json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": digest(config), "size": config.len() },
+            "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": digest(&layer), "size": layer.len() }],
+        })
+        .to_string();
+        let put = self
+            .http
+            .put(format!("{}/v2/{repo}/manifests/{tag}", self.base))
+            .bearer_auth(session)
+            .header(header::CONTENT_TYPE, "application/vnd.oci.image.manifest.v1+json")
+            .body(manifest.clone())
+            .send()
+            .await
+            .unwrap();
+        (put.status(), digest(manifest.as_bytes()))
+    }
+}
+
+#[tokio::test]
+async fn push_pull_and_permissions() {
+    let server = start().await;
+    let (status, _) = server.api(reqwest::Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    for (slug, visibility) in [("private", "private"), ("public", "public")] {
+        let body = json!({ "slug": slug, "format": "oci", "visibility": visibility });
+        let (status, _) = server.api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let (status, _) = server
+        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "js", "format": "npm" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "formats this build does not serve are refused");
+
+    let anonymous = server.http.get(format!("{}/v2/acme/private/app/tags/list", server.base)).send().await.unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let challenge = anonymous.headers()[header::WWW_AUTHENTICATE].to_str().unwrap();
+    assert!(challenge.starts_with(&format!("Bearer realm=\"{}/v2/token\"", server.base)), "{challenge}");
+    assert!(challenge.contains("scope=\"repository:acme/private/app:pull\""), "{challenge}");
+
+    let writer = server.token(json!([{ "registries": "*", "packages": "team-*", "actions": ["read", "write"] }])).await;
+    let session = server.session(Some(&writer)).await;
+    let (status, manifest_digest) = server.push_image(&session, "acme/private/team-api", "v1").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = server.push_image(&session, "acme/private/other", "v1").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "grant covers team-* only");
+
+    let reader = server.token(json!([{ "registries": "private", "actions": ["read"] }])).await;
+    let pulled = server
+        .http
+        .get(format!("{}/v2/acme/private/team-api/manifests/v1", server.base))
+        .basic_auth("ci", Some(&reader))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pulled.status(), StatusCode::OK);
+    assert_eq!(pulled.headers()["docker-content-digest"].to_str().unwrap(), manifest_digest);
+    let (status, _) = server.push_image(&server.session(Some(&reader)).await, "acme/private/team-api", "v2").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read-only token cannot push");
+
+    let (status, _) = server.push_image(&server.session(Some(&writer)).await, "acme/public/team-web", "v1").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let anonymous_session = server.session(None).await;
+    let public = server
+        .http
+        .get(format!("{}/v2/acme/public/team-web/manifests/v1", server.base))
+        .bearer_auth(&anonymous_session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(public.status(), StatusCode::OK, "public registries allow anonymous pulls");
+
+    let (_, me) = server.api(reqwest::Method::GET, "/api/v1/me", None).await;
+    assert_eq!(me["instance_admin"], true);
+    let reader_id = reader.split('_').nth(1).unwrap();
+    let (status, _) = server.api(reqwest::Method::DELETE, &format!("/api/v1/orgs/acme/tokens/{reader_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let revoked = server
+        .http
+        .get(format!("{}/v2/acme/private/team-api/manifests/v1", server.base))
+        .basic_auth("ci", Some(&reader))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED, "revoked tokens stop working");
+
+    let (_, versions) =
+        server.api(reqwest::Method::GET, "/api/v1/orgs/acme/registries/private/packages/team-api/versions", None).await;
+    assert_eq!(versions[0]["version"], manifest_digest);
+    let (_, audit) = server.api(reqwest::Method::GET, "/api/v1/orgs/acme/audit", None).await;
+    let actions: Vec<&str> = audit.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    assert_eq!(
+        actions,
+        [
+            "token.revoke",
+            "version.publish",
+            "token.create",
+            "version.publish",
+            "token.create",
+            "registry.create",
+            "registry.create"
+        ]
+    );
+    let (_, verified) = server.api(reqwest::Method::GET, "/api/v1/orgs/acme/audit/verify", None).await;
+    assert_eq!(verified["events"], 7);
+    assert_eq!(verified["broken_at"], Value::Null);
+}
