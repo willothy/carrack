@@ -9,12 +9,16 @@ rust-version.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+bytes.workspace = true
 chrono.workspace = true
+futures.workspace = true
 gantry-core.workspace = true
 ipnet.workspace = true
+object_store.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 turso = { workspace = true, features = ["sync"] }
