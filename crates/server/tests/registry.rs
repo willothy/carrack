@@ -181,7 +181,7 @@ async fn push_pull_and_permissions() {
     assert_eq!(public.status(), StatusCode::OK, "public registries allow anonymous pulls");
 
     let (_, me) = server.api(reqwest::Method::GET, "/api/v1/me", None).await;
-    assert_eq!(me["instance_admin"], true);
+    assert_eq!((me["kind"].as_str(), &me["token"]["instance_admin"]), (Some("token"), &json!(true)));
     let reader_id = reader.split('_').nth(1).unwrap();
     let (status, _) = server.api(reqwest::Method::DELETE, &format!("/api/v1/orgs/acme/tokens/{reader_id}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

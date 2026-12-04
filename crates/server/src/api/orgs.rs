@@ -19,8 +19,8 @@ async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec
         return Ok(Json(state.gantry.meta.list_orgs().await?));
     }
     let org = match &token.org_id {
-        Some(id) => state.gantry.meta.org_by_id(id).await?,
-        None => None,
+        Some(id) if ctx.principal.is_member(id) => state.gantry.meta.org_by_id(id).await?,
+        _ => None,
     };
     Ok(Json(org.into_iter().collect()))
 }

@@ -18,8 +18,8 @@ use crate::{
     Error, Result,
     audit::{Actor, AuditRecord},
     auth::{
-        Grant, Principal, SESSION_PREFIX, SessionSigner, Token, generate_token, hash_secret, parse_token,
-        secret_matches,
+        Credential, Grant, Principal, SESSION_PREFIX, SessionSigner, Token, TokenKind, UserAccess, generate_token,
+        generate_user_session, hash_secret, parse_token, parse_user_session, secret_matches,
     },
     blob::BlobStore,
     meta::MetaStore,
@@ -70,7 +70,9 @@ impl Ctx {
 }
 
 pub struct NewToken {
+    pub kind: TokenKind,
     pub org_id: Option<String>,
+    pub user_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub grants: Vec<Grant>,
@@ -138,16 +140,27 @@ impl Gantry {
             let claims = self.sessions.verify(credential).ok_or(Error::Unauthenticated)?;
             return match claims.tid {
                 None => Ok(Principal::Anonymous),
-                Some(id) => self.load_token(&id, None, ip).await,
+                Some(id) => self.load_credential(&id, None, ip).await,
             };
         }
-        let (id, secret) = parse_token(credential).ok_or(Error::Unauthenticated)?;
-        self.load_token(id, Some(secret), ip).await
+        let (id, secret, session) = match parse_user_session(credential) {
+            Some((id, secret)) => (id, secret, true),
+            None => {
+                let (id, secret) = parse_token(credential).ok_or(Error::Unauthenticated)?;
+                (id, secret, false)
+            }
+        };
+        self.load_credential(id, Some((secret, session)), ip).await
     }
 
-    async fn load_token(&self, id: &str, secret: Option<&str>, ip: Option<IpAddr>) -> Result<Principal> {
+    /// Loads a token or session by id. `secret` is the presented secret and
+    /// whether it came with the session prefix; it is `None` for credentials
+    /// already proven by a signed protocol session.
+    async fn load_credential(&self, id: &str, secret: Option<(&str, bool)>, ip: Option<IpAddr>) -> Result<Principal> {
         let (token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
-        if secret.is_some_and(|secret| !secret_matches(secret, &hash)) {
+        if let Some((secret, session)) = secret
+            && (!secret_matches(secret, &hash) || session != (token.kind == TokenKind::Session))
+        {
             return Err(Error::Unauthenticated);
         }
         let now = Utc::now();
@@ -165,7 +178,24 @@ impl Gantry {
         if stale && let Err(err) = self.meta.touch_token(id, now).await {
             tracing::warn!(token = id, error = %err, "failed to record token use");
         }
-        Ok(Principal::Token(Arc::new(token)))
+        let user = match (&token.user_id, &token.org_id) {
+            (Some(user_id), Some(org_id)) => Some(self.user_access(org_id, user_id).await?),
+            _ => None,
+        };
+        Ok(Principal::Token(Arc::new(Credential { token, user })))
+    }
+
+    /// What a user may do in an org right now, from their role and teams.
+    pub async fn user_access(&self, org_id: &str, user_id: &str) -> Result<UserAccess> {
+        let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
+        let role = self.meta.membership(org_id, user_id).await?.map(|m| m.role);
+        let grants = match role {
+            Some(_) => {
+                self.meta.user_teams(org_id, user_id).await?.into_iter().flat_map(|(team, _)| team.grants).collect()
+            }
+            None => Vec::new(),
+        };
+        Ok(UserAccess { user, role, grants })
     }
 
     pub async fn resolve(&self, org_slug: &str, registry_slug: &str) -> Result<(Org, Registry)> {
@@ -193,20 +223,31 @@ impl Gantry {
 
     /// Creates a token and returns it with its secret, which is never stored.
     pub async fn issue_token(&self, ctx: &Ctx, new: NewToken) -> Result<(Token, String)> {
-        let (id, secret, full) = generate_token();
-        let token = new_token(id, new, ctx.actor_id());
-        let audit = ctx.audit(
-            token.org_id.as_deref(),
-            "token.create",
-            &token.id,
-            serde_json::json!({
-                "name": token.name,
-                "grants": token.grants,
-                "instance_admin": token.instance_admin,
-                "allowed_cidrs": token.allowed_cidrs,
-                "expires_at": token.expires_at,
-            }),
-        );
+        let details = serde_json::json!({
+            "name": new.name,
+            "kind": new.kind,
+            "user_id": new.user_id,
+            "grants": new.grants,
+            "instance_admin": new.instance_admin,
+            "allowed_cidrs": new.allowed_cidrs,
+            "expires_at": new.expires_at,
+        });
+        let audit = ctx.audit(new.org_id.as_deref(), "token.create", "", details);
+        self.mint_token(new, ctx.actor_id(), audit).await
+    }
+
+    /// Creates a token or session recorded with `audit`, whose target is set
+    /// to the new id. Returns it with its secret, which is never stored.
+    pub async fn mint_token(
+        &self,
+        new: NewToken,
+        created_by: Option<String>,
+        mut audit: AuditRecord,
+    ) -> Result<(Token, String)> {
+        let (id, secret, full) =
+            if new.kind == TokenKind::Session { generate_user_session() } else { generate_token() };
+        let token = new_token(id, new, created_by);
+        audit.target = token.id.clone();
         self.meta.create_token(&token, &hash_secret(&secret), &audit).await?;
         Ok((token, full))
     }
@@ -226,7 +267,9 @@ impl Gantry {
         let token = new_token(
             id.to_owned(),
             NewToken {
+                kind: TokenKind::Api,
                 org_id: None,
+                user_id: None,
                 name: "bootstrap".to_owned(),
                 description: Some("Instance administrator token from GANTRY_BOOTSTRAP_TOKEN".to_owned()),
                 grants: Vec::new(),
@@ -252,7 +295,9 @@ impl Gantry {
 fn new_token(id: String, new: NewToken, created_by: Option<String>) -> Token {
     Token {
         id,
+        kind: new.kind,
         org_id: new.org_id,
+        user_id: new.user_id,
         name: new.name,
         description: new.description,
         grants: new.grants,

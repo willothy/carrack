@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
+use gantry_server::EncryptionKey;
 use url::Url;
 
 #[derive(Parser)]
@@ -54,6 +55,14 @@ pub struct ServeArgs {
     /// Use X-Forwarded-For for client IPs. Enable only behind a trusted proxy.
     #[arg(long, env = "GANTRY_TRUST_PROXY_HEADERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub trust_proxy_headers: bool,
+    /// Comma-separated dashboard origins allowed to call /api and /auth from
+    /// browsers and to receive SSO sign-in results.
+    #[arg(long, env = "GANTRY_DASHBOARD_ORIGINS", value_delimiter = ',')]
+    pub dashboard_origins: Vec<Url>,
+    /// Base64 of a 32-byte key that encrypts stored IdP client secrets
+    /// (`openssl rand -base64 32`). Required to configure SSO.
+    #[arg(long, env = "GANTRY_ENCRYPTION_KEY", hide_env_values = true)]
+    pub encryption_key: Option<EncryptionKey>,
     /// Log as JSON lines instead of human-readable text.
     #[arg(long, env = "GANTRY_LOG_JSON", default_value_t = false, action = clap::ArgAction::Set)]
     pub log_json: bool,

@@ -6,7 +6,7 @@ use axum::{
 use gantry_core::Error;
 use serde_json::json;
 
-pub struct ApiError(Error);
+pub(crate) struct ApiError(Error);
 
 impl From<Error> for ApiError {
     fn from(err: Error) -> Self {
