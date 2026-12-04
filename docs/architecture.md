@@ -271,11 +271,16 @@ Gantry's migrations up to each segment's schema version.
   by content on the next attempt (the existing segment is a prefix of what is being shipped), not mistaken for
   another writer.
 - **Fencing.** Segment numbers are dense and created with `If-None-Match: *` (`PutMode::Create`), so two writers
-  cannot both write segment `n`: the loser's request fails and it refuses every write after that, while reads keep
-  working. A restore seals the old generation by creating the segment after its last one, so the writer it
-  replaces is fenced at its next write. A data directory that the log has moved past (a newer generation, a later
-  snapshot or segment) refuses to start; move its `meta.db` aside to restore.
-- **Snapshots** run in the background every `GANTRY_META_LOG_SNAPSHOT_EVERY` segments (or 64 MiB of segments). A
+  cannot both write segment `n`: the loser's request fails, it refuses every write after that, logs the fencing at
+  error level, and shuts down gracefully (as on SIGTERM, with 30 s for requests in flight) and exits nonzero, so
+  `docker run --restart` or Kubernetes restarts it. A restore seals the old generation by creating the segment
+  after its last one, so the writer it replaces is fenced at its next write. A data directory that the log has
+  moved past (a newer generation, a later snapshot or segment, a sealed generation) refuses to start and exits
+  nonzero, telling the operator to remove its `meta.db` so the next start restores. It does not restore on its
+  own: a fenced replica that restored automatically would seal its replacement's generation in turn, and two
+  replicas would keep fencing each other instead of one staying down.
+- **Snapshots** run in the background every `GANTRY_META_LOG_SNAPSHOT_EVERY` segments (or 64 MiB of segments), and
+  once more after a graceful shutdown, so the next restore replays nothing. A
   snapshot takes the write lock only to pin a read transaction at the last shipped segment, then reads, encodes,
   and uploads without blocking writers. It then deletes this generation's covered segments and older snapshots,
   and older generations except each one's last segment, which keeps fencing their writers.

@@ -174,7 +174,8 @@ pick a durable backend.
 - **The storage bucket** (`GANTRY_META_LOG=bucket`): nothing to run but the bucket Gantry already needs. Every
   write is in the bucket before Gantry acknowledges it, and a container with an empty volume restores from it
   (`GANTRY_DATA_DIR` can be ephemeral). One Gantry writes to a log: when a replacement restores from it, the old
-  one stops accepting writes at its next one, so a forgotten replica cannot fork the index. Use a `Recreate`
+  one is fenced at its next write and exits with an error, so a forgotten replica cannot fork the index. Its old
+  data directory then refuses to start; remove `meta.db` from it to restore. Use a `Recreate`
   rollout, not `RollingUpdate`. Each write costs one PUT (tens of milliseconds on S3).
 - **Turso Cloud** (`GANTRY_TURSO_DATABASE_URL`, `GANTRY_TURSO_AUTH_TOKEN`): the local file stays the working copy,
   every write is pushed to Turso Cloud before Gantry acknowledges it, and a replacement container with an empty
