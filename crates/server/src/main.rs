@@ -1,4 +1,5 @@
 mod cli;
+mod meta;
 mod serve;
 mod storage;
 

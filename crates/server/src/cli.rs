@@ -40,6 +40,14 @@ pub struct ServeArgs {
     /// Local directory for the metadata database.
     #[arg(long, env = "GANTRY_DATA_DIR", default_value = "./data")]
     pub data_dir: PathBuf,
+    /// Metadata in Postgres (postgres://user:pass@host/db), shared by every
+    /// replica. Unset, metadata lives in <data-dir>/meta.db (embedded Turso),
+    /// which allows a single replica.
+    #[arg(long, env = "GANTRY_DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<String>,
+    /// Most Postgres connections each replica opens.
+    #[arg(long, env = "GANTRY_DATABASE_MAX_CONNECTIONS", default_value_t = 16)]
+    pub database_max_connections: u32,
     /// Where blobs live: s3://bucket/prefix, gs://bucket/prefix,
     /// az://container/prefix, file:///path, or memory://. Defaults to
     /// <data-dir>/objects on local disk. Cloud credentials come from the usual

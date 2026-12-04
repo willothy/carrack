@@ -24,7 +24,6 @@ use gantry_core::{
     blob::{BlobStore, Bucket},
     service::GantryConfig,
 };
-use gantry_meta_turso::TursoMeta;
 use gantry_server::Settings;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use object_store::memory::InMemory;
@@ -173,7 +172,7 @@ struct Harness {
     admin: String,
     http: Client,
     idp: Idp,
-    _dir: tempfile::TempDir,
+    _meta: Box<dyn std::any::Any + Send>,
 }
 
 async fn start() -> Harness {
@@ -195,8 +194,7 @@ async fn start() -> Harness {
         .with_state(idp.clone());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
 
-    let dir = tempfile::tempdir().unwrap();
-    let meta = Arc::new(TursoMeta::open(dir.path().join("meta.db")).await.unwrap());
+    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
@@ -212,7 +210,7 @@ async fn start() -> Harness {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let harness =
-        Harness { base, admin, http: Client::builder().redirect(Policy::none()).build().unwrap(), idp, _dir: dir };
+        Harness { base, admin, http: Client::builder().redirect(Policy::none()).build().unwrap(), idp, _meta: guard };
     let admin = harness.admin.clone();
     for (path, body) in [
         ("/api/v1/orgs", json!({ "slug": "acme" })),
