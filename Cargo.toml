@@ -18,6 +18,7 @@ gantry-meta-turso = { path = "crates/meta-turso" }
 gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
 gantry-oidc = { path = "crates/oidc" }
+gantry-outbound = { path = "crates/outbound" }
 
 aes-gcm = "0.10"
 anyhow = "1"

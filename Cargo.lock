@@ -1344,6 +1344,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "gantry-outbound",
  "hex",
  "hmac 0.12.1",
  "ipnet",
@@ -1449,6 +1450,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "gantry-outbound",
  "jsonwebtoken",
  "rand 0.9.5",
  "reqwest",
@@ -1458,6 +1460,17 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "gantry-outbound"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "reqwest",
+ "thiserror",
+ "tokio",
  "url",
 ]
 
