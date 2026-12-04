@@ -8,8 +8,8 @@ use gantry_core::{
     auth::Token,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
-        UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
+        TeamSource, TrustPolicy, User, UserIdentity,
     },
     meta::MetaStore,
     model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
@@ -30,6 +30,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_search.sql")),
     (3, include_str!("../migrations/0003_upstreams.sql")),
+    (4, include_str!("../migrations/0004_cloud.sql")),
 ];
 
 pub struct PostgresMeta {
@@ -1618,6 +1619,171 @@ impl MetaStore for PostgresMeta {
         .await
         .map_err(db_err)?;
         Ok(acquired.is_some())
+    }
+
+    async fn create_invitation(&self, invitation: &Invitation, audit: &AuditRecord) -> Result<()> {
+        let sql = concat!("INSERT INTO invitations (", invitation_cols!(), ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8)");
+        let query = sqlx::query(sql)
+            .bind(&invitation.id)
+            .bind(&invitation.org_id)
+            .bind(&invitation.email)
+            .bind(invitation.role.as_str())
+            .bind(Json(&invitation.teams))
+            .bind(invitation.created_at)
+            .bind(invitation.expires_at)
+            .bind(&invitation.invited_by);
+        self.audited(query, audit).await.map_err(|err| match err {
+            Error::Conflict(_) => Error::conflict(format!("{} already has an invitation", invitation.email)),
+            other => other,
+        })?;
+        Ok(())
+    }
+
+    async fn invitation(&self, id: &str) -> Result<Option<Invitation>> {
+        let sql = concat!("SELECT ", invitation_cols!(), " FROM invitations WHERE id = $1");
+        sqlx::query_as(sql).bind(id).fetch_optional(&self.pool).await.map_err(db_err)?.map(rows::invitation).transpose()
+    }
+
+    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>> {
+        let sql = concat!("SELECT ", invitation_cols!(), " FROM invitations WHERE org_id = $1 ORDER BY created_at, id");
+        sqlx::query_as(sql)
+            .bind(org_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(rows::invitation)
+            .collect()
+    }
+
+    async fn invitations_for_email(&self, email: &str) -> Result<Vec<Invitation>> {
+        let sql = concat!("SELECT ", invitation_cols!(), " FROM invitations WHERE email = $1 ORDER BY created_at, id");
+        sqlx::query_as(sql)
+            .bind(email)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(rows::invitation)
+            .collect()
+    }
+
+    async fn delete_invitation(&self, id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited(sqlx::query("DELETE FROM invitations WHERE id = $1").bind(id), audit).await? > 0)
+    }
+
+    async fn accept_invitation(&self, id: &str, user_id: &str, audit: &AuditRecord) -> Result<Option<Role>> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let sql = concat!("DELETE FROM invitations WHERE id = $1 RETURNING ", invitation_cols!());
+        let Some(invitation) = sqlx::query_as(sql)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .map(rows::invitation)
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        if invitation.expires_at <= now {
+            return Ok(None);
+        }
+        let role: String = sqlx::query_scalar(
+            "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (org_id, user_id) DO UPDATE SET role = org_members.role RETURNING role",
+        )
+        .bind(&invitation.org_id)
+        .bind(user_id)
+        .bind(invitation.role.as_str())
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO team_members (team_id, user_id, source, created_at) \
+             SELECT id, $1, 'manual', $2 FROM teams WHERE org_id = $3 AND slug = ANY($4) \
+             ON CONFLICT (team_id, user_id) DO UPDATE SET source = 'manual'",
+        )
+        .bind(user_id)
+        .bind(now)
+        .bind(&invitation.org_id)
+        .bind(&invitation.teams)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Some(role.parse()?))
+    }
+
+    async fn org_domains(&self, org_id: &str) -> Result<Vec<AutoJoinDomain>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT domain, role FROM org_domains WHERE org_id = $1 ORDER BY domain")
+                .bind(org_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        rows.into_iter().map(|(domain, role)| Ok(AutoJoinDomain { domain, role: role.parse()? })).collect()
+    }
+
+    async fn put_org_domains(&self, org_id: &str, domains: &[AutoJoinDomain], audit: &AuditRecord) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query("DELETE FROM org_domains WHERE org_id = $1")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        for domain in domains {
+            sqlx::query("INSERT INTO org_domains (org_id, domain, role) VALUES ($1, $2, $3)")
+                .bind(org_id)
+                .bind(&domain.domain)
+                .bind(domain.role.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn domain_orgs(&self, domain: &str) -> Result<Vec<(String, Role)>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT org_id, role FROM org_domains WHERE domain = $1 ORDER BY org_id")
+                .bind(domain)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        rows.into_iter().map(|(org_id, role)| Ok((org_id, role.parse()?))).collect()
+    }
+
+    async fn cloud_link(&self) -> Result<Option<CloudLink>> {
+        let sql = concat!("SELECT ", cloud_link_cols!(), " FROM cloud_link WHERE id = 1");
+        sqlx::query_as(sql).fetch_optional(&self.pool).await.map_err(db_err)?.map(rows::cloud_link).transpose()
+    }
+
+    async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()> {
+        let sql = concat!(
+            "INSERT INTO cloud_link (id, ",
+            cloud_link_cols!(),
+            ") VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (id) DO UPDATE SET \
+             cloud_url = excluded.cloud_url, token_hash = excluded.token_hash, public_url = excluded.public_url, \
+             tenant = excluded.tenant, issuer = excluded.issuer, client_id = excluded.client_id, \
+             client_secret = excluded.client_secret, dashboard_origin = excluded.dashboard_origin, \
+             registered_at = excluded.registered_at"
+        );
+        let query = sqlx::query(sql)
+            .bind(&link.cloud_url)
+            .bind(&link.token_hash)
+            .bind(&link.public_url)
+            .bind(&link.tenant)
+            .bind(&link.issuer)
+            .bind(&link.client_id)
+            .bind(&link.client_secret)
+            .bind(&link.dashboard_origin)
+            .bind(link.registered_at);
+        self.audited(query, audit).await?;
+        Ok(())
     }
 
     async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {
