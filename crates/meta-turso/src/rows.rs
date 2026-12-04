@@ -12,24 +12,12 @@ pub fn db_err(err: turso::Error) -> Error {
     if message.contains("UNIQUE constraint failed") { Error::Conflict(message) } else { Error::Database(message) }
 }
 
-pub fn millis(at: DateTime<Utc>) -> i64 {
-    at.timestamp_millis()
-}
-
-pub fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).expect("current time is representable")
-}
-
-fn value(row: &Row, idx: usize) -> Result<Value> {
-    row.get_value(idx).map_err(db_err)
-}
-
 pub fn text(row: &Row, idx: usize) -> Result<String> {
     opt_text(row, idx)?.ok_or_else(|| Error::Database(format!("column {idx} is null")))
 }
 
 pub fn opt_text(row: &Row, idx: usize) -> Result<Option<String>> {
-    match value(row, idx)? {
+    match row.get_value(idx).map_err(db_err)? {
         Value::Null => Ok(None),
         Value::Text(s) => Ok(Some(s)),
         other => Err(Error::Database(format!("column {idx}: expected text, got {other:?}"))),
@@ -41,7 +29,7 @@ pub fn int(row: &Row, idx: usize) -> Result<i64> {
 }
 
 pub fn opt_int(row: &Row, idx: usize) -> Result<Option<i64>> {
-    match value(row, idx)? {
+    match row.get_value(idx).map_err(db_err)? {
         Value::Null => Ok(None),
         Value::Integer(i) => Ok(Some(i)),
         other => Err(Error::Database(format!("column {idx}: expected integer, got {other:?}"))),
@@ -49,30 +37,24 @@ pub fn opt_int(row: &Row, idx: usize) -> Result<Option<i64>> {
 }
 
 pub fn blob(row: &Row, idx: usize) -> Result<Vec<u8>> {
-    match value(row, idx)? {
+    match row.get_value(idx).map_err(db_err)? {
         Value::Blob(b) => Ok(b),
         other => Err(Error::Database(format!("column {idx}: expected blob, got {other:?}"))),
     }
 }
 
 pub fn ts(row: &Row, idx: usize) -> Result<DateTime<Utc>> {
-    to_ts(int(row, idx)?)
+    opt_ts(row, idx)?.ok_or_else(|| Error::Database(format!("column {idx} is null")))
 }
 
 pub fn opt_ts(row: &Row, idx: usize) -> Result<Option<DateTime<Utc>>> {
-    opt_int(row, idx)?.map(to_ts).transpose()
-}
-
-fn to_ts(ms: i64) -> Result<DateTime<Utc>> {
-    DateTime::from_timestamp_millis(ms).ok_or_else(|| Error::Database(format!("invalid timestamp {ms}")))
+    opt_int(row, idx)?
+        .map(|ms| DateTime::from_timestamp_millis(ms).ok_or_else(|| Error::Database(format!("invalid timestamp {ms}"))))
+        .transpose()
 }
 
 fn json<T: serde::de::DeserializeOwned>(row: &Row, idx: usize) -> Result<T> {
     serde_json::from_str(&text(row, idx)?).map_err(|e| Error::Database(format!("column {idx}: {e}")))
-}
-
-fn digest(s: String) -> Result<Digest> {
-    s.parse().map_err(|e| Error::Database(format!("stored digest: {e}")))
 }
 
 pub const ORG_COLS: &str = "id, slug, name, created_at";
@@ -115,7 +97,7 @@ pub fn version(row: &Row) -> Result<Version> {
         id: text(row, 0)?,
         package_id: text(row, 1)?,
         version: text(row, 2)?,
-        digest: opt_text(row, 3)?.map(digest).transpose()?,
+        digest: opt_text(row, 3)?.map(|d| d.parse::<Digest>()).transpose()?,
         size: int(row, 4)?,
         metadata: json(row, 5)?,
         yanked: int(row, 6)? != 0,
@@ -131,7 +113,7 @@ pub fn tag(row: &Row) -> Result<Tag> {
 }
 
 pub fn blob_link(row: &Row) -> Result<BlobLink> {
-    Ok(BlobLink { digest: digest(text(row, 0)?)?, size: int(row, 1)?, media_type: opt_text(row, 2)? })
+    Ok(BlobLink { digest: text(row, 0)?.parse()?, size: int(row, 1)?, media_type: opt_text(row, 2)? })
 }
 
 pub const UPLOAD_COLS: &str = "id, registry_id, package_name, size, parts, created_at";

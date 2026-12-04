@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gantry_core::{
     Digest, Error, Result,
-    audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash, chain_key},
+    audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::Token,
     meta::MetaStore,
     model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, new_id},
@@ -15,7 +15,7 @@ use gantry_core::{
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
 
-use crate::rows::{self, db_err, millis, now};
+use crate::rows::{self, db_err};
 
 macro_rules! params {
     ($($value:expr),* $(,)?) => {
@@ -33,25 +33,13 @@ pub struct TursoMeta {
     next_reader: AtomicUsize,
 }
 
-async fn all(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
+async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
     let mut rows = conn.query(sql, params).await.map_err(db_err)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().await.map_err(db_err)? {
         out.push(row);
     }
     Ok(out)
-}
-
-async fn one(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Option<Row>> {
-    Ok(all(conn, sql, params).await?.into_iter().next())
-}
-
-async fn exec(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<u64> {
-    conn.execute(sql, params).await.map_err(db_err)
-}
-
-fn to_json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string(value).expect("value serializes to JSON")
 }
 
 /// Exclusive access to the write connection inside `BEGIN IMMEDIATE`. A
@@ -62,7 +50,7 @@ struct WriteTx<'a> {
 
 impl WriteTx<'_> {
     async fn commit(self) -> Result<()> {
-        exec(&self.conn, "COMMIT", vec![]).await?;
+        self.conn.execute("COMMIT", ()).await.map_err(db_err)?;
         Ok(())
     }
 }
@@ -76,57 +64,59 @@ impl std::ops::Deref for WriteTx<'_> {
 }
 
 async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
-    let chain = chain_key(record.org_id.as_deref());
+    let chain = record.org_id.as_deref().unwrap_or("");
     let prev =
-        match one(conn, "SELECT hash FROM audit_events WHERE chain = ? ORDER BY seq DESC LIMIT 1", params![chain])
+        match query(conn, "SELECT hash FROM audit_events WHERE chain = ? ORDER BY seq DESC LIMIT 1", params![chain])
             .await?
+            .into_iter()
+            .next()
         {
             Some(row) => rows::text(&row, 0)?,
             None => GENESIS_HASH.to_owned(),
         };
     let id = new_id();
-    let at = now();
+    let at = Utc::now();
     let hash = chain_hash(&prev, &id, at, record);
-    exec(
-        conn,
-        "INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash) \
+    conn.execute("INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             id,
-            millis(at),
+            at.timestamp_millis(),
             chain,
             record.org_id.clone(),
-            to_json(&record.actor),
+            serde_json::json!(record.actor).to_string(),
             record.action.clone(),
             record.target.clone(),
-            to_json(&record.details),
+            serde_json::json!(record.details).to_string(),
             record.ip.clone(),
             record.user_agent.clone(),
             prev,
             hash,
-        ],
-    )
-    .await?;
+        ]).await.map_err(db_err)?;
     Ok(())
 }
 
 async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> Result<Package> {
-    let at = millis(now());
-    exec(
-        conn,
+    let at = Utc::now().timestamp_millis();
+    conn.execute(
         "INSERT INTO packages (id, registry_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) \
          ON CONFLICT (registry_id, name) DO UPDATE SET updated_at = excluded.updated_at",
         params![new_id(), registry_id, name, at, at],
     )
-    .await?;
+    .await
+    .map_err(db_err)?;
     let sql = format!("SELECT {} FROM packages WHERE registry_id = ? AND name = ?", rows::PACKAGE_COLS);
-    let row = one(conn, &sql, params![registry_id, name]).await?.ok_or_else(|| Error::internal("package vanished"))?;
+    let row = query(conn, &sql, params![registry_id, name])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::internal("package vanished"))?;
     rows::package(&row)
 }
 
 async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Result<Option<Version>> {
     let sql = format!("SELECT {} FROM versions v WHERE v.package_id = ? AND v.version = ?", rows::VERSION_COLS);
-    one(conn, &sql, params![package_id, version]).await?.map(|r| rows::version(&r)).transpose()
+    query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
 }
 
 impl TursoMeta {
@@ -141,11 +131,11 @@ impl TursoMeta {
             .map_err(db_err)?;
         let connect = || -> Result<Connection> { db.connect().map_err(db_err) };
         let writer = connect()?;
-        exec(&writer, "PRAGMA foreign_keys = ON", vec![]).await?;
+        writer.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {
             let reader = connect()?;
-            exec(&reader, "PRAGMA foreign_keys = ON", vec![]).await?;
+            reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
             readers.push(Mutex::new(reader));
         }
         let meta = Self { _db: db, writer: Mutex::new(writer), readers, next_reader: AtomicUsize::new(0) };
@@ -155,24 +145,24 @@ impl TursoMeta {
 
     async fn migrate(&self) -> Result<()> {
         let tx = self.begin().await?;
-        exec(
-            &tx,
+        tx.execute(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
-            vec![],
+            (),
         )
-        .await?;
-        let applied = match one(&tx, "SELECT max(version) FROM schema_migrations", vec![]).await? {
+        .await
+        .map_err(db_err)?;
+        let applied = match query(&tx, "SELECT max(version) FROM schema_migrations", vec![]).await?.into_iter().next() {
             Some(row) => rows::opt_int(&row, 0)?.unwrap_or(0),
             None => 0,
         };
         for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied) {
             tx.execute_batch(sql).await.map_err(db_err)?;
-            exec(
-                &tx,
+            tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                params![*version, millis(now())],
+                params![*version, Utc::now().timestamp_millis()],
             )
-            .await?;
+            .await
+            .map_err(db_err)?;
             tracing::info!(version, "applied metadata migration");
         }
         tx.commit().await
@@ -181,9 +171,9 @@ impl TursoMeta {
     async fn begin(&self) -> Result<WriteTx<'_>> {
         let conn = self.writer.lock().await;
         if !conn.is_autocommit().map_err(db_err)? {
-            exec(&conn, "ROLLBACK", vec![]).await?;
+            conn.execute("ROLLBACK", ()).await.map_err(db_err)?;
         }
-        exec(&conn, "BEGIN IMMEDIATE", vec![]).await?;
+        conn.execute("BEGIN IMMEDIATE", ()).await.map_err(db_err)?;
         Ok(WriteTx { conn })
     }
 
@@ -199,18 +189,18 @@ impl TursoMeta {
 
     async fn read_all<T>(&self, sql: &str, params: Vec<Value>, map: fn(&Row) -> Result<T>) -> Result<Vec<T>> {
         let conn = self.reader().await;
-        all(&conn, sql, params).await?.iter().map(map).collect()
+        query(&conn, sql, params).await?.iter().map(map).collect()
     }
 
     async fn read_one<T>(&self, sql: &str, params: Vec<Value>, map: fn(&Row) -> Result<T>) -> Result<Option<T>> {
         let conn = self.reader().await;
-        one(&conn, sql, params).await?.as_ref().map(map).transpose()
+        query(&conn, sql, params).await?.into_iter().next().as_ref().map(map).transpose()
     }
 
     /// Runs a single statement and its audit event in one transaction.
     async fn audited(&self, sql: &str, params: Vec<Value>, audit: &AuditRecord) -> Result<u64> {
         let tx = self.begin().await?;
-        let changed = exec(&tx, sql, params).await?;
+        let changed = tx.execute(sql, params).await.map_err(db_err)?;
         if changed > 0 {
             insert_audit(&tx, audit).await?;
         }
@@ -224,7 +214,7 @@ impl MetaStore for TursoMeta {
     async fn create_org(&self, org: &Org, audit: &AuditRecord) -> Result<()> {
         self.audited(
             "INSERT INTO orgs (id, slug, name, created_at) VALUES (?, ?, ?, ?)",
-            params![org.id.clone(), org.slug.clone(), org.name.clone(), millis(org.created_at)],
+            params![org.id.clone(), org.slug.clone(), org.name.clone(), org.created_at.timestamp_millis()],
             audit,
         )
         .await
@@ -258,7 +248,7 @@ impl MetaStore for TursoMeta {
                 registry.format.as_str(),
                 registry.visibility.as_str(),
                 registry.description.clone(),
-                millis(registry.created_at),
+                registry.created_at.timestamp_millis(),
             ],
             audit,
         )
@@ -321,21 +311,21 @@ impl MetaStore for TursoMeta {
 
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
         let tx = self.begin().await?;
-        let at = millis(now());
-        exec(
-            &tx,
+        let at = Utc::now().timestamp_millis();
+        tx.execute(
             "INSERT INTO blobs (digest, size, created_at) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING",
             params![blob.digest.to_string(), blob.size, at],
         )
-        .await?;
+        .await
+        .map_err(db_err)?;
         let package = package_for_write(&tx, registry_id, package_name).await?;
-        exec(
-            &tx,
+        tx.execute(
             "INSERT INTO package_blobs (package_id, digest, media_type, created_at) VALUES (?, ?, ?, ?) \
              ON CONFLICT (package_id, digest) DO NOTHING",
             params![package.id.clone(), blob.digest.to_string(), blob.media_type.clone(), at],
         )
-        .await?;
+        .await
+        .map_err(db_err)?;
         tx.commit().await?;
         Ok(package)
     }
@@ -381,12 +371,10 @@ impl MetaStore for TursoMeta {
                     size: publish.size,
                     metadata: publish.metadata.clone(),
                     yanked: false,
-                    created_at: now(),
+                    created_at: Utc::now(),
                     created_by: publish.created_by.clone(),
                 };
-                exec(
-                    &tx,
-                    "INSERT INTO versions (id, package_id, version, digest, size, metadata, yanked, created_at, created_by) \
+                tx.execute("INSERT INTO versions (id, package_id, version, digest, size, metadata, yanked, created_at, created_by) \
                      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
                     params![
                         version.id.clone(),
@@ -394,32 +382,26 @@ impl MetaStore for TursoMeta {
                         version.version.clone(),
                         version.digest.as_ref().map(Digest::to_string),
                         version.size,
-                        to_json(&version.metadata),
-                        millis(version.created_at),
+                        serde_json::json!(version.metadata).to_string(),
+                        version.created_at.timestamp_millis(),
                         version.created_by.clone(),
-                    ],
-                )
-                .await?;
+                    ]).await.map_err(db_err)?;
                 for reference in &publish.refs {
-                    exec(
-                        &tx,
+                    tx.execute(
                         "INSERT INTO version_refs (version_id, kind, digest) VALUES (?, ?, ?) \
                          ON CONFLICT (version_id, kind, digest) DO NOTHING",
                         params![version.id.clone(), reference.kind.as_str(), reference.digest.to_string()],
                     )
-                    .await?;
+                    .await
+                    .map_err(db_err)?;
                 }
                 (version, true)
             }
         };
         for tag in &publish.tags {
-            exec(
-                &tx,
-                "INSERT INTO tags (package_id, name, version_id, updated_at) VALUES (?, ?, ?, ?) \
+            tx.execute("INSERT INTO tags (package_id, name, version_id, updated_at) VALUES (?, ?, ?, ?) \
                  ON CONFLICT (package_id, name) DO UPDATE SET version_id = excluded.version_id, updated_at = excluded.updated_at",
-                params![package.id.clone(), tag.clone(), version.id.clone(), millis(now())],
-            )
-            .await?;
+                params![package.id.clone(), tag.clone(), version.id.clone(), Utc::now().timestamp_millis()]).await.map_err(db_err)?;
         }
         if created || !publish.tags.is_empty() {
             insert_audit(&tx, audit).await?;
@@ -507,8 +489,7 @@ impl MetaStore for TursoMeta {
 
     async fn create_upload(&self, upload: &Upload) -> Result<()> {
         let tx = self.begin().await?;
-        exec(
-            &tx,
+        tx.execute(
             "INSERT INTO uploads (id, registry_id, package_name, size, parts, created_at, updated_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -517,11 +498,12 @@ impl MetaStore for TursoMeta {
                 upload.package_name.clone(),
                 upload.size,
                 upload.parts,
-                millis(upload.created_at),
-                millis(upload.created_at),
+                upload.created_at.timestamp_millis(),
+                upload.created_at.timestamp_millis(),
             ],
         )
-        .await?;
+        .await
+        .map_err(db_err)?;
         tx.commit().await
     }
 
@@ -532,18 +514,18 @@ impl MetaStore for TursoMeta {
 
     async fn update_upload(&self, id: &str, size: i64, parts: i64) -> Result<()> {
         let tx = self.begin().await?;
-        exec(
-            &tx,
+        tx.execute(
             "UPDATE uploads SET size = ?, parts = ?, updated_at = ? WHERE id = ?",
-            params![size, parts, millis(now()), id],
+            params![size, parts, Utc::now().timestamp_millis(), id],
         )
-        .await?;
+        .await
+        .map_err(db_err)?;
         tx.commit().await
     }
 
     async fn delete_upload(&self, id: &str) -> Result<()> {
         let tx = self.begin().await?;
-        exec(&tx, "DELETE FROM uploads WHERE id = ?", params![id]).await?;
+        tx.execute("DELETE FROM uploads WHERE id = ?", params![id]).await.map_err(db_err)?;
         tx.commit().await
     }
 
@@ -557,11 +539,11 @@ impl MetaStore for TursoMeta {
                 token.name.clone(),
                 token.description.clone(),
                 secret_hash,
-                to_json(&token.grants),
+                serde_json::json!(token.grants).to_string(),
                 token.instance_admin as i64,
-                to_json(&token.allowed_cidrs),
-                token.expires_at.map(millis),
-                millis(token.created_at),
+                serde_json::json!(token.allowed_cidrs).to_string(),
+                token.expires_at.map(|at| at.timestamp_millis()),
+                token.created_at.timestamp_millis(),
                 token.created_by.clone(),
             ],
             audit,
@@ -600,7 +582,7 @@ impl MetaStore for TursoMeta {
         let changed = self
             .audited(
                 "UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
-                params![millis(now()), id],
+                params![Utc::now().timestamp_millis(), id],
                 audit,
             )
             .await?;
@@ -609,7 +591,9 @@ impl MetaStore for TursoMeta {
 
     async fn touch_token(&self, id: &str, at: DateTime<Utc>) -> Result<()> {
         let tx = self.begin().await?;
-        exec(&tx, "UPDATE tokens SET last_used_at = ? WHERE id = ?", params![millis(at), id]).await?;
+        tx.execute("UPDATE tokens SET last_used_at = ? WHERE id = ?", params![at.timestamp_millis(), id])
+            .await
+            .map_err(db_err)?;
         tx.commit().await
     }
 
@@ -621,7 +605,7 @@ impl MetaStore for TursoMeta {
 
     async fn list_audit(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
         let mut sql = format!("SELECT {} FROM audit_events WHERE chain = ?", rows::AUDIT_COLS);
-        let mut params = params![chain_key(query.org_id.as_deref())];
+        let mut params = params![query.org_id.as_deref().unwrap_or("")];
         if let Some(before) = query.before {
             sql.push_str(" AND seq < ?");
             params.push(Value::from(before));
@@ -641,14 +625,16 @@ impl MetaStore for TursoMeta {
 
     async fn secret(&self, name: &str, init: Vec<u8>) -> Result<Vec<u8>> {
         let tx = self.begin().await?;
-        exec(
-            &tx,
+        tx.execute(
             "INSERT INTO secrets (name, value, created_at) VALUES (?, ?, ?) ON CONFLICT (name) DO NOTHING",
-            params![name, init, millis(now())],
+            params![name, init, Utc::now().timestamp_millis()],
         )
-        .await?;
-        let row = one(&tx, "SELECT value FROM secrets WHERE name = ?", params![name])
+        .await
+        .map_err(db_err)?;
+        let row = query(&tx, "SELECT value FROM secrets WHERE name = ?", params![name])
             .await?
+            .into_iter()
+            .next()
             .ok_or_else(|| Error::internal("secret vanished"))?;
         let value = rows::blob(&row, 0)?;
         tx.commit().await?;
@@ -681,7 +667,7 @@ mod tests {
     async fn setup() -> (tempfile::TempDir, TursoMeta, Org, Registry) {
         let dir = tempfile::tempdir().unwrap();
         let meta = TursoMeta::open(dir.path().join("meta.db")).await.unwrap();
-        let org = Org { id: new_id(), slug: "acme".into(), name: "Acme".into(), created_at: now() };
+        let org = Org { id: new_id(), slug: "acme".into(), name: "Acme".into(), created_at: Utc::now() };
         meta.create_org(&org, &audit(None, "org.create")).await.unwrap();
         let registry = Registry {
             id: new_id(),
@@ -690,7 +676,7 @@ mod tests {
             format: RegistryFormat::Oci,
             visibility: Visibility::Private,
             description: None,
-            created_at: now(),
+            created_at: Utc::now(),
         };
         meta.create_registry(&registry, &audit(Some(&org.id), "registry.create")).await.unwrap();
         (dir, meta, org, registry)

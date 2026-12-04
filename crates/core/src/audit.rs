@@ -73,10 +73,6 @@ pub struct AuditQuery {
     pub ascending: bool,
 }
 
-pub fn chain_key(org_id: Option<&str>) -> &str {
-    org_id.unwrap_or("")
-}
-
 pub fn chain_hash(prev_hash: &str, id: &str, at: DateTime<Utc>, record: &AuditRecord) -> String {
     let body = serde_json::json!({
         "prev": prev_hash,

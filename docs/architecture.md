@@ -25,7 +25,7 @@ flowchart LR
 | `gantry-oci` | OCI Distribution v1.1 |
 | `gantry-server` | The `gantry` binary, configuration, and the `/api/v1` management API |
 
-New formats (`gantry-npm`, `gantry-cargo`) are crates implementing `Format`, added to `gantry_server::formats()`.
+New formats (`gantry-npm`, `gantry-cargo`) are crates implementing `Format`, registered in `gantry_server::app`.
 
 ## Package model
 

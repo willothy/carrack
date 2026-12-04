@@ -50,7 +50,12 @@ async fn member_org(state: &ApiState, ctx: &Ctx, slug: &str, admin: bool) -> Res
 }
 
 /// Resolves a registry the caller can read.
-async fn readable_registry(state: &ApiState, ctx: &Ctx, org: &str, registry: &str) -> Result<(Org, Registry), ApiError> {
+async fn readable_registry(
+    state: &ApiState,
+    ctx: &Ctx,
+    org: &str,
+    registry: &str,
+) -> Result<(Org, Registry), ApiError> {
     let org = member_org(state, ctx, org, false).await?;
     let registry = state
         .gantry

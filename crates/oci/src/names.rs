@@ -55,10 +55,6 @@ pub fn valid_tag(tag: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn digest(value: &str) -> Result<Digest, OciError> {
-    value.parse().map_err(|err: gantry_core::Error| OciError::digest_invalid(err.to_string()))
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reference<'a> {
     Tag(&'a str),
@@ -91,6 +87,9 @@ impl<'a> Route<'a> {
 /// Parses the path after `/v2/`. Names contain slashes, so the operation is
 /// found by its suffix.
 pub fn route(path: &str) -> Result<Route<'_>, OciError> {
+    let digest = |value: &str| -> Result<Digest, OciError> {
+        value.parse().map_err(|err: gantry_core::Error| OciError::digest_invalid(err.to_string()))
+    };
     if let Some(name) = path.strip_suffix("/tags/list") {
         return Ok(Route::Tags(name));
     }

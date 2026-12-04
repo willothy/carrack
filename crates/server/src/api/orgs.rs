@@ -10,9 +10,7 @@ use serde::Deserialize;
 use super::{ApiState, auth::Auth, error::ApiError, member_org};
 
 pub(super) fn routes() -> Router<ApiState> {
-    Router::new()
-        .route("/api/v1/orgs", get(list).post(create))
-        .route("/api/v1/orgs/{org}", get(show))
+    Router::new().route("/api/v1/orgs", get(list).post(create)).route("/api/v1/orgs/{org}", get(show))
 }
 
 async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<Org>>, ApiError> {
