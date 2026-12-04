@@ -23,7 +23,7 @@ use crate::{
     },
     blob::BlobStore,
     meta::MetaStore,
-    model::{Org, Registry, new_id, validate_slug},
+    model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
 };
 
 #[derive(Clone, Debug)]
@@ -250,6 +250,30 @@ impl Gantry {
         audit.target = token.id.clone();
         self.meta.create_token(&token, &hash_secret(&secret), &audit).await?;
         Ok((token, full))
+    }
+
+    /// Links a blob whose object the caller just wrote or found to a package,
+    /// then checks that the object is still there. A garbage collection that
+    /// deleted the object between the caller's write (or existence check) and
+    /// the link would otherwise leave the package linking missing content; in
+    /// that case the link is undone and the upload fails with
+    /// `Error::Conflict`, so the client uploads the blob again.
+    pub async fn link_blob(&self, registry: &Registry, package_name: &str, link: &BlobLink) -> Result<Package> {
+        let package = self.meta.link_blob(&registry.id, package_name, link).await?;
+        if self.blobs.size(&link.digest).await?.is_some() {
+            return Ok(package);
+        }
+        let audit = AuditRecord {
+            org_id: Some(registry.org_id.clone()),
+            actor: Actor::system(),
+            action: "blob.delete".to_owned(),
+            target: format!("{package_name}@{}", link.digest),
+            details: serde_json::json!({ "reason": "collected during upload" }),
+            ip: None,
+            user_agent: None,
+        };
+        self.meta.unlink_blob(&package.id, &link.digest, &audit).await?;
+        Err(Error::conflict(format!("blob {} was garbage collected during the upload; upload it again", link.digest)))
     }
 
     /// Makes sure the operator-supplied bootstrap token exists as an

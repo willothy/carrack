@@ -12,6 +12,7 @@ pub mod blob;
 pub mod digest;
 pub mod error;
 pub mod format;
+pub mod gc;
 pub mod identity;
 pub mod meta;
 pub mod model;

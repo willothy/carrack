@@ -4,17 +4,20 @@ use std::{
 };
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use std::collections::HashMap;
+
+use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::Token,
+    gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
         UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, new_id},
+    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, new_id},
 };
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
@@ -27,8 +30,11 @@ macro_rules! params {
     };
 }
 
-const MIGRATIONS: &[(i64, &str)] =
-    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_identity.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_identity.sql")),
+    (3, include_str!("../migrations/0003_gc.sql")),
+];
 const READERS: usize = 4;
 
 pub struct TursoMeta {
@@ -122,6 +128,59 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
 async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Result<Option<Version>> {
     let sql = format!("SELECT {} FROM versions v WHERE v.package_id = ? AND v.version = ?", rows::VERSION_COLS);
     query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
+}
+
+/// `?, ?, ?` for an `IN` list of `n` values.
+fn placeholders(n: usize) -> String {
+    vec!["?"; n].join(", ")
+}
+
+/// The first of `digests` that garbage collection has claimed, if any.
+async fn claimed_blob(conn: &Connection, digests: &[String]) -> Result<Option<String>> {
+    if digests.is_empty() {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT digest FROM blobs WHERE claimed_at IS NOT NULL AND digest IN ({}) LIMIT 1",
+        placeholders(digests.len())
+    );
+    match query(conn, &sql, digests.iter().cloned().map(Value::from).collect()).await?.into_iter().next() {
+        Some(row) => Ok(Some(rows::text(&row, 0)?)),
+        None => Ok(None),
+    }
+}
+
+/// Marks blob rows, and the package's links to them, as referenced at `at`.
+async fn touch_blobs(conn: &Connection, package_id: &str, digests: &[String], at: i64) -> Result<()> {
+    if digests.is_empty() {
+        return Ok(());
+    }
+    let list = placeholders(digests.len());
+    let mut params = params![at];
+    params.extend(digests.iter().cloned().map(Value::from));
+    conn.execute(&format!("UPDATE blobs SET referenced_at = ? WHERE digest IN ({list})"), params.clone())
+        .await
+        .map_err(db_err)?;
+    params.insert(1, Value::from(package_id));
+    conn.execute(
+        &format!("UPDATE package_blobs SET referenced_at = ? WHERE package_id = ? AND digest IN ({list})"),
+        params,
+    )
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Whether any version, in any registry, has `digest` as its digest or a ref.
+async fn version_references(conn: &Connection, digest: &str) -> Result<bool> {
+    let rows = query(
+        conn,
+        "SELECT 1 WHERE EXISTS (SELECT 1 FROM versions WHERE digest = ?) \
+         OR EXISTS (SELECT 1 FROM version_refs WHERE digest = ?)",
+        params![digest, digest],
+    )
+    .await?;
+    Ok(!rows.is_empty())
 }
 
 impl TursoMeta {
@@ -329,17 +388,21 @@ impl MetaStore for TursoMeta {
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
         let tx = self.begin().await?;
         let at = Utc::now().timestamp_millis();
+        if claimed_blob(&tx, &[blob.digest.to_string()]).await?.is_some() {
+            return Err(Error::conflict(format!("blob {} is being garbage collected; upload it again", blob.digest)));
+        }
         tx.execute(
-            "INSERT INTO blobs (digest, size, created_at) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING",
-            params![blob.digest.to_string(), blob.size, at],
+            "INSERT INTO blobs (digest, size, created_at, referenced_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (digest) DO UPDATE SET referenced_at = excluded.referenced_at",
+            params![blob.digest.to_string(), blob.size, at, at],
         )
         .await
         .map_err(db_err)?;
         let package = package_for_write(&tx, registry_id, package_name).await?;
         tx.execute(
-            "INSERT INTO package_blobs (package_id, digest, media_type, created_at) VALUES (?, ?, ?, ?) \
-             ON CONFLICT (package_id, digest) DO NOTHING",
-            params![package.id.clone(), blob.digest.to_string(), blob.media_type.clone(), at],
+            "INSERT INTO package_blobs (package_id, digest, media_type, created_at, referenced_at) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (package_id, digest) DO UPDATE SET referenced_at = excluded.referenced_at",
+            params![package.id.clone(), blob.digest.to_string(), blob.media_type.clone(), at, at],
         )
         .await
         .map_err(db_err)?;
@@ -380,6 +443,30 @@ impl MetaStore for TursoMeta {
                 )));
             }
             None => {
+                let digests: Vec<String> = publish
+                    .digest
+                    .iter()
+                    .chain(publish.refs.iter().map(|r| &r.digest))
+                    .map(Digest::to_string)
+                    .collect();
+                if let Some(claimed) = claimed_blob(&tx, &digests).await? {
+                    return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
+                }
+                for reference in publish.refs.iter().filter(|r| r.kind == RefKind::Manifest) {
+                    let found = query(
+                        &tx,
+                        "SELECT 1 FROM versions WHERE package_id = ? AND digest = ?",
+                        params![package.id.clone(), reference.digest.to_string()],
+                    )
+                    .await?;
+                    if found.is_empty() {
+                        return Err(Error::conflict(format!(
+                            "manifest {} is not in {}",
+                            reference.digest, publish.package_name
+                        )));
+                    }
+                }
+                touch_blobs(&tx, &package.id, &digests, Utc::now().timestamp_millis()).await?;
                 let version = Version {
                     id: new_id(),
                     package_id: package.id.clone(),
@@ -1014,6 +1101,276 @@ impl MetaStore for TursoMeta {
         self.audited("DELETE FROM trust_policies WHERE id = ?", params![id], audit).await?;
         Ok(())
     }
+
+    async fn touch_blob_links(&self, package_id: &str, digests: &[Digest]) -> Result<Vec<Digest>> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let digests: Vec<String> = digests.iter().map(Digest::to_string).collect();
+        let tx = self.begin().await?;
+        touch_blobs(&tx, package_id, &digests, Utc::now().timestamp_millis()).await?;
+        let mut params = params![package_id];
+        params.extend(digests.iter().cloned().map(Value::from));
+        let sql = format!(
+            "SELECT digest FROM package_blobs WHERE package_id = ? AND digest IN ({})",
+            placeholders(digests.len())
+        );
+        let linked = query(&tx, &sql, params).await?;
+        tx.commit().await?;
+        linked.iter().map(|row| rows::text(row, 0)?.parse()).collect()
+    }
+
+    async fn unreferenced_blobs(
+        &self,
+        cutoff: DateTime<Utc>,
+        after: Option<&Digest>,
+        limit: usize,
+    ) -> Result<Vec<BlobCandidate>> {
+        let cutoff = cutoff.timestamp_millis();
+        self.read_all(
+            "SELECT b.digest, b.size, b.claimed_at FROM blobs b WHERE b.digest > ? AND (b.claimed_at IS NOT NULL OR \
+             (b.referenced_at < ? \
+              AND NOT EXISTS (SELECT 1 FROM package_blobs pb WHERE pb.digest = b.digest AND pb.referenced_at >= ?) \
+              AND NOT EXISTS (SELECT 1 FROM versions v WHERE v.digest = b.digest) \
+              AND NOT EXISTS (SELECT 1 FROM version_refs r WHERE r.digest = b.digest))) \
+             ORDER BY b.digest LIMIT ?",
+            params![after.map(Digest::to_string).unwrap_or_default(), cutoff, cutoff, limit as i64],
+            rows::blob_candidate,
+        )
+        .await
+    }
+
+    async fn missing_blobs(&self, digests: &[Digest]) -> Result<Vec<Digest>> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!("SELECT digest FROM blobs WHERE digest IN ({})", placeholders(digests.len()));
+        let known = self
+            .read_all(&sql, digests.iter().map(|d| Value::from(d.to_string())).collect(), |row| rows::text(row, 0))
+            .await?;
+        Ok(digests.iter().filter(|d| !known.iter().any(|k| k == d.as_str())).cloned().collect())
+    }
+
+    async fn claim_blob(&self, digest: &Digest, size: i64, cutoff: DateTime<Utc>) -> Result<bool> {
+        let digest = digest.to_string();
+        let now = Utc::now().timestamp_millis();
+        let tx = self.begin().await?;
+        let row = query(&tx, "SELECT referenced_at, claimed_at FROM blobs WHERE digest = ?", params![digest.clone()])
+            .await?
+            .into_iter()
+            .next();
+        let claimed = match row {
+            Some(row) if rows::opt_int(&row, 1)?.is_some() => true,
+            _ if version_references(&tx, &digest).await? => false,
+            Some(row) => {
+                let fresh_link = query(
+                    &tx,
+                    "SELECT 1 FROM package_blobs WHERE digest = ? AND referenced_at >= ? LIMIT 1",
+                    params![digest.clone(), cutoff.timestamp_millis()],
+                )
+                .await?;
+                if rows::opt_int(&row, 0)?.unwrap_or(0) >= cutoff.timestamp_millis() || !fresh_link.is_empty() {
+                    false
+                } else {
+                    tx.execute("DELETE FROM package_blobs WHERE digest = ?", params![digest.clone()])
+                        .await
+                        .map_err(db_err)?;
+                    tx.execute("UPDATE blobs SET claimed_at = ? WHERE digest = ?", params![now, digest.clone()])
+                        .await
+                        .map_err(db_err)?;
+                    true
+                }
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO blobs (digest, size, created_at, referenced_at, claimed_at) VALUES (?, ?, ?, ?, ?)",
+                    params![digest, size, now, now, now],
+                )
+                .await
+                .map_err(db_err)?;
+                true
+            }
+        };
+        tx.commit().await?;
+        Ok(claimed)
+    }
+
+    async fn delete_claimed_blob(&self, digest: &Digest) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM blobs WHERE digest = ? AND claimed_at IS NOT NULL", params![digest.to_string()])
+            .await
+            .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn stale_uploads(&self, before: DateTime<Utc>, after: Option<&str>, limit: usize) -> Result<Vec<Upload>> {
+        self.read_all(
+            &format!("SELECT {} FROM uploads WHERE updated_at < ? AND id > ? ORDER BY id LIMIT ?", rows::UPLOAD_COLS),
+            params![before.timestamp_millis(), after.unwrap_or(""), limit as i64],
+            rows::upload,
+        )
+        .await
+    }
+
+    async fn retention_versions(&self, package_id: &str) -> Result<Vec<RetentionVersion>> {
+        let conn = self.reader().await;
+        let sql =
+            format!("SELECT {} FROM versions v WHERE v.package_id = ? ORDER BY v.created_at, v.id", rows::VERSION_COLS);
+        let versions =
+            query(&conn, &sql, params![package_id]).await?.iter().map(rows::version).collect::<Result<Vec<_>>>()?;
+        let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+        for row in
+            query(&conn, "SELECT version_id, name FROM tags WHERE package_id = ? ORDER BY name", params![package_id])
+                .await?
+        {
+            tags.entry(rows::text(&row, 0)?).or_default().push(rows::text(&row, 1)?);
+        }
+        let mut refs: HashMap<String, Vec<_>> = HashMap::new();
+        let sql = "SELECT r.version_id, r.kind, r.digest FROM version_refs r JOIN versions v ON v.id = r.version_id \
+                   WHERE v.package_id = ?";
+        for row in query(&conn, sql, params![package_id]).await? {
+            refs.entry(rows::text(&row, 0)?).or_default().push(rows::version_ref(&row, 1)?);
+        }
+        Ok(versions
+            .into_iter()
+            .map(|version| RetentionVersion {
+                tags: tags.remove(&version.id).unwrap_or_default(),
+                refs: refs.remove(&version.id).unwrap_or_default(),
+                version,
+            })
+            .collect())
+    }
+
+    async fn delete_version_if_unreferenced(&self, version_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        let Some(row) = query(&tx, "SELECT package_id, digest FROM versions WHERE id = ?", params![version_id])
+            .await?
+            .into_iter()
+            .next()
+        else {
+            return Ok(false);
+        };
+        let (package_id, digest) = (rows::text(&row, 0)?, rows::opt_text(&row, 1)?);
+        let tagged = query(&tx, "SELECT 1 FROM tags WHERE version_id = ? LIMIT 1", params![version_id]).await?;
+        let referenced = match digest {
+            Some(digest) => {
+                query(
+                    &tx,
+                    "SELECT 1 FROM version_refs r JOIN versions v ON v.id = r.version_id \
+                 WHERE v.package_id = ? AND r.digest = ? AND r.version_id != ? AND r.kind IN ('manifest', 'subject') \
+                 LIMIT 1",
+                    params![package_id, digest, version_id],
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
+        if !tagged.is_empty() || !referenced.is_empty() {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn retention_policy(&self, registry_id: &str) -> Result<Option<RetentionPolicy>> {
+        self.read_one(
+            "SELECT policy FROM retention_policies WHERE registry_id = ?",
+            params![registry_id],
+            rows::retention_policy,
+        )
+        .await
+    }
+
+    async fn put_retention_policy(
+        &self,
+        registry_id: &str,
+        policy: &RetentionPolicy,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        self.audited(
+            "INSERT INTO retention_policies (registry_id, policy, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT (registry_id) DO UPDATE SET policy = excluded.policy, updated_at = excluded.updated_at",
+            params![registry_id, serde_json::json!(policy).to_string(), Utc::now().timestamp_millis()],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn put_gc_run(&self, run: &GcRun) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "INSERT INTO gc_runs (id, kind, org_id, registry_id, trigger, requested_by, dry_run, status, started_at, \
+             finished_at, stats, errors) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (id) DO UPDATE SET status = excluded.status, finished_at = excluded.finished_at, \
+             stats = excluded.stats, errors = excluded.errors",
+            params![
+                run.id.clone(),
+                run.kind.as_str(),
+                run.org_id.clone(),
+                run.registry_id.clone(),
+                run.trigger.as_str(),
+                run.requested_by.clone(),
+                run.dry_run as i64,
+                run.status.as_str(),
+                run.started_at.timestamp_millis(),
+                run.finished_at.map(|at| at.timestamp_millis()),
+                serde_json::json!(run.stats).to_string(),
+                serde_json::json!(run.errors).to_string(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn list_gc_runs(&self, before: Option<&str>, limit: usize) -> Result<Vec<GcRun>> {
+        let (filter, mut params) = match before {
+            Some(before) => ("WHERE id < ?", params![before]),
+            None => ("", Vec::new()),
+        };
+        params.push(Value::from(limit as i64));
+        self.read_all(
+            &format!("SELECT {} FROM gc_runs {filter} ORDER BY id DESC LIMIT ?", rows::GC_RUN_COLS),
+            params,
+            rows::gc_run,
+        )
+        .await
+    }
+
+    async fn acquire_lease(&self, name: &str, holder: &str, ttl: TimeDelta) -> Result<bool> {
+        let now = Utc::now();
+        let tx = self.begin().await?;
+        let current = query(&tx, "SELECT holder, expires_at FROM leases WHERE name = ?", params![name])
+            .await?
+            .into_iter()
+            .next()
+            .map(|row| Ok::<_, Error>((rows::text(&row, 0)?, rows::int(&row, 1)?)))
+            .transpose()?;
+        let free = match &current {
+            None => true,
+            Some((current, expires_at)) => current == holder || *expires_at <= now.timestamp_millis(),
+        };
+        if free {
+            tx.execute(
+                "INSERT INTO leases (name, holder, expires_at) VALUES (?, ?, ?) \
+                 ON CONFLICT (name) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at",
+                params![name, holder, (now + ttl).timestamp_millis()],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        tx.commit().await?;
+        Ok(free)
+    }
+
+    async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM leases WHERE name = ? AND holder = ?", params![name, holder]).await.map_err(db_err)?;
+        tx.commit().await
+    }
 }
 
 #[cfg(test)]
@@ -1237,5 +1594,177 @@ mod tests {
         let expired = SsoState { id: "s2".into(), expires_at: Utc::now() - chrono::Duration::seconds(1), ..state };
         meta.create_sso_state(&expired).await.unwrap();
         assert!(meta.take_sso_state("s2").await.unwrap().is_none());
+    }
+
+    fn link(digest: &Digest) -> BlobLink {
+        BlobLink { digest: digest.clone(), size: 7, media_type: None }
+    }
+
+    fn far_future() -> DateTime<Utc> {
+        Utc::now() + TimeDelta::hours(1)
+    }
+
+    #[tokio::test]
+    async fn blob_claims_follow_references_and_grace() {
+        let (_dir, meta, org, registry) = setup().await;
+        let layer = Digest::sha256(b"layer");
+        let package = meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
+        let candidates = |cutoff| {
+            let meta = &meta;
+            async move {
+                meta.unreferenced_blobs(cutoff, None, 10)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|c| c.digest)
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Within the grace period nothing is a candidate, and a claim refuses.
+        let past = Utc::now() - TimeDelta::hours(1);
+        assert!(candidates(past).await.is_empty());
+        assert!(!meta.claim_blob(&layer, 7, past).await.unwrap());
+
+        // A version referencing the blob keeps it, whatever the cutoff.
+        let m = Digest::sha256(b"m");
+        let published = meta
+            .publish(&publish(&registry, m.as_str(), &m, &[]), &audit(Some(&org.id), "version.publish"))
+            .await
+            .unwrap();
+        assert!(candidates(far_future()).await.is_empty());
+        assert!(!meta.claim_blob(&layer, 7, far_future()).await.unwrap());
+
+        // Once the version is gone the stale link no longer protects it.
+        meta.delete_version(&published.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+        assert_eq!(candidates(far_future()).await, [layer.clone()]);
+        assert!(meta.claim_blob(&layer, 7, far_future()).await.unwrap());
+        assert!(meta.package_blob(&package.id, &layer).await.unwrap().is_none());
+        assert!(meta.unreferenced_blobs(far_future(), None, 10).await.unwrap()[0].claimed);
+
+        // While claimed, linking and publishing it fail and change nothing.
+        assert!(matches!(meta.link_blob(&registry.id, "app", &link(&layer)).await, Err(Error::Conflict(_))));
+        let again =
+            meta.publish(&publish(&registry, "v2", &Digest::sha256(b"m2"), &[]), &audit(Some(&org.id), "x")).await;
+        assert!(matches!(again, Err(Error::Conflict(_))));
+        assert!(meta.version(&package.id, "v2").await.unwrap().is_none());
+        // A claim is never undone; it only completes.
+        assert!(meta.claim_blob(&layer, 7, past).await.unwrap());
+
+        meta.delete_claimed_blob(&layer).await.unwrap();
+        assert_eq!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap(), [layer.clone()]);
+        meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
+        assert!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn orphan_claims_and_touched_links() {
+        let (_dir, meta, org, registry) = setup().await;
+        let orphan = Digest::sha256(b"orphan");
+        assert!(meta.claim_blob(&orphan, 5, far_future()).await.unwrap());
+        assert!(meta.missing_blobs(std::slice::from_ref(&orphan)).await.unwrap().is_empty());
+        assert!(matches!(meta.link_blob(&registry.id, "app", &link(&orphan)).await, Err(Error::Conflict(_))));
+        meta.delete_claimed_blob(&orphan).await.unwrap();
+        assert_eq!(meta.missing_blobs(std::slice::from_ref(&orphan)).await.unwrap(), [orphan]);
+
+        // An object without a row that a version refers to is not an orphan.
+        let subject = Digest::sha256(b"subject");
+        let mut referrer = publish(&registry, "sig", &Digest::sha256(b"sig"), &[]);
+        referrer.refs = vec![VersionRef { kind: RefKind::Subject, digest: subject.clone() }];
+        meta.publish(&referrer, &audit(Some(&org.id), "version.publish")).await.unwrap();
+        assert!(!meta.claim_blob(&subject, 5, far_future()).await.unwrap());
+
+        // Touching returns what the package links and restarts the grace period.
+        let layer = Digest::sha256(b"layer");
+        let package = meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let before_touch = Utc::now();
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let linked = meta.touch_blob_links(&package.id, &[layer.clone(), Digest::sha256(b"nope")]).await.unwrap();
+        assert_eq!(linked, [layer.clone()]);
+        assert!(!meta.claim_blob(&layer, 7, before_touch).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn conditional_version_deletes() {
+        let (_dir, meta, org, registry) = setup().await;
+        let child = Digest::sha256(b"child");
+        let index = Digest::sha256(b"index");
+        let a = audit(Some(&org.id), "version.publish");
+        let missing = Publish {
+            refs: vec![VersionRef { kind: RefKind::Manifest, digest: child.clone() }],
+            ..publish(&registry, index.as_str(), &index, &["v1"])
+        };
+        assert!(matches!(meta.publish(&missing, &a).await, Err(Error::Conflict(_))));
+        let child_version = meta.publish(&publish(&registry, child.as_str(), &child, &[]), &a).await.unwrap().version;
+        let index_version = meta.publish(&missing, &a).await.unwrap();
+        let package = index_version.package.id.clone();
+
+        let versions = meta.retention_versions(&package).await.unwrap();
+        let listed = versions.iter().find(|v| v.version.id == index_version.version.id).unwrap();
+        assert_eq!(listed.tags, ["v1"]);
+        assert!(listed.refs.iter().any(|r| r.kind == RefKind::Manifest && r.digest == child));
+
+        let delete = audit(Some(&org.id), "version.delete");
+        assert!(!meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
+        assert!(!meta.delete_version_if_unreferenced(&index_version.version.id, &delete).await.unwrap());
+        meta.delete_tag(&package, "v1", &audit(Some(&org.id), "tag.delete")).await.unwrap();
+        assert!(meta.delete_version_if_unreferenced(&index_version.version.id, &delete).await.unwrap());
+        assert!(meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
+        assert!(!meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
+        let events = meta
+            .list_audit(&AuditQuery {
+                org_id: Some(org.id.clone()),
+                action: Some("version.delete".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn leases_runs_and_policies() {
+        let (_dir, meta, org, registry) = setup().await;
+        let ttl = TimeDelta::minutes(5);
+        assert!(meta.acquire_lease("gc", "a", ttl).await.unwrap());
+        assert!(!meta.acquire_lease("gc", "b", ttl).await.unwrap());
+        assert!(meta.acquire_lease("gc", "a", ttl).await.unwrap());
+        meta.release_lease("gc", "b").await.unwrap();
+        assert!(!meta.acquire_lease("gc", "b", ttl).await.unwrap());
+        meta.release_lease("gc", "a").await.unwrap();
+        assert!(meta.acquire_lease("gc", "b", -TimeDelta::seconds(1)).await.unwrap());
+        assert!(meta.acquire_lease("gc", "c", ttl).await.unwrap(), "an expired lease is free");
+
+        assert!(meta.retention_policy(&registry.id).await.unwrap().is_none());
+        let policy: RetentionPolicy = serde_json::from_value(json!({ "keep_latest": 2, "packages": "app*" })).unwrap();
+        meta.put_retention_policy(&registry.id, &policy, &audit(Some(&org.id), "retention.update")).await.unwrap();
+        assert_eq!(meta.retention_policy(&registry.id).await.unwrap(), Some(policy));
+
+        let mut run = GcRun {
+            id: new_id(),
+            kind: gantry_core::gc::GcKind::Full,
+            org_id: None,
+            registry_id: None,
+            trigger: gantry_core::gc::GcTrigger::Api,
+            requested_by: Some("tok".into()),
+            dry_run: false,
+            status: gantry_core::gc::GcStatus::Running,
+            started_at: DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap(),
+            finished_at: None,
+            stats: Default::default(),
+            errors: Vec::new(),
+        };
+        meta.put_gc_run(&run).await.unwrap();
+        run.status = gantry_core::gc::GcStatus::Failed;
+        run.stats.blobs_deleted = 3;
+        run.errors.push("blobs: boom".into());
+        run.finished_at = Some(run.started_at);
+        meta.put_gc_run(&run).await.unwrap();
+        let second = GcRun { id: new_id(), ..run.clone() };
+        meta.put_gc_run(&second).await.unwrap();
+        let runs = meta.list_gc_runs(None, 10).await.unwrap();
+        assert_eq!(runs, [second.clone(), run.clone()]);
+        assert_eq!(meta.list_gc_runs(Some(&second.id), 10).await.unwrap(), [run]);
     }
 }
