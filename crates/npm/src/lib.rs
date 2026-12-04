@@ -1,0 +1,126 @@
+//! The npm registry protocol on Gantry's package model.
+//!
+//! A registry is mounted at `/npm/<org>/<registry>/`, which is what users put
+//! in `.npmrc`. Each npm package is a package, each published version is a
+//! version whose metadata is the version manifest npm sent, dist-tags are
+//! tags, and tarballs are blobs linked to the package. Deprecation edits the
+//! version metadata; unpublishing deletes the version.
+
+mod auth;
+mod dist_tags;
+mod error;
+mod names;
+mod packument;
+mod publish;
+mod tarballs;
+
+use std::{collections::HashMap, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use gantry_core::{
+    Ctx, Gantry,
+    audit::AuditRecord,
+    auth::{Action, Principal},
+    format::Format,
+    model::{Package, Registry, RegistryFormat},
+};
+use serde_json::{Value, json};
+
+pub use error::NpmError;
+use names::Route;
+
+/// More dist-tags than any real package carries; packuments list them all.
+const TAG_LIMIT: usize = 10_000;
+
+type Result<T, E = NpmError> = std::result::Result<T, E>;
+
+pub struct Npm;
+
+impl Format for Npm {
+    fn format(&self) -> RegistryFormat {
+        RegistryFormat::Npm
+    }
+
+    fn router(&self, gantry: Arc<Gantry>) -> Router {
+        Router::new().route("/npm/{org}/{registry}/{*path}", any(dispatch)).with_state(gantry)
+    }
+}
+
+async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let mut path = parts.uri.path().strip_prefix("/npm/").unwrap_or_default().splitn(3, '/');
+    let (org, registry, rest) =
+        (path.next().unwrap_or_default(), path.next().unwrap_or_default(), path.next().unwrap_or_default());
+    let query: HashMap<String, String> =
+        parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default();
+    let result = async {
+        let route = names::route(rest)?;
+        let ctx = gantry.context(&parts.headers, &parts.extensions).await?;
+        let registry = auth::registry(&gantry, &ctx, org, registry).await?;
+        let h =
+            Handler { gantry: &gantry, ctx: &ctx, org, registry: &registry, headers: &parts.headers, query: &query };
+        if let Some(name) = route.package() {
+            h.require(name, Action::Read)?;
+        }
+        match (&parts.method, route) {
+            (_, Route::Ping) => Ok(Json(json!({})).into_response()),
+            (_, Route::Login) => Err(auth::login_unsupported(&gantry, org, &registry)),
+            (&Method::GET, Route::Whoami) => h.whoami(),
+            (&Method::GET, Route::Packument(name)) => h.get_packument(&name).await,
+            (&Method::PUT, Route::Packument(name)) => h.put_packument(&name, body).await,
+            (&Method::DELETE, Route::Packument(name)) => h.delete_package(&name).await,
+            (&Method::GET, Route::Tarball(name, file)) => h.get_tarball(&name, &file).await,
+            (&Method::DELETE, Route::Tarball(name, file)) => h.delete_tarball(&name, &file).await,
+            (&Method::GET, Route::DistTags(name, None)) => h.list_dist_tags(&name).await,
+            (&Method::PUT, Route::DistTags(name, Some(tag))) => h.put_dist_tag(&name, &tag, body).await,
+            (&Method::DELETE, Route::DistTags(name, Some(tag))) => h.delete_dist_tag(&name, &tag).await,
+            _ => Err(NpmError::new(StatusCode::METHOD_NOT_ALLOWED, "unsupported method for this endpoint")),
+        }
+    }
+    .await;
+    result.unwrap_or_else(IntoResponse::into_response)
+}
+
+/// A request against one npm registry. Each route module adds its handlers
+/// to this type.
+struct Handler<'a> {
+    gantry: &'a Gantry,
+    ctx: &'a Ctx,
+    org: &'a str,
+    registry: &'a Registry,
+    headers: &'a HeaderMap,
+    query: &'a HashMap<String, String>,
+}
+
+impl Handler<'_> {
+    /// Anonymous callers get 401 so npm asks for credentials; known callers get 403.
+    fn require(&self, name: &str, action: Action) -> Result<()> {
+        if self.ctx.principal.can(self.registry, Some(name), action) {
+            return Ok(());
+        }
+        Err(match self.ctx.principal {
+            Principal::Anonymous => NpmError::unauthorized(),
+            Principal::Token(_) => NpmError::forbidden(format!("this token cannot {action:?} {name}")),
+        })
+    }
+
+    fn audit(&self, action: &str, target: &str, details: Value) -> AuditRecord {
+        let target = format!("{}/{}/{target}", self.org, self.registry.slug);
+        self.ctx.audit(Some(&self.registry.org_id), action, target, details)
+    }
+
+    async fn package(&self, name: &str) -> Result<Package> {
+        self.gantry.meta.package(&self.registry.id, name).await?.ok_or_else(|| NpmError::not_found(name))
+    }
+
+    fn tarball_url(&self, name: &str, version: &str) -> String {
+        let base = self.gantry.config.public_url.as_str().trim_end_matches('/');
+        format!("{base}/npm/{}/{}/{name}/-/{}", self.org, self.registry.slug, names::tarball_file(name, version))
+    }
+}

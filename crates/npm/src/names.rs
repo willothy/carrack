@@ -1,0 +1,172 @@
+//! Request paths and npm's naming rules.
+
+use percent_encoding::percent_decode_str;
+
+use crate::NpmError;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Route {
+    Ping,
+    Whoami,
+    Login,
+    /// `/{name}` and `/{name}/-rev/{rev}`. Revisions are accepted and ignored:
+    /// every change is applied against the current state.
+    Packument(String),
+    /// `/{name}/-/{file}`, and `/{name}/-/{file}/-rev/{rev}` for deletes.
+    Tarball(String, String),
+    /// `/-/package/{name}/dist-tags` and `/-/package/{name}/dist-tags/{tag}`.
+    DistTags(String, Option<String>),
+}
+
+impl Route {
+    pub fn package(&self) -> Option<&str> {
+        match self {
+            Route::Packument(name) | Route::Tarball(name, _) | Route::DistTags(name, _) => Some(name),
+            Route::Ping | Route::Whoami | Route::Login => None,
+        }
+    }
+}
+
+/// Parses the path below the registry mount. npm encodes a scoped name's
+/// slash as `%2f`, but some clients send it raw, so names are decoded first
+/// and a leading `@scope` segment takes the next segment with it.
+pub fn route(path: &str) -> Result<Route, NpmError> {
+    let path = percent_decode_str(path).decode_utf8().map_err(|_| NpmError::invalid("path is not UTF-8"))?;
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let unknown = || NpmError::not_found(format!("/{path}"));
+    match segments.as_slice() {
+        ["-", "ping"] => Ok(Route::Ping),
+        ["-", "whoami"] => Ok(Route::Whoami),
+        ["-", "user", ..] | ["-", "v1", "login"] => Ok(Route::Login),
+        ["-", "package", rest @ ..] => match split_name(rest).ok_or_else(unknown)? {
+            (name, ["dist-tags"]) => Ok(Route::DistTags(name, None)),
+            (name, ["dist-tags", tag]) => Ok(Route::DistTags(name, Some((*tag).to_owned()))),
+            _ => Err(unknown()),
+        },
+        ["-", ..] => Err(unknown()),
+        _ => {
+            // npm unpublish builds the tarball delete from the tarball URL's
+            // path relative to the registry, which repeats the mount prefix, so
+            // the name is the one or two segments right before `-`.
+            if let Some(i) = segments.iter().position(|s| *s == "-") {
+                let name = match &segments[..i] {
+                    [.., scope, name] if scope.starts_with('@') => format!("{scope}/{name}"),
+                    [.., name] => (*name).to_owned(),
+                    [] => return Err(unknown()),
+                };
+                return match &segments[i + 1..] {
+                    [file] | [file, "-rev", _] => Ok(Route::Tarball(name, (*file).to_owned())),
+                    _ => Err(unknown()),
+                };
+            }
+            match split_name(&segments).ok_or_else(unknown)? {
+                (name, [] | ["-rev", _]) => Ok(Route::Packument(name)),
+                _ => Err(unknown()),
+            }
+        }
+    }
+}
+
+fn split_name<'a, 'b>(segments: &'a [&'b str]) -> Option<(String, &'a [&'b str])> {
+    match segments {
+        [scope, name, rest @ ..] if scope.starts_with('@') => Some((format!("{scope}/{name}"), rest)),
+        [name, rest @ ..] => Some(((*name).to_owned(), rest)),
+        [] => None,
+    }
+}
+
+/// npm's rules for new package names: at most 214 characters, URL-safe
+/// lowercase parts that do not start with `.` or `_`, and an optional scope.
+pub fn valid_name(name: &str) -> bool {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '_'])
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    };
+    let bare = match name.strip_prefix('@').map(|scoped| scoped.split_once('/')) {
+        None => name,
+        Some(Some((scope, bare))) if valid_part(scope) => bare,
+        Some(_) => return false,
+    };
+    name.len() <= 214 && valid_part(bare)
+}
+
+/// Dist-tags share a namespace with version ranges in `npm install name@x`,
+/// so anything that starts like a version is refused.
+pub fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && !tag.trim_start_matches(['v', '=']).starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// `name-1.0.0.tgz`, without the scope, as npmjs names tarballs.
+pub fn tarball_file(name: &str, version: &str) -> String {
+    let bare = name.rsplit('/').next().unwrap_or(name);
+    format!("{bare}-{version}.tgz")
+}
+
+pub fn version_from_file<'a>(name: &str, file: &'a str) -> Option<&'a str> {
+    let bare = name.rsplit('/').next().unwrap_or(name);
+    file.strip_prefix(bare)?.strip_prefix('-')?.strip_suffix(".tgz")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes() {
+        let packument = |name: &str| Route::Packument(name.to_owned());
+        let tarball = |name: &str, file: &str| Route::Tarball(name.to_owned(), file.to_owned());
+        assert_eq!(route("-/ping").unwrap(), Route::Ping);
+        assert_eq!(route("-/whoami").unwrap(), Route::Whoami);
+        assert_eq!(route("-/user/org.couchdb.user:bob").unwrap(), Route::Login);
+        assert_eq!(route("-/v1/login").unwrap(), Route::Login);
+        assert_eq!(route("left-pad").unwrap(), packument("left-pad"));
+        assert_eq!(route("left-pad/-rev/3-abc").unwrap(), packument("left-pad"));
+        assert_eq!(route("@acme%2fui").unwrap(), packument("@acme/ui"));
+        assert_eq!(route("@acme%2Fui").unwrap(), packument("@acme/ui"));
+        assert_eq!(route("@acme/ui").unwrap(), packument("@acme/ui"));
+        assert_eq!(route("left-pad/-/left-pad-1.0.0.tgz").unwrap(), tarball("left-pad", "left-pad-1.0.0.tgz"));
+        assert_eq!(route("@acme/ui/-/ui-1.0.0.tgz").unwrap(), tarball("@acme/ui", "ui-1.0.0.tgz"));
+        assert_eq!(
+            route("npm/acme/js/@acme/ui/-/ui-1.0.0.tgz/-rev/4-x").unwrap(),
+            tarball("@acme/ui", "ui-1.0.0.tgz"),
+            "npm unpublish repeats the mount path"
+        );
+        assert_eq!(route("-/package/@acme%2fui/dist-tags").unwrap(), Route::DistTags("@acme/ui".into(), None));
+        assert_eq!(
+            route("-/package/left-pad/dist-tags/beta").unwrap(),
+            Route::DistTags("left-pad".into(), Some("beta".into()))
+        );
+        assert!(route("-/npm/v1/security/advisories/bulk").is_err());
+        assert!(route("left-pad/1.0.0").is_err());
+    }
+
+    #[test]
+    fn names_and_tags() {
+        assert!(valid_name("left-pad"));
+        assert!(valid_name("@acme/ui.kit"));
+        assert!(!valid_name("Left-Pad"));
+        assert!(!valid_name("_private"));
+        assert!(!valid_name("@acme/"));
+        assert!(!valid_name("a/b"));
+        assert!(!valid_name(&"a".repeat(215)));
+        assert!(valid_tag("latest"));
+        assert!(valid_tag("next-2"));
+        assert!(!valid_tag("1.x"));
+        assert!(!valid_tag("v2"));
+        assert!(!valid_tag("a/b"));
+    }
+
+    #[test]
+    fn tarball_files() {
+        assert_eq!(tarball_file("@acme/ui", "1.0.0-rc.1"), "ui-1.0.0-rc.1.tgz");
+        assert_eq!(version_from_file("@acme/ui", "ui-1.0.0-rc.1.tgz"), Some("1.0.0-rc.1"));
+        assert_eq!(version_from_file("left-pad", "left-pad-2.0.0.tgz"), Some("2.0.0"));
+        assert_eq!(version_from_file("left-pad", "other-2.0.0.tgz"), None);
+    }
+}
