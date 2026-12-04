@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as OrgRouteImport } from './routes/$org'
+import { Route as OrgsRouteImport } from './routes/orgs'
+import { Route as SelfHostRouteImport } from './routes/self-host'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as OrgIndexRouteImport } from './routes/$org.index'
 import { Route as OrgAuditRouteImport } from './routes/$org.audit'
@@ -19,6 +21,9 @@ import { Route as OrgMembersRouteImport } from './routes/$org.members'
 import { Route as OrgSsoRouteImport } from './routes/$org.sso'
 import { Route as OrgTokensRouteImport } from './routes/$org.tokens'
 import { Route as OrgTrustRouteImport } from './routes/$org.trust'
+import { Route as CloudCallbackRouteImport } from './routes/cloud.callback'
+import { Route as SelfHostIndexRouteImport } from './routes/self-host.index'
+import { Route as SelfHostSlugRouteImport } from './routes/self-host.$slug'
 import { Route as SsoCallbackRouteImport } from './routes/sso.callback'
 import { Route as OrgRegistriesRegistryIndexRouteImport } from './routes/$org.registries.$registry.index'
 import { Route as OrgRegistriesRegistryPackagesSplatRouteImport } from './routes/$org.registries.$registry.packages.$'
@@ -31,6 +36,16 @@ const IndexRoute = IndexRouteImport.update({
 const OrgRoute = OrgRouteImport.update({
   id: '/$org',
   path: '/$org',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OrgsRoute = OrgsRouteImport.update({
+  id: '/orgs',
+  path: '/orgs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SelfHostRoute = SelfHostRouteImport.update({
+  id: '/self-host',
+  path: '/self-host',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SignInRoute = SignInRouteImport.update({
@@ -73,6 +88,21 @@ const OrgTrustRoute = OrgTrustRouteImport.update({
   path: '/trust',
   getParentRoute: () => OrgRoute,
 } as any)
+const CloudCallbackRoute = CloudCallbackRouteImport.update({
+  id: '/cloud/callback',
+  path: '/cloud/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SelfHostIndexRoute = SelfHostIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SelfHostRoute,
+} as any)
+const SelfHostSlugRoute = SelfHostSlugRouteImport.update({
+  id: '/$slug',
+  path: '/$slug',
+  getParentRoute: () => SelfHostRoute,
+} as any)
 const SsoCallbackRoute = SsoCallbackRouteImport.update({
   id: '/sso/callback',
   path: '/sso/callback',
@@ -94,6 +124,8 @@ const OrgRegistriesRegistryPackagesSplatRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$org': typeof OrgRouteWithChildren
+  '/orgs': typeof OrgsRoute
+  '/self-host': typeof SelfHostRouteWithChildren
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -101,13 +133,17 @@ export interface FileRoutesByFullPath {
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/cloud/callback': typeof CloudCallbackRoute
+  '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
+  '/self-host/': typeof SelfHostIndexRoute
   '/$org/registries/$registry/': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/orgs': typeof OrgsRoute
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -115,8 +151,11 @@ export interface FileRoutesByTo {
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/cloud/callback': typeof CloudCallbackRoute
+  '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org': typeof OrgIndexRoute
+  '/self-host': typeof SelfHostIndexRoute
   '/$org/registries/$registry': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -124,6 +163,8 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$org': typeof OrgRouteWithChildren
+  '/orgs': typeof OrgsRoute
+  '/self-host': typeof SelfHostRouteWithChildren
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -131,8 +172,11 @@ export interface FileRoutesById {
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/cloud/callback': typeof CloudCallbackRoute
+  '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
+  '/self-host/': typeof SelfHostIndexRoute
   '/$org/registries/$registry/': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -141,6 +185,8 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/$org'
+    | '/orgs'
+    | '/self-host'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -148,13 +194,17 @@ export interface FileRouteTypes {
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/cloud/callback'
+    | '/self-host/$slug'
     | '/sso/callback'
     | '/$org/'
+    | '/self-host/'
     | '/$org/registries/$registry/'
     | '/$org/registries/$registry/packages/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/orgs'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -162,14 +212,19 @@ export interface FileRouteTypes {
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/cloud/callback'
+    | '/self-host/$slug'
     | '/sso/callback'
     | '/$org'
+    | '/self-host'
     | '/$org/registries/$registry'
     | '/$org/registries/$registry/packages/$'
   id:
     | '__root__'
     | '/'
     | '/$org'
+    | '/orgs'
+    | '/self-host'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -177,8 +232,11 @@ export interface FileRouteTypes {
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/cloud/callback'
+    | '/self-host/$slug'
     | '/sso/callback'
     | '/$org/'
+    | '/self-host/'
     | '/$org/registries/$registry/'
     | '/$org/registries/$registry/packages/$'
   fileRoutesById: FileRoutesById
@@ -186,7 +244,10 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   OrgRoute: typeof OrgRouteWithChildren
+  OrgsRoute: typeof OrgsRoute
+  SelfHostRoute: typeof SelfHostRouteWithChildren
   SignInRoute: typeof SignInRoute
+  CloudCallbackRoute: typeof CloudCallbackRoute
   SsoCallbackRoute: typeof SsoCallbackRoute
 }
 
@@ -204,6 +265,20 @@ declare module '@tanstack/react-router' {
       path: '/$org'
       fullPath: '/$org'
       preLoaderRoute: typeof OrgRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/orgs': {
+      id: '/orgs'
+      path: '/orgs'
+      fullPath: '/orgs'
+      preLoaderRoute: typeof OrgsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/self-host': {
+      id: '/self-host'
+      path: '/self-host'
+      fullPath: '/self-host'
+      preLoaderRoute: typeof SelfHostRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sign-in': {
@@ -262,6 +337,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgTrustRouteImport
       parentRoute: typeof OrgRoute
     }
+    '/cloud/callback': {
+      id: '/cloud/callback'
+      path: '/cloud/callback'
+      fullPath: '/cloud/callback'
+      preLoaderRoute: typeof CloudCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/self-host/': {
+      id: '/self-host/'
+      path: '/'
+      fullPath: '/self-host/'
+      preLoaderRoute: typeof SelfHostIndexRouteImport
+      parentRoute: typeof SelfHostRoute
+    }
+    '/self-host/$slug': {
+      id: '/self-host/$slug'
+      path: '/$slug'
+      fullPath: '/self-host/$slug'
+      preLoaderRoute: typeof SelfHostSlugRouteImport
+      parentRoute: typeof SelfHostRoute
+    }
     '/sso/callback': {
       id: '/sso/callback'
       path: '/sso/callback'
@@ -313,10 +409,27 @@ const OrgRouteChildren: OrgRouteChildren = {
 
 const OrgRouteWithChildren = OrgRoute._addFileChildren(OrgRouteChildren)
 
+interface SelfHostRouteChildren {
+  SelfHostSlugRoute: typeof SelfHostSlugRoute
+  SelfHostIndexRoute: typeof SelfHostIndexRoute
+}
+
+const SelfHostRouteChildren: SelfHostRouteChildren = {
+  SelfHostSlugRoute: SelfHostSlugRoute,
+  SelfHostIndexRoute: SelfHostIndexRoute,
+}
+
+const SelfHostRouteWithChildren = SelfHostRoute._addFileChildren(
+  SelfHostRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   OrgRoute: OrgRouteWithChildren,
+  OrgsRoute: OrgsRoute,
+  SelfHostRoute: SelfHostRouteWithChildren,
   SignInRoute: SignInRoute,
+  CloudCallbackRoute: CloudCallbackRoute,
   SsoCallbackRoute: SsoCallbackRoute,
 }
 export const routeTree = rootRouteImport
