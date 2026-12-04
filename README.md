@@ -138,3 +138,43 @@ cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 ```
+
+## Dashboard
+
+`dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members and teams,
+single sign-on, and trust policies. It is one build that runs on Vercel, as a Node server, or as a container, and it
+works against any Gantry server: the browser calls the Gantry API directly with the signed-in token, so a server on a
+private network works as long as the user's browser can reach it. People sign in with an API token or, when the org
+has it configured, single sign-on. The token is kept in memory and in the tab's `sessionStorage` only, and every page
+is served with a strict nonce-based Content Security Policy whose `connect-src` allows only the Gantry API.
+
+| Variable | Meaning |
+| --- | --- |
+| `GANTRY_API_URL` | The Gantry server, for a dashboard deployed next to one (`https://registry.example.com`) |
+| `GANTRY_TENANTS` | When `GANTRY_API_URL` is unset: a JSON object of tenant to server URL. The tenant is the first label of the dashboard's host, so `acme.dash.example.com` uses `{"acme": "https://registry.acme.internal"}` |
+| `PORT` | Listen port of the Node server (default 3000) |
+
+The Gantry server must allow the dashboard's origin for CORS and SSO redirects with `GANTRY_DASHBOARD_ORIGINS`.
+
+```sh
+cd dashboard
+pnpm install
+pnpm build && GANTRY_API_URL=https://registry.example.com pnpm start   # Node server on :3000
+docker build -t gantry-dashboard . && docker run -p 3000:3000 -e GANTRY_API_URL=https://registry.example.com gantry-dashboard
+```
+
+On Vercel, import the repository with `dashboard` as the root directory and set `GANTRY_API_URL` or `GANTRY_TENANTS`;
+the build detects Vercel and emits its output format (`pnpm build:vercel` reproduces it locally).
+
+To develop, `scripts/dev-gantry.sh` runs a Gantry on port 5480 and seeds it once with OCI, npm, and cargo packages
+published by the real clients, plus a Dex identity provider on port 5591 for single sign-on (it needs a built gantry,
+docker, node, cargo, jq, and openssl). Sign in to org `acme` with the token it writes to `dashboard/.gantry/admin-token`,
+or with single sign-on as `ada@example.com` or `grace@example.com`, password `password`:
+
+```sh
+cargo build -p gantry-server
+cd dashboard
+scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
+GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
+pnpm test                                                # Playwright smoke test; starts both if they are not running
+```
