@@ -51,7 +51,7 @@ test('signs in with a token and walks the main screens', async ({ page }) => {
   const name = `smoke-${Date.now()}`
   await page.getByLabel('Name', { exact: true }).fill(name)
   await page.getByLabel('Registries').fill('js')
-  await page.getByRole('radio', { name: 'Never' }).click()
+  await page.getByRole('button', { name: 'Never' }).click()
   await page.getByRole('button', { name: 'Create token' }).click()
   await expect(page.getByTestId('token-secret')).toHaveValue(/^gty_/)
   await page.getByRole('button', { name: 'Done' }).click()
@@ -64,11 +64,35 @@ test('signs in with a token and walks the main screens', async ({ page }) => {
   await page.getByRole('link', { name: 'Audit log' }).click()
   await expect(page.getByText(/Chain verified · \d+ events/)).toBeVisible()
   await expect(page.getByRole('cell', { name: 'token.revoke', exact: true }).first()).toBeVisible()
-  await page.getByLabel('Action').selectOption('version.yank')
+  await page.getByLabel('Action').click()
+  await page.getByRole('option', { name: 'version.yank' }).click()
   await expect(page.getByRole('cell', { name: 'acme/crates/acme-core@0.1.0', exact: true })).toBeVisible()
 
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('button', { name: 'Account' }).click()
+  await page.getByRole('menuitem', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(/\/sign-in\?org=acme/)
   await page.goto('/acme/tokens')
   await expect(page).toHaveURL(/\/sign-in/)
+})
+
+test('signs in with single sign-on through Dex and stays in the org that issued the session', async ({ page }) => {
+  await page.goto('/sign-in?org=acme')
+  const sso = page.getByRole('button', { name: 'Continue with single sign-on' })
+  await expect(async () => {
+    await sso.click({ timeout: 1000 })
+    await expect(page).toHaveURL(/\/dex\//, { timeout: 2000 })
+  }).toPass()
+  await page.locator('input[name=login]').fill('grace@example.com')
+  await page.locator('input[name=password]').fill('password')
+  await page.locator('button[type=submit]').click()
+
+  await expect(page).toHaveURL(/\/acme$/)
+  await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Account' })).toContainText('Single sign-on')
+
+  await page.getByRole('link', { name: 'Members' }).click()
+  await expect(page.getByRole('cell', { name: /grace@example\.com/ })).toBeVisible()
+
+  await page.goto('/globex')
+  await expect(page).toHaveURL(/\/sign-in\?org=globex/)
 })

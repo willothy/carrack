@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Runs a local Gantry for dashboard development and seeds it once with OCI, npm, and cargo packages published by
-# the real docker, npm, and cargo CLIs, following the flows in scripts/*-e2e.sh. State lives in dashboard/.gantry
-# (delete it to reseed). The org admin token for signing in is written to dashboard/.gantry/admin-token.
-# Needs a built gantry (cargo build -p gantry-server), docker, node, cargo, and jq.
+# the real docker, npm, and cargo CLIs, following the flows in scripts/*-e2e.sh. It also runs Dex as the org's
+# identity provider, like scripts/sso-e2e.sh, so single sign-on works: sign in to org acme as ada@example.com or
+# grace@example.com with the password "password". State lives in dashboard/.gantry (delete it to reseed); the org
+# admin token is written to dashboard/.gantry/admin-token. CORS allows the dashboard at GANTRY_DEV_DASHBOARDS.
+# Needs a built gantry (cargo build -p gantry-server), docker, node, cargo, jq, and openssl.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,18 +12,54 @@ root=$(cd "$here/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
 port=${GANTRY_DEV_PORT:-5480}
 state=${GANTRY_DEV_DIR:-$here/.gantry}
+dex_port=${GANTRY_DEV_DEX_PORT:-5591}
+dashboards=${GANTRY_DEV_DASHBOARDS:-http://localhost:3480,http://localhost:3481}
 base="http://localhost:$port"
 host="localhost:$port"
+issuer="http://localhost:$dex_port/dex"
+dex=gantry-dashboard-dex-$port
 
 mkdir -p "$state"
 [ -f "$state/bootstrap-token" ] || "$gantry" token generate >"$state/bootstrap-token"
+[ -f "$state/encryption-key" ] || openssl rand -base64 32 >"$state/encryption-key"
 token=$(cat "$state/bootstrap-token")
 
+# The hash is bcrypt("password"), from Dex's example config.
+cat >"$state/dex.yaml" <<EOF
+issuer: $issuer
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticPasswords:
+  - email: ada@example.com
+    hash: "\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: ada
+    userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+  - email: grace@example.com
+    hash: "\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: grace
+    userID: 41f3bd3e-6b0e-4b8a-9d55-2f6a2a1c7d10
+staticClients:
+  - id: gantry
+    name: Gantry
+    secret: gantry-client-secret
+    redirectURIs: ["$base/auth/callback"]
+EOF
+docker rm -f "$dex" >/dev/null 2>&1 || true
+docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$state/dex.yaml:/etc/dex/config.yaml:ro" \
+  "${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}" dex serve /etc/dex/config.yaml >/dev/null
+
 GANTRY_DATA_DIR="$state/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme "$gantry" &
+  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboards" \
+  GANTRY_ENCRYPTION_KEY="$(cat "$state/encryption-key")" "$gantry" &
 server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
+trap 'kill "$server" 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
+for _ in $(seq 100); do curl -sf "$issuer/.well-known/openid-configuration" >/dev/null && break; sleep 0.2; done
 
 api() {
   curl -sf -X "$1" "$base/api/v1$2" -H "Authorization: Bearer $token" -H 'content-type: application/json' ${3:+-d "$3"}
@@ -122,6 +160,15 @@ if [ ! -f "$state/seeded" ]; then
   seed_cargo
   touch "$state/seeded"
   step "seeded; sign in to org acme with the token in $state/admin-token"
+fi
+
+if [ ! -f "$state/sso-seeded" ]; then
+  step "single sign-on through Dex, teams, and a trust policy"
+  api PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"gantry\",\"client_secret\":\"gantry-client-secret\",\"allowed_domains\":[\"example.com\"]}" >/dev/null
+  api POST /orgs/acme/teams '{"slug":"platform","name":"Platform","idp_group":"eng-platform","grants":[{"actions":["read","write"]}]}' >/dev/null
+  api POST /orgs/acme/teams '{"slug":"web","name":"Web","grants":[{"registries":"js","packages":"@acme/*","actions":["read","write"]}]}' >/dev/null
+  api POST /orgs/acme/trust-policies '{"name":"release workflow","issuer":"https://token.actions.githubusercontent.com","claims":{"repository":"acme/*","ref":"refs/heads/main"},"grants":[{"registries":"js","actions":["read","write"]}]}' >/dev/null
+  touch "$state/sso-seeded"
 fi
 
 wait "$server"
