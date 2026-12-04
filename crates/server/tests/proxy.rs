@@ -1,0 +1,523 @@
+//! Pull-through caches against in-process fake upstreams, one per format:
+//! cache misses and hits, TTL revalidation, serving stale while the upstream
+//! is down, refusing content that does not verify, and one upstream fetch
+//! for many concurrent requests. scripts/proxy-e2e.sh runs the real clients
+//! against Docker Hub, npmjs, and crates.io.
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    body::Body,
+    extract::{Request, State},
+    http::StatusCode as AxumStatus,
+    response::Response,
+};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use bytes::Bytes;
+use gantry_core::{
+    Gantry,
+    audit::{ActorKind, AuditQuery},
+    blob::{BlobStore, Bucket},
+    service::GantryConfig,
+};
+use object_store::memory::InMemory;
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use sha1::Sha1;
+use sha2::{Digest as _, Sha256, Sha512};
+
+fn sha256(data: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(data)))
+}
+
+/// An upstream serving fixed files, counting requests per `METHOD /path`.
+#[derive(Default)]
+struct Upstream {
+    files: Mutex<HashMap<String, (String, Bytes)>>,
+    hits: Mutex<HashMap<String, usize>>,
+    down: AtomicBool,
+    delay_ms: AtomicU64,
+    /// When set, `/v2/` needs a bearer token from `/token`, which takes
+    /// these Basic credentials.
+    credentials: Option<(String, String)>,
+}
+
+struct Fake {
+    base: String,
+    state: Arc<Upstream>,
+}
+
+impl Fake {
+    async fn start(credentials: Option<(&str, &str)>) -> Self {
+        let state = Arc::new(Upstream {
+            credentials: credentials.map(|(u, p)| (u.to_owned(), p.to_owned())),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(serve).with_state(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { base, state }
+    }
+
+    fn put(&self, path: &str, content_type: &str, body: impl Into<Bytes>) {
+        self.state.files.lock().unwrap().insert(path.to_owned(), (content_type.to_owned(), body.into()));
+    }
+
+    fn hits(&self, key: &str) -> usize {
+        self.state.hits.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
+    fn down(&self, down: bool) {
+        self.state.down.store(down, Ordering::SeqCst);
+    }
+
+    fn delay(&self, ms: u64) {
+        self.state.delay_ms.store(ms, Ordering::SeqCst);
+    }
+}
+
+async fn serve(State(state): State<Arc<Upstream>>, request: Request) -> Response {
+    let path = request.uri().path().to_owned();
+    *state.hits.lock().unwrap().entry(format!("{} {path}", request.method())).or_default() += 1;
+    let respond = |status: AxumStatus| Response::builder().status(status).body(Body::empty()).unwrap();
+    if state.down.load(Ordering::SeqCst) {
+        return respond(AxumStatus::SERVICE_UNAVAILABLE);
+    }
+    tokio::time::sleep(Duration::from_millis(state.delay_ms.load(Ordering::SeqCst))).await;
+    let authorization = request.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if let Some((user, password)) = &state.credentials {
+        if path == "/token" {
+            let expected = format!("Basic {}", B64.encode(format!("{user}:{password}")));
+            let query = request.uri().query().unwrap_or("");
+            if authorization != expected || !query.contains("scope=repository") {
+                return respond(AxumStatus::UNAUTHORIZED);
+            }
+            let body = json!({ "token": "fake-token", "expires_in": 300 }).to_string();
+            return Response::builder().body(Body::from(body)).unwrap();
+        }
+        if path.starts_with("/v2/") && authorization != "Bearer fake-token" {
+            let host = request.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let challenge = format!("Bearer realm=\"http://{host}/token\",service=\"fake\"");
+            return Response::builder()
+                .status(AxumStatus::UNAUTHORIZED)
+                .header("www-authenticate", challenge)
+                .body(Body::empty())
+                .unwrap();
+        }
+    }
+    let Some((content_type, body)) = state.files.lock().unwrap().get(&path).cloned() else {
+        return respond(AxumStatus::NOT_FOUND);
+    };
+    let digest = sha256(&body);
+    let etag = format!("\"{}\"", &digest[7..]);
+    if request.headers().get("if-none-match").and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return respond(AxumStatus::NOT_MODIFIED);
+    }
+    let response = Response::builder()
+        .header("content-type", content_type)
+        .header("content-length", body.len())
+        .header("etag", etag)
+        .header("docker-content-digest", digest);
+    let body = if request.method() == axum::http::Method::HEAD { Body::empty() } else { Body::from(body) };
+    response.body(body).unwrap()
+}
+
+struct Server {
+    base: String,
+    admin: String,
+    http: Client,
+    gantry: Arc<Gantry>,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
+}
+
+async fn start() -> Server {
+    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let key = B64.encode([9u8; 32]).parse().unwrap();
+    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap().with_encryption_key(key));
+    let admin = gantry_core::auth::generate_token().2;
+    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = gantry_server::app(gantry.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server { base, admin, http: Client::new(), gantry, _meta: guard };
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server
+}
+
+impl Server {
+    async fn api(&self, method: Method, path: &str, body: Value) -> Value {
+        let response =
+            self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.admin).json(&body).send().await;
+        let response = response.unwrap();
+        assert!(response.status().is_success(), "{path}: {}", response.status());
+        response.json().await.unwrap()
+    }
+
+    async fn proxy(&self, slug: &str, format: &str, upstream: Value) -> Value {
+        let body = json!({ "slug": slug, "format": format, "upstream": upstream });
+        self.api(Method::POST, "/api/v1/orgs/acme/registries", body).await
+    }
+
+    async fn token(&self) -> String {
+        let body = json!({ "name": "ci", "grants": [{ "registries": "*", "actions": ["read", "write", "delete"] }] });
+        self.api(Method::POST, "/api/v1/orgs/acme/tokens", body).await["secret"].as_str().unwrap().to_owned()
+    }
+
+    async fn get(&self, path: &str, token: &str, headers: &[(&str, &str)]) -> reqwest::Response {
+        let mut request = self.http.get(format!("{}{path}", self.base)).bearer_auth(token);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.unwrap()
+    }
+
+    /// Whether a complete 200 response arrives. Content that fails
+    /// verification is cut off, which clients see as an error.
+    async fn arrives_whole(&self, path: &str, token: &str) -> bool {
+        match self.http.get(format!("{}{path}", self.base)).bearer_auth(token).send().await {
+            Ok(response) => response.status() == StatusCode::OK && response.bytes().await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    /// Sends `count` identical requests at once and returns each status and body.
+    async fn concurrently(&self, path: &str, token: &str, count: usize) -> Vec<(StatusCode, Bytes)> {
+        let requests = (0..count).map(|_| async {
+            let response = self.get(path, token, &[]).await;
+            (response.status(), response.bytes().await.unwrap_or_default())
+        });
+        futures::future::join_all(requests).await
+    }
+
+    /// Audit actions recorded by the system (the cache) in the org.
+    async fn cached_versions(&self) -> Vec<String> {
+        let org = self.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+        let query = AuditQuery { org_id: Some(org.id), limit: 1000, ..Default::default() };
+        let events = self.gantry.meta.list_audit(&query).await.unwrap();
+        events
+            .into_iter()
+            .filter(|e| e.action == "version.cache")
+            .inspect(|e| assert_eq!(e.actor.kind, ActorKind::System))
+            .map(|e| e.target)
+            .collect()
+    }
+}
+
+fn cache_status(response: &reqwest::Response) -> &str {
+    response.headers().get("x-gantry-cache").and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+const INDEX: &str = "application/vnd.oci.image.index.v1+json";
+const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
+
+/// An image manifest over one layer and its config, and an index over it.
+fn image(fake: &Fake, repository: &str, layer: &[u8], arch: &str) -> (Bytes, Bytes) {
+    let config = format!("{{\"architecture\":\"{arch}\"}}");
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": MANIFEST,
+        "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": sha256(config.as_bytes()), "size": config.len() },
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": sha256(layer), "size": layer.len() }],
+    })
+    .to_string();
+    let index = json!({
+        "schemaVersion": 2,
+        "mediaType": INDEX,
+        "manifests": [{ "mediaType": MANIFEST, "digest": sha256(manifest.as_bytes()), "size": manifest.len(), "platform": { "os": "linux", "architecture": arch } }],
+    })
+    .to_string();
+    let v2 = format!("/v2/{repository}");
+    fake.put(&format!("{v2}/blobs/{}", sha256(config.as_bytes())), "application/octet-stream", config.clone());
+    fake.put(&format!("{v2}/blobs/{}", sha256(layer)), "application/octet-stream", layer.to_vec());
+    fake.put(&format!("{v2}/manifests/{}", sha256(manifest.as_bytes())), MANIFEST, manifest.clone());
+    fake.put(&format!("{v2}/manifests/{}", sha256(index.as_bytes())), INDEX, index.clone());
+    (Bytes::from(index), Bytes::from(manifest))
+}
+
+#[tokio::test]
+async fn oci_pull_through() {
+    let fake = Fake::start(Some(("robot", "s3cret"))).await;
+    let server = start().await;
+    let upstream = json!({ "url": fake.base, "username": "robot", "password": "s3cret", "ttl": "1h" });
+    let registry = server.proxy("hub", "oci", upstream).await;
+    assert_eq!(registry["upstream"]["has_password"], json!(true), "{registry}");
+    assert!(!registry.to_string().contains("s3cret"), "{registry}");
+    let token = server.token().await;
+    let layer = vec![7u8; 300_000];
+    let (index, manifest) = image(&fake, "team/app", &layer, "amd64");
+    fake.put("/v2/team/app/manifests/latest", INDEX, index.clone());
+    let repo = "/v2/acme/hub/team/app";
+
+    // A tag: fetched once (resolved with HEAD, then GET by digest), then hit.
+    let response = server.get(&format!("{repo}/manifests/latest"), &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
+    assert_eq!(response.bytes().await.unwrap(), index);
+    assert_eq!(fake.hits("HEAD /v2/team/app/manifests/latest"), 2, "challenged once, then with the token");
+    assert_eq!(fake.hits("GET /token"), 1);
+    let response = server.get(&format!("{repo}/manifests/latest"), &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "hit"));
+    assert_eq!(fake.hits("HEAD /v2/team/app/manifests/latest"), 2);
+
+    // A manifest by digest, then concurrent pulls of an uncached layer.
+    let digest = sha256(&manifest);
+    let response = server.get(&format!("{repo}/manifests/{digest}"), &token, &[]).await;
+    assert_eq!(cache_status(&response), "miss");
+    assert_eq!(response.bytes().await.unwrap(), manifest);
+    assert_eq!(cache_status(&server.get(&format!("{repo}/manifests/{digest}"), &token, &[]).await), "hit");
+    fake.delay(300);
+    let layer_path = format!("{repo}/blobs/{}", sha256(&layer));
+    for (status, body) in server.concurrently(&layer_path, &token, 8).await {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, layer);
+    }
+    assert_eq!(fake.hits(&format!("GET /v2/team/app/blobs/{}", sha256(&layer))), 1, "one upstream fetch");
+    fake.delay(0);
+    let response = server.get(&layer_path, &token, &[("range", "bytes=0-9")]).await;
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.bytes().await.unwrap(), layer[..10]);
+
+    // Content that does not match its digest is refused and not cached.
+    let promised = sha256(b"the real layer");
+    fake.put(&format!("/v2/team/app/blobs/{promised}"), "application/octet-stream", b"a tampered layer".to_vec());
+    assert!(!server.arrives_whole(&format!("{repo}/blobs/{promised}"), &token).await);
+    assert!(!server.arrives_whole(&format!("{repo}/blobs/{promised}"), &token).await);
+    assert_eq!(fake.hits(&format!("GET /v2/team/app/blobs/{promised}")), 2, "refused content is fetched again");
+    let wanted = sha256(b"{\"schemaVersion\":2}");
+    fake.put(&format!("/v2/team/app/manifests/{wanted}"), MANIFEST, b"{\"schemaVersion\":3}".to_vec());
+    let response = server.get(&format!("{repo}/manifests/{wanted}"), &token, &[]).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let missing = server.get(&format!("{repo}/manifests/nope"), &token, &[]).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    // Pushes are refused.
+    let push = server
+        .http
+        .put(format!("{}{repo}/manifests/v2", server.base))
+        .bearer_auth(&token)
+        .header("content-type", MANIFEST)
+        .body(manifest.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(push.status(), StatusCode::FORBIDDEN);
+    assert!(push.text().await.unwrap().contains("pull-through cache"));
+
+    // With a zero TTL every tag read revalidates; a moved tag is followed.
+    let upstream = json!({ "url": fake.base, "username": "robot", "password": "s3cret", "ttl": "0" });
+    server.proxy("fresh", "oci", upstream).await;
+    let fresh = "/v2/acme/fresh/team/app/manifests/latest";
+    assert_eq!(cache_status(&server.get(fresh, &token, &[]).await), "miss");
+    assert_eq!(cache_status(&server.get(fresh, &token, &[]).await), "revalidated");
+    let (moved, _) = image(&fake, "team/app", b"a new layer", "arm64");
+    fake.put("/v2/team/app/manifests/latest", INDEX, moved.clone());
+    let response = server.get(fresh, &token, &[]).await;
+    assert_eq!(cache_status(&response), "miss");
+    assert_eq!(response.bytes().await.unwrap(), moved);
+
+    // The upstream goes down: cached tags are served stale, the rest fails.
+    fake.down(true);
+    let response = server.get(fresh, &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    assert_eq!(response.bytes().await.unwrap(), moved);
+    assert_eq!(server.get(&format!("{repo}/manifests/{digest}"), &token, &[]).await.status(), StatusCode::OK);
+    let uncached = server.get("/v2/acme/fresh/team/app/manifests/other", &token, &[]).await;
+    assert_eq!(uncached.status(), StatusCode::BAD_GATEWAY);
+    fake.down(false);
+
+    // One audit event per version cached, by the system.
+    let cached = server.cached_versions().await;
+    assert_eq!(cached.len(), 4, "{cached:?}");
+    assert!(cached.contains(&format!("acme/hub/team/app@{digest}")));
+}
+
+/// An abbreviated packument for `name` with one version per tarball.
+fn packument(fake: &Fake, name: &str, versions: &[(&str, &[u8], Value)]) -> Value {
+    let bare = name.rsplit('/').next().unwrap();
+    let mut documents = serde_json::Map::new();
+    for (version, tarball, dist) in versions {
+        let path = format!("/{name}/-/{bare}-{version}.tgz");
+        fake.put(&path, "application/octet-stream", tarball.to_vec());
+        let mut dist = dist.clone();
+        dist["tarball"] = json!(format!("{}{path}", fake.base));
+        documents.insert((*version).to_owned(), json!({ "name": name, "version": version, "dist": dist }));
+    }
+    let latest = versions.last().unwrap().0;
+    json!({ "name": name, "dist-tags": { "latest": latest }, "versions": documents })
+}
+
+fn integrity(data: &[u8]) -> String {
+    format!("sha512-{}", B64.encode(Sha512::digest(data)))
+}
+
+#[tokio::test]
+async fn npm_pull_through() {
+    let fake = Fake::start(None).await;
+    let server = start().await;
+    server.proxy("npmjs", "npm", json!({ "url": fake.base, "ttl": "1h" })).await;
+    let token = server.token().await;
+    let (one, old, bad) = (b"tarball one".as_slice(), b"an old tarball".as_slice(), b"bad tarball".as_slice());
+    let doc = packument(
+        &fake,
+        "left-pad",
+        &[
+            ("1.0.0", one, json!({ "integrity": integrity(one), "shasum": hex::encode(Sha1::digest(one)) })),
+            ("0.9.0", old, json!({ "shasum": hex::encode(Sha1::digest(old)) })),
+            ("2.0.0", bad, json!({ "integrity": integrity(b"something else") })),
+        ],
+    );
+    fake.put("/left-pad", "application/json", doc.to_string());
+    let scoped = packument(&fake, "@types/node", &[("1.0.0", one, json!({ "integrity": integrity(one) }))]);
+    fake.put("/@types%2fnode", "application/json", scoped.to_string());
+    let abbreviated = [("accept", "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8")];
+
+    // Packuments: fetched once within the TTL, tarballs rewritten to Gantry.
+    let response = server.get("/npm/acme/npmjs/left-pad", &token, &abbreviated).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
+    let body: Value = response.json().await.unwrap();
+    let tarball = body["versions"]["1.0.0"]["dist"]["tarball"].as_str().unwrap().to_owned();
+    assert_eq!(tarball, format!("{}/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", server.base));
+    let response = server.get("/npm/acme/npmjs/left-pad", &token, &abbreviated).await;
+    assert_eq!(cache_status(&response), "hit");
+    assert_eq!(fake.hits("GET /left-pad"), 1);
+    let response = server.get("/npm/acme/npmjs/@types%2fnode", &token, &abbreviated).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body["versions"]["1.0.0"]["dist"]["tarball"],
+        json!(format!("{}/npm/acme/npmjs/@types/node/-/node-1.0.0.tgz", server.base))
+    );
+    assert_eq!(server.get("/npm/acme/npmjs/@types/node/-/node-1.0.0.tgz", &token, &[]).await.status(), StatusCode::OK);
+
+    // Tarballs: one upstream fetch for concurrent installs, verified, then hits.
+    fake.delay(300);
+    for (status, body) in server.concurrently("/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", &token, 6).await {
+        assert_eq!((status, body.as_ref()), (StatusCode::OK, one));
+    }
+    fake.delay(0);
+    assert_eq!(fake.hits("GET /left-pad/-/left-pad-1.0.0.tgz"), 1);
+    let response = server.get("/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", &token, &[]).await;
+    assert_eq!(cache_status(&response), "hit");
+    let response = server.get("/npm/acme/npmjs/left-pad/-/left-pad-0.9.0.tgz", &token, &[]).await;
+    assert_eq!(response.bytes().await.unwrap(), old, "verified by shasum alone");
+    assert!(!server.arrives_whole("/npm/acme/npmjs/left-pad/-/left-pad-2.0.0.tgz", &token).await);
+    assert!(!server.arrives_whole("/npm/acme/npmjs/left-pad/-/left-pad-2.0.0.tgz", &token).await);
+    assert_eq!(fake.hits("GET /left-pad/-/left-pad-2.0.0.tgz"), 2, "refused tarballs are not cached");
+    assert_eq!(
+        server.get("/npm/acme/npmjs/left-pad/-/left-pad-3.0.0.tgz", &token, &[]).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let mut cached = server.cached_versions().await;
+    cached.sort();
+    assert_eq!(cached, ["acme/npmjs/@types/node@1.0.0", "acme/npmjs/left-pad@0.9.0", "acme/npmjs/left-pad@1.0.0"]);
+
+    // Cached versions are ordinary versions in the management API.
+    let versions =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/npmjs/packages/left-pad/versions", json!(null)).await;
+    assert_eq!(versions.as_array().unwrap().len(), 2, "{versions}");
+
+    // Publishing is refused.
+    let publish = server
+        .http
+        .put(format!("{}/npm/acme/npmjs/left-pad", server.base))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(publish.status(), StatusCode::FORBIDDEN);
+
+    // A zero TTL revalidates with If-None-Match; a down upstream serves stale.
+    server.proxy("fresh", "npm", json!({ "url": fake.base, "ttl": "0" })).await;
+    assert_eq!(cache_status(&server.get("/npm/acme/fresh/left-pad", &token, &[]).await), "miss");
+    assert_eq!(cache_status(&server.get("/npm/acme/fresh/left-pad", &token, &[]).await), "revalidated");
+    fake.down(true);
+    let response = server.get("/npm/acme/fresh/left-pad", &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    let body: Value = response.json().await.unwrap();
+    assert!(body["versions"]["1.0.0"]["dist"]["tarball"].as_str().unwrap().starts_with(&server.base));
+    assert_eq!(server.get("/npm/acme/fresh/express", &token, &[]).await.status(), StatusCode::BAD_GATEWAY);
+    // A package whose document was never cached falls back to its cached versions.
+    let response = server.get("/npm/acme/npmjs/left-pad", &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["versions"].as_object().unwrap().len(), 2, "{body}");
+    fake.down(false);
+}
+
+#[tokio::test]
+async fn cargo_pull_through() {
+    let fake = Fake::start(None).await;
+    let server = start().await;
+    server.proxy("crates", "cargo", json!({ "url": fake.base, "ttl": "1h" })).await;
+    let token = server.token().await;
+    let (good, bad) = (b"a crate file".as_slice(), b"a tampered crate".as_slice());
+    fake.put("/config.json", "application/json", json!({ "dl": format!("{}/dl", fake.base) }).to_string());
+    let line = |version: &str, cksum: &str| {
+        json!({ "name": "Serde", "vers": version, "deps": [], "cksum": cksum, "features": {}, "yanked": false })
+            .to_string()
+    };
+    let lines = format!("{}\n{}\n", line("1.0.0", &sha256(good)[7..]), line("1.0.1", &sha256(b"the real crate")[7..]));
+    fake.put("/se/rd/serde", "text/plain", lines.clone());
+    fake.put("/dl/Serde/1.0.0/download", "application/gzip", good.to_vec());
+    fake.put("/dl/Serde/1.0.1/download", "application/gzip", bad.to_vec());
+
+    let index = "/cargo/acme/crates/index/se/rd/serde";
+    let response = server.get(index, &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
+    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(response.text().await.unwrap(), lines);
+    let response = server.get(index, &token, &[("if-none-match", &etag)]).await;
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cache_status(&server.get(index, &token, &[]).await), "hit");
+    assert_eq!(fake.hits("GET /se/rd/serde"), 1);
+
+    fake.delay(300);
+    let download = "/cargo/acme/crates/api/v1/crates/serde/1.0.0/download";
+    for (status, body) in server.concurrently(download, &token, 6).await {
+        assert_eq!((status, body.as_ref()), (StatusCode::OK, good));
+    }
+    fake.delay(0);
+    assert_eq!(fake.hits("GET /dl/Serde/1.0.0/download"), 1);
+    assert_eq!(server.get(download, &token, &[]).await.bytes().await.unwrap(), good);
+    assert_eq!(fake.hits("GET /dl/Serde/1.0.0/download"), 1);
+    let tampered = "/cargo/acme/crates/api/v1/crates/serde/1.0.1/download";
+    assert!(!server.arrives_whole(tampered, &token).await);
+    assert!(!server.arrives_whole(tampered, &token).await);
+    assert_eq!(fake.hits("GET /dl/Serde/1.0.1/download"), 2, "refused crates are not cached");
+    assert_eq!(server.cached_versions().await, ["acme/crates/Serde@1.0.0"]);
+
+    let publish = server
+        .http
+        .put(format!("{}/cargo/acme/crates/api/v1/crates/new", server.base))
+        .header("authorization", &token)
+        .body(vec![0u8; 8])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(publish.status(), StatusCode::FORBIDDEN);
+
+    server.proxy("fresh", "cargo", json!({ "url": fake.base, "ttl": "0" })).await;
+    let fresh = "/cargo/acme/fresh/index/se/rd/serde";
+    assert_eq!(cache_status(&server.get(fresh, &token, &[]).await), "miss");
+    assert_eq!(cache_status(&server.get(fresh, &token, &[]).await), "revalidated");
+    fake.down(true);
+    let response = server.get(fresh, &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    assert_eq!(response.text().await.unwrap(), lines);
+    assert_eq!(server.get("/cargo/acme/fresh/index/to/ki/tokio", &token, &[]).await.status(), StatusCode::BAD_GATEWAY);
+    // Cached crates still download while the upstream is down.
+    assert_eq!(server.get(download, &token, &[]).await.bytes().await.unwrap(), good);
+    fake.down(false);
+}

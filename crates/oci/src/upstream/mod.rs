@@ -43,14 +43,7 @@ pub(crate) struct Remote {
 impl Remote {
     pub fn new(gantry: &Arc<Gantry>, registry: &Registry, name: &RepoName<'_>) -> Result<Self> {
         let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
-        let url: url::Url = upstream.url.parse().map_err(|_| Error::internal("an upstream url does not parse"))?;
-        let hub = url.host_str().is_some_and(|host| DOCKER_HUB_HOSTS.contains(&host));
-        let base = if hub { DOCKER_HUB.to_owned() } else { upstream.url.trim_end_matches('/').to_owned() };
-        let repository = if hub && !name.package.contains('/') {
-            format!("library/{}", name.package)
-        } else {
-            name.package.to_owned()
-        };
+        let (base, repository) = locate(&upstream.url, name.package)?;
         Ok(Self {
             gantry: gantry.clone(),
             registry: registry.clone(),
@@ -138,6 +131,18 @@ impl Remote {
     }
 }
 
+/// The upstream's base URL and repository for a package. Docker Hub is
+/// reached at its registry host whichever of its names the URL uses, and
+/// its official images live under `library/`.
+fn locate(url: &str, package: &str) -> Result<(String, String)> {
+    let parsed: url::Url = url.parse().map_err(|_| Error::internal("an upstream url does not parse"))?;
+    if !parsed.host_str().is_some_and(|host| DOCKER_HUB_HOSTS.contains(&host)) {
+        return Ok((url.trim_end_matches('/').to_owned(), package.to_owned()));
+    }
+    let repository = if package.contains('/') { package.to_owned() } else { format!("library/{package}") };
+    Ok((DOCKER_HUB.to_owned(), repository))
+}
+
 fn basic(credentials: &Credentials) -> String {
     let user = credentials.username.as_deref().unwrap_or_default();
     format!("Basic {}", B64.encode(format!("{user}:{}", credentials.password)))
@@ -163,6 +168,17 @@ fn parse_challenge(header: &str) -> (&str, HashMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locations() {
+        let located = |url, package| locate(url, package).unwrap();
+        let hub = |repository: &str| (DOCKER_HUB.to_owned(), repository.to_owned());
+        assert_eq!(located("https://docker.io", "alpine"), hub("library/alpine"));
+        assert_eq!(located("https://registry-1.docker.io/", "library/alpine"), hub("library/alpine"));
+        assert_eq!(located("https://index.docker.io", "bitnami/redis"), hub("bitnami/redis"));
+        let ghcr = located("https://ghcr.io/", "alpine");
+        assert_eq!(ghcr, ("https://ghcr.io".to_owned(), "alpine".to_owned()));
+    }
 
     #[test]
     fn challenges() {
