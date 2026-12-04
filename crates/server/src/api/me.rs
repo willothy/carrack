@@ -1,0 +1,58 @@
+//! `GET /api/v1/me`: who the caller is and which orgs they belong to.
+
+use axum::{Json, Router, extract::State, routing::get};
+use gantry_core::{Error, auth::TokenKind, identity::Role, model::Org};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::{ApiState, auth::Auth, error::ApiError};
+
+pub(super) fn routes() -> Router<ApiState> {
+    Router::new().route("/api/v1/me", get(me))
+}
+
+#[derive(Serialize)]
+struct MembershipView {
+    org: Org,
+    role: Role,
+}
+
+/// Sessions describe the user, every org they belong to, and the org the
+/// session acts in. Tokens describe themselves, their owner if they are
+/// bound to one, and the org they act in.
+async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value>, ApiError> {
+    let token = ctx.principal.token().expect("the Auth extractor rejects anonymous callers");
+    let meta = &state.gantry.meta;
+    if token.kind == TokenKind::Session {
+        let user = ctx.principal.user().ok_or(Error::Unauthenticated)?;
+        let mut memberships = Vec::new();
+        for membership in meta.user_memberships(&user.id).await? {
+            if let Some(org) = meta.org_by_id(&membership.org_id).await? {
+                memberships.push(MembershipView { org, role: membership.role });
+            }
+        }
+        let org = match &token.org_id {
+            Some(id) => meta.org_by_id(id).await?,
+            None => None,
+        };
+        return Ok(Json(json!({
+            "kind": "user",
+            "user": user,
+            "memberships": memberships,
+            "session": { "org": org, "expires_at": token.expires_at },
+        })));
+    }
+    let orgs = match &token.org_id {
+        _ if token.instance_admin => meta.list_orgs().await?,
+        Some(id) if ctx.principal.is_member(id) => meta.org_by_id(id).await?.into_iter().collect(),
+        _ => Vec::new(),
+    };
+    let memberships: Vec<MembershipView> = orgs
+        .into_iter()
+        .map(|org| {
+            let role = if ctx.principal.is_org_admin(&org.id) { Role::Admin } else { Role::Member };
+            MembershipView { org, role }
+        })
+        .collect();
+    Ok(Json(json!({ "kind": "token", "token": token, "user": ctx.principal.user(), "memberships": memberships })))
+}

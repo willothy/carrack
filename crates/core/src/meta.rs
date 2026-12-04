@@ -11,6 +11,10 @@ use crate::{
     Digest, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord},
     auth::Token,
+    identity::{
+        Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
+        UserIdentity,
+    },
     model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version},
 };
 
@@ -76,4 +80,58 @@ pub trait MetaStore: Send + Sync + 'static {
 
     /// Returns the named secret, storing `init` first if it does not exist.
     async fn secret(&self, name: &str, init: Vec<u8>) -> Result<Vec<u8>>;
+
+    async fn user(&self, id: &str) -> Result<Option<User>>;
+    async fn user_by_identity(&self, issuer: &str, subject: &str) -> Result<Option<User>>;
+    /// Creates a user with their first identity.
+    async fn create_user(&self, user: &User, identity: &UserIdentity, audit: &AuditRecord) -> Result<()>;
+    /// Refreshes a user's email and name from their IdP; audited only when
+    /// `audit` is given (the profile changed).
+    async fn update_user(&self, user: &User, audit: Option<&AuditRecord>) -> Result<()>;
+
+    async fn membership(&self, org_id: &str, user_id: &str) -> Result<Option<Membership>>;
+    async fn user_memberships(&self, user_id: &str) -> Result<Vec<Membership>>;
+    async fn list_members(&self, org_id: &str) -> Result<Vec<(Membership, User)>>;
+    /// Adds a member or changes their role.
+    async fn set_membership(&self, org_id: &str, user_id: &str, role: Role, audit: &AuditRecord) -> Result<()>;
+    /// Removes a member and their team memberships in the org.
+    async fn remove_membership(&self, org_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool>;
+
+    async fn create_team(&self, team: &Team, audit: &AuditRecord) -> Result<()>;
+    async fn team(&self, org_id: &str, slug: &str) -> Result<Option<Team>>;
+    async fn list_teams(&self, org_id: &str) -> Result<Vec<Team>>;
+    /// Replaces a team's name, IdP group, and grants.
+    async fn update_team(&self, team: &Team, audit: &AuditRecord) -> Result<()>;
+    async fn delete_team(&self, team_id: &str, audit: &AuditRecord) -> Result<()>;
+    async fn team_members(&self, team_id: &str) -> Result<Vec<TeamMember>>;
+    /// The user's teams in an org, with how they joined each.
+    async fn user_teams(&self, org_id: &str, user_id: &str) -> Result<Vec<(Team, TeamSource)>>;
+    /// Adds a team member or changes how they joined.
+    async fn add_team_member(
+        &self,
+        team_id: &str,
+        user_id: &str,
+        source: TeamSource,
+        audit: &AuditRecord,
+    ) -> Result<()>;
+    async fn remove_team_member(&self, team_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool>;
+
+    async fn sso_connection(&self, org_id: &str) -> Result<Option<SsoConnection>>;
+    /// Creates or replaces the org's SSO connection.
+    async fn put_sso_connection(&self, connection: &SsoConnection, audit: &AuditRecord) -> Result<()>;
+    async fn delete_sso_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool>;
+
+    /// Records a sign-in waiting for its IdP callback, dropping expired ones.
+    async fn create_sso_state(&self, state: &SsoState) -> Result<()>;
+    /// Removes and returns a pending sign-in, so it can be used once.
+    async fn take_sso_state(&self, id: &str) -> Result<Option<SsoState>>;
+    /// Records a one-time code, dropping expired ones.
+    async fn create_sso_code(&self, code: &SsoCode) -> Result<()>;
+    /// Removes and returns a one-time code, so it can be redeemed once.
+    async fn take_sso_code(&self, id: &str) -> Result<Option<SsoCode>>;
+
+    async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()>;
+    async fn trust_policy(&self, org_id: &str, id: &str) -> Result<Option<TrustPolicy>>;
+    async fn list_trust_policies(&self, org_id: &str) -> Result<Vec<TrustPolicy>>;
+    async fn delete_trust_policy(&self, id: &str, audit: &AuditRecord) -> Result<()>;
 }

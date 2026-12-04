@@ -9,6 +9,10 @@ use gantry_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::Token,
+    identity::{
+        Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
+        UserIdentity,
+    },
     meta::MetaStore,
     model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, new_id},
 };
@@ -23,7 +27,8 @@ macro_rules! params {
     };
 }
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(i64, &str)] =
+    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_identity.sql"))];
 const READERS: usize = 4;
 
 pub struct TursoMeta {
@@ -558,11 +563,13 @@ impl MetaStore for TursoMeta {
 
     async fn create_token(&self, token: &Token, secret_hash: &str, audit: &AuditRecord) -> Result<()> {
         self.audited(
-            "INSERT INTO tokens (id, org_id, name, description, secret_hash, grants, instance_admin, allowed_cidrs, \
-             expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tokens (id, kind, org_id, user_id, name, description, secret_hash, grants, instance_admin, \
+             allowed_cidrs, expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 token.id.clone(),
+                token.kind.as_str(),
                 token.org_id.clone(),
+                token.user_id.clone(),
                 token.name.clone(),
                 token.description.clone(),
                 secret_hash,
@@ -666,6 +673,346 @@ impl MetaStore for TursoMeta {
         let value = rows::blob(&row, 0)?;
         tx.commit().await?;
         Ok(value)
+    }
+
+    async fn user(&self, id: &str) -> Result<Option<User>> {
+        self.read_one(&format!("SELECT {} FROM users u WHERE u.id = ?", rows::USER_COLS), params![id], rows::user).await
+    }
+
+    async fn user_by_identity(&self, issuer: &str, subject: &str) -> Result<Option<User>> {
+        let sql = format!(
+            "SELECT {} FROM user_identities i JOIN users u ON u.id = i.user_id WHERE i.issuer = ? AND i.subject = ?",
+            rows::USER_COLS
+        );
+        self.read_one(&sql, params![issuer, subject], rows::user).await
+    }
+
+    async fn create_user(&self, user: &User, identity: &UserIdentity, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "INSERT INTO users (id, email, name, created_at, last_login_at) VALUES (?, ?, ?, ?, ?)",
+            params![
+                user.id.clone(),
+                user.email.clone(),
+                user.name.clone(),
+                user.created_at.timestamp_millis(),
+                user.last_login_at.map(|at| at.timestamp_millis()),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO user_identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)",
+            params![
+                identity.issuer.clone(),
+                identity.subject.clone(),
+                identity.user_id.clone(),
+                identity.created_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn update_user(&self, user: &User, audit: Option<&AuditRecord>) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "UPDATE users SET email = ?, name = ?, last_login_at = ? WHERE id = ?",
+            params![
+                user.email.clone(),
+                user.name.clone(),
+                user.last_login_at.map(|at| at.timestamp_millis()),
+                user.id.clone()
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        if let Some(audit) = audit {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn membership(&self, org_id: &str, user_id: &str) -> Result<Option<Membership>> {
+        let sql = format!("SELECT {} FROM org_members m WHERE m.org_id = ? AND m.user_id = ?", rows::MEMBERSHIP_COLS);
+        self.read_one(&sql, params![org_id, user_id], rows::membership).await
+    }
+
+    async fn user_memberships(&self, user_id: &str) -> Result<Vec<Membership>> {
+        let sql =
+            format!("SELECT {} FROM org_members m WHERE m.user_id = ? ORDER BY m.created_at", rows::MEMBERSHIP_COLS);
+        self.read_all(&sql, params![user_id], rows::membership).await
+    }
+
+    async fn list_members(&self, org_id: &str) -> Result<Vec<(Membership, User)>> {
+        let sql = format!(
+            "SELECT {}, {} FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org_id = ? ORDER BY u.email",
+            rows::MEMBERSHIP_COLS,
+            rows::USER_COLS
+        );
+        self.read_all(&sql, params![org_id], rows::member).await
+    }
+
+    async fn set_membership(&self, org_id: &str, user_id: &str, role: Role, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (org_id, user_id) DO UPDATE SET role = excluded.role",
+            params![org_id, user_id, role.as_str(), Utc::now().timestamp_millis()],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_membership(&self, org_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "DELETE FROM team_members WHERE user_id = ? AND team_id IN (SELECT id FROM teams WHERE org_id = ?)",
+            params![user_id, org_id],
+        )
+        .await
+        .map_err(db_err)?;
+        let changed = tx
+            .execute("DELETE FROM org_members WHERE org_id = ? AND user_id = ?", params![org_id, user_id])
+            .await
+            .map_err(db_err)?;
+        if changed > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await?;
+        Ok(changed > 0)
+    }
+
+    async fn create_team(&self, team: &Team, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO teams (id, org_id, slug, name, idp_group, grants, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                team.id.clone(),
+                team.org_id.clone(),
+                team.slug.clone(),
+                team.name.clone(),
+                team.idp_group.clone(),
+                serde_json::json!(team.grants).to_string(),
+                team.created_at.timestamp_millis(),
+                team.updated_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn team(&self, org_id: &str, slug: &str) -> Result<Option<Team>> {
+        let sql = format!("SELECT {} FROM teams t WHERE t.org_id = ? AND t.slug = ?", rows::TEAM_COLS);
+        self.read_one(&sql, params![org_id, slug], rows::team).await
+    }
+
+    async fn list_teams(&self, org_id: &str) -> Result<Vec<Team>> {
+        let sql = format!("SELECT {} FROM teams t WHERE t.org_id = ? ORDER BY t.slug", rows::TEAM_COLS);
+        self.read_all(&sql, params![org_id], rows::team).await
+    }
+
+    async fn update_team(&self, team: &Team, audit: &AuditRecord) -> Result<()> {
+        let changed = self
+            .audited(
+                "UPDATE teams SET name = ?, idp_group = ?, grants = ?, updated_at = ? WHERE id = ?",
+                params![
+                    team.name.clone(),
+                    team.idp_group.clone(),
+                    serde_json::json!(team.grants).to_string(),
+                    team.updated_at.timestamp_millis(),
+                    team.id.clone(),
+                ],
+                audit,
+            )
+            .await?;
+        if changed == 0 {
+            return Err(Error::not_found(format!("team {}", team.slug)));
+        }
+        Ok(())
+    }
+
+    async fn delete_team(&self, team_id: &str, audit: &AuditRecord) -> Result<()> {
+        self.audited("DELETE FROM teams WHERE id = ?", params![team_id], audit).await?;
+        Ok(())
+    }
+
+    async fn team_members(&self, team_id: &str) -> Result<Vec<TeamMember>> {
+        let sql = format!(
+            "SELECT tm.team_id, tm.source, tm.created_at, {} FROM team_members tm JOIN users u ON u.id = tm.user_id \
+             WHERE tm.team_id = ? ORDER BY u.email",
+            rows::USER_COLS
+        );
+        self.read_all(&sql, params![team_id], rows::team_member).await
+    }
+
+    async fn user_teams(&self, org_id: &str, user_id: &str) -> Result<Vec<(Team, TeamSource)>> {
+        let sql = format!(
+            "SELECT {}, tm.source FROM team_members tm JOIN teams t ON t.id = tm.team_id \
+             WHERE t.org_id = ? AND tm.user_id = ? ORDER BY t.slug",
+            rows::TEAM_COLS
+        );
+        self.read_all(&sql, params![org_id, user_id], rows::user_team).await
+    }
+
+    async fn add_team_member(
+        &self,
+        team_id: &str,
+        user_id: &str,
+        source: TeamSource,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        self.audited(
+            "INSERT INTO team_members (team_id, user_id, source, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (team_id, user_id) DO UPDATE SET source = excluded.source",
+            params![team_id, user_id, source.as_str(), Utc::now().timestamp_millis()],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn remove_team_member(&self, team_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let changed = self
+            .audited("DELETE FROM team_members WHERE team_id = ? AND user_id = ?", params![team_id, user_id], audit)
+            .await?;
+        Ok(changed > 0)
+    }
+
+    async fn sso_connection(&self, org_id: &str) -> Result<Option<SsoConnection>> {
+        let sql = format!("SELECT {} FROM sso_connections WHERE org_id = ?", rows::SSO_CONNECTION_COLS);
+        self.read_one(&sql, params![org_id], rows::sso_connection).await
+    }
+
+    async fn put_sso_connection(&self, connection: &SsoConnection, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO sso_connections (org_id, issuer, client_id, client_secret, scopes, groups_claim, \
+             allowed_domains, default_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (org_id) DO UPDATE SET issuer = excluded.issuer, client_id = excluded.client_id, \
+             client_secret = excluded.client_secret, scopes = excluded.scopes, groups_claim = excluded.groups_claim, \
+             allowed_domains = excluded.allowed_domains, default_role = excluded.default_role, \
+             updated_at = excluded.updated_at",
+            params![
+                connection.org_id.clone(),
+                connection.issuer.clone(),
+                connection.client_id.clone(),
+                connection.client_secret.clone(),
+                serde_json::json!(connection.scopes).to_string(),
+                connection.groups_claim.clone(),
+                serde_json::json!(connection.allowed_domains).to_string(),
+                connection.default_role.as_str(),
+                connection.created_at.timestamp_millis(),
+                connection.updated_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_sso_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited("DELETE FROM sso_connections WHERE org_id = ?", params![org_id], audit).await? > 0)
+    }
+
+    async fn create_sso_state(&self, state: &SsoState) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM sso_states WHERE expires_at <= ?", params![Utc::now().timestamp_millis()])
+            .await
+            .map_err(db_err)?;
+        tx.execute(
+            &format!("INSERT INTO sso_states ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows::SSO_STATE_COLS),
+            params![
+                state.id.clone(),
+                state.org_id.clone(),
+                state.nonce.clone(),
+                state.idp_verifier.clone(),
+                state.redirect_uri.clone(),
+                state.client_state.clone(),
+                state.code_challenge.clone(),
+                state.expires_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn take_sso_state(&self, id: &str) -> Result<Option<SsoState>> {
+        let tx = self.begin().await?;
+        let sql = format!("SELECT {} FROM sso_states WHERE id = ?", rows::SSO_STATE_COLS);
+        let state = query(&tx, &sql, params![id]).await?.first().map(rows::sso_state).transpose()?;
+        tx.execute("DELETE FROM sso_states WHERE id = ?", params![id]).await.map_err(db_err)?;
+        tx.commit().await?;
+        Ok(state.filter(|s| s.expires_at > Utc::now()))
+    }
+
+    async fn create_sso_code(&self, code: &SsoCode) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM sso_codes WHERE expires_at <= ?", params![Utc::now().timestamp_millis()])
+            .await
+            .map_err(db_err)?;
+        tx.execute(
+            &format!("INSERT INTO sso_codes ({}) VALUES (?, ?, ?, ?, ?)", rows::SSO_CODE_COLS),
+            params![
+                code.id.clone(),
+                code.org_id.clone(),
+                code.user_id.clone(),
+                code.code_challenge.clone(),
+                code.expires_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn take_sso_code(&self, id: &str) -> Result<Option<SsoCode>> {
+        let tx = self.begin().await?;
+        let sql = format!("SELECT {} FROM sso_codes WHERE id = ?", rows::SSO_CODE_COLS);
+        let code = query(&tx, &sql, params![id]).await?.first().map(rows::sso_code).transpose()?;
+        tx.execute("DELETE FROM sso_codes WHERE id = ?", params![id]).await.map_err(db_err)?;
+        tx.commit().await?;
+        Ok(code.filter(|c| c.expires_at > Utc::now()))
+    }
+
+    async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            &format!("INSERT INTO trust_policies ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows::TRUST_POLICY_COLS),
+            params![
+                policy.id.clone(),
+                policy.org_id.clone(),
+                policy.name.clone(),
+                policy.issuer.clone(),
+                policy.audience.clone(),
+                serde_json::json!(policy.claims).to_string(),
+                serde_json::json!(policy.grants).to_string(),
+                policy.ttl_seconds,
+                policy.created_at.timestamp_millis(),
+                policy.created_by.clone(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn trust_policy(&self, org_id: &str, id: &str) -> Result<Option<TrustPolicy>> {
+        let sql = format!("SELECT {} FROM trust_policies WHERE org_id = ? AND id = ?", rows::TRUST_POLICY_COLS);
+        self.read_one(&sql, params![org_id, id], rows::trust_policy).await
+    }
+
+    async fn list_trust_policies(&self, org_id: &str) -> Result<Vec<TrustPolicy>> {
+        let sql =
+            format!("SELECT {} FROM trust_policies WHERE org_id = ? ORDER BY created_at", rows::TRUST_POLICY_COLS);
+        self.read_all(&sql, params![org_id], rows::trust_policy).await
+    }
+
+    async fn delete_trust_policy(&self, id: &str, audit: &AuditRecord) -> Result<()> {
+        self.audited("DELETE FROM trust_policies WHERE id = ?", params![id], audit).await?;
+        Ok(())
     }
 }
 
@@ -815,5 +1162,80 @@ mod tests {
         let second = meta.secret("k", vec![9]).await.unwrap();
         assert_eq!(first, vec![1, 2, 3]);
         assert_eq!(second, first);
+    }
+
+    #[tokio::test]
+    async fn users_memberships_and_teams() {
+        let (_dir, meta, org, _) = setup().await;
+        let now = Utc::now();
+        let user = User {
+            id: new_id(),
+            email: "ada@acme.dev".into(),
+            name: Some("Ada".into()),
+            created_at: now,
+            last_login_at: Some(now),
+        };
+        let identity = UserIdentity {
+            issuer: "https://idp".into(),
+            subject: "sub-1".into(),
+            user_id: user.id.clone(),
+            created_at: now,
+        };
+        meta.create_user(&user, &identity, &audit(Some(&org.id), "user.create")).await.unwrap();
+        assert_eq!(meta.user_by_identity("https://idp", "sub-1").await.unwrap().unwrap().id, user.id);
+        assert!(meta.user_by_identity("https://other", "sub-1").await.unwrap().is_none());
+
+        meta.set_membership(&org.id, &user.id, Role::Member, &audit(Some(&org.id), "member.add")).await.unwrap();
+        meta.set_membership(&org.id, &user.id, Role::Admin, &audit(Some(&org.id), "member.update")).await.unwrap();
+        assert_eq!(meta.membership(&org.id, &user.id).await.unwrap().unwrap().role, Role::Admin);
+        assert_eq!(meta.list_members(&org.id).await.unwrap()[0].1.email, "ada@acme.dev");
+
+        let team = Team {
+            id: new_id(),
+            org_id: org.id.clone(),
+            slug: "platform".into(),
+            name: "Platform".into(),
+            idp_group: Some("eng".into()),
+            grants: vec![gantry_core::auth::Grant {
+                registries: "*".into(),
+                packages: "*".into(),
+                actions: vec![gantry_core::auth::Action::Read],
+            }],
+            created_at: now,
+            updated_at: now,
+        };
+        meta.create_team(&team, &audit(Some(&org.id), "team.create")).await.unwrap();
+        meta.add_team_member(&team.id, &user.id, TeamSource::Idp, &audit(Some(&org.id), "team.member.add"))
+            .await
+            .unwrap();
+        let teams = meta.user_teams(&org.id, &user.id).await.unwrap();
+        assert_eq!((teams[0].0.slug.as_str(), teams[0].1), ("platform", TeamSource::Idp));
+        assert_eq!(meta.team_members(&team.id).await.unwrap()[0].user.id, user.id);
+
+        assert!(meta.remove_membership(&org.id, &user.id, &audit(Some(&org.id), "member.remove")).await.unwrap());
+        assert!(meta.membership(&org.id, &user.id).await.unwrap().is_none());
+        assert!(meta.user_teams(&org.id, &user.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sso_states_and_codes_are_single_use() {
+        let (_dir, meta, org, _) = setup().await;
+        let state = SsoState {
+            id: "s1".into(),
+            org_id: org.id.clone(),
+            nonce: "n".into(),
+            idp_verifier: "v".into(),
+            redirect_uri: "http://localhost:3000/cb".into(),
+            client_state: "cs".into(),
+            code_challenge: "cc".into(),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+        };
+        meta.create_sso_state(&state).await.unwrap();
+        assert_eq!(meta.take_sso_state("s1").await.unwrap().unwrap().nonce, "n");
+        assert!(meta.take_sso_state("s1").await.unwrap().is_none());
+
+        let expired = SsoState { id: "s2".into(), expires_at: Utc::now() - chrono::Duration::seconds(1), ..state };
+        meta.create_sso_state(&expired).await.unwrap();
+        assert!(meta.take_sso_state("s2").await.unwrap().is_none());
     }
 }

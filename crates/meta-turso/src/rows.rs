@@ -3,6 +3,7 @@ use gantry_core::{
     Digest, Error, Result,
     audit::{Actor, AuditEvent},
     auth::Token,
+    identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User},
     model::{BlobLink, Org, Package, Registry, Tag, Upload, Version},
 };
 use turso::{Row, Value};
@@ -130,12 +131,14 @@ pub fn upload(row: &Row) -> Result<Upload> {
 }
 
 pub const TOKEN_COLS: &str = "id, org_id, name, description, grants, instance_admin, allowed_cidrs, \
-     expires_at, created_at, created_by, last_used_at, revoked_at, secret_hash";
+     expires_at, created_at, created_by, last_used_at, revoked_at, secret_hash, kind, user_id";
 
 pub fn token(row: &Row) -> Result<(Token, String)> {
     let token = Token {
         id: text(row, 0)?,
+        kind: text(row, 13)?.parse()?,
         org_id: opt_text(row, 1)?,
+        user_id: opt_text(row, 14)?,
         name: text(row, 2)?,
         description: opt_text(row, 3)?,
         grants: json(row, 4)?,
@@ -167,5 +170,132 @@ pub fn audit_event(row: &Row) -> Result<AuditEvent> {
         user_agent: opt_text(row, 9)?,
         prev_hash: text(row, 10)?,
         hash: text(row, 11)?,
+    })
+}
+
+pub const USER_COLS: &str = "u.id, u.email, u.name, u.created_at, u.last_login_at";
+
+/// A user from the five `USER_COLS` starting at column `at`.
+fn user_at(row: &Row, at: usize) -> Result<User> {
+    Ok(User {
+        id: text(row, at)?,
+        email: text(row, at + 1)?,
+        name: opt_text(row, at + 2)?,
+        created_at: ts(row, at + 3)?,
+        last_login_at: opt_ts(row, at + 4)?,
+    })
+}
+
+pub fn user(row: &Row) -> Result<User> {
+    user_at(row, 0)
+}
+
+pub const MEMBERSHIP_COLS: &str = "m.org_id, m.user_id, m.role, m.created_at";
+
+pub fn membership(row: &Row) -> Result<Membership> {
+    Ok(Membership {
+        org_id: text(row, 0)?,
+        user_id: text(row, 1)?,
+        role: text(row, 2)?.parse()?,
+        created_at: ts(row, 3)?,
+    })
+}
+
+/// `MEMBERSHIP_COLS` followed by `USER_COLS`.
+pub fn member(row: &Row) -> Result<(Membership, User)> {
+    Ok((membership(row)?, user_at(row, 4)?))
+}
+
+pub const TEAM_COLS: &str = "t.id, t.org_id, t.slug, t.name, t.idp_group, t.grants, t.created_at, t.updated_at";
+
+pub fn team(row: &Row) -> Result<Team> {
+    Ok(Team {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        slug: text(row, 2)?,
+        name: text(row, 3)?,
+        idp_group: opt_text(row, 4)?,
+        grants: json(row, 5)?,
+        created_at: ts(row, 6)?,
+        updated_at: ts(row, 7)?,
+    })
+}
+
+/// `TEAM_COLS` followed by the membership's source.
+pub fn user_team(row: &Row) -> Result<(Team, gantry_core::identity::TeamSource)> {
+    Ok((team(row)?, text(row, 8)?.parse()?))
+}
+
+/// `tm.team_id, tm.source, tm.created_at` followed by `USER_COLS`.
+pub fn team_member(row: &Row) -> Result<TeamMember> {
+    Ok(TeamMember {
+        team_id: text(row, 0)?,
+        source: text(row, 1)?.parse()?,
+        created_at: ts(row, 2)?,
+        user: user_at(row, 3)?,
+    })
+}
+
+pub const SSO_CONNECTION_COLS: &str = "org_id, issuer, client_id, client_secret, scopes, groups_claim, \
+     allowed_domains, default_role, created_at, updated_at";
+
+pub fn sso_connection(row: &Row) -> Result<SsoConnection> {
+    Ok(SsoConnection {
+        org_id: text(row, 0)?,
+        issuer: text(row, 1)?,
+        client_id: text(row, 2)?,
+        client_secret: blob(row, 3)?,
+        scopes: json(row, 4)?,
+        groups_claim: opt_text(row, 5)?,
+        allowed_domains: json(row, 6)?,
+        default_role: text(row, 7)?.parse()?,
+        created_at: ts(row, 8)?,
+        updated_at: ts(row, 9)?,
+    })
+}
+
+pub const SSO_STATE_COLS: &str =
+    "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at";
+
+pub fn sso_state(row: &Row) -> Result<SsoState> {
+    Ok(SsoState {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        nonce: text(row, 2)?,
+        idp_verifier: text(row, 3)?,
+        redirect_uri: text(row, 4)?,
+        client_state: text(row, 5)?,
+        code_challenge: text(row, 6)?,
+        expires_at: ts(row, 7)?,
+    })
+}
+
+pub const SSO_CODE_COLS: &str = "id, org_id, user_id, code_challenge, expires_at";
+
+pub fn sso_code(row: &Row) -> Result<SsoCode> {
+    Ok(SsoCode {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        user_id: text(row, 2)?,
+        code_challenge: text(row, 3)?,
+        expires_at: ts(row, 4)?,
+    })
+}
+
+pub const TRUST_POLICY_COLS: &str =
+    "id, org_id, name, issuer, audience, claims, grants, ttl_seconds, created_at, created_by";
+
+pub fn trust_policy(row: &Row) -> Result<TrustPolicy> {
+    Ok(TrustPolicy {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        name: text(row, 2)?,
+        issuer: text(row, 3)?,
+        audience: opt_text(row, 4)?,
+        claims: json(row, 5)?,
+        grants: json(row, 6)?,
+        ttl_seconds: int(row, 7)?,
+        created_at: ts(row, 8)?,
+        created_by: opt_text(row, 9)?,
     })
 }

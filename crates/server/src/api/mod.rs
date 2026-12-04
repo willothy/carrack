@@ -1,52 +1,81 @@
 //! The management API used by the dashboard and automation, under `/api/v1`.
 
 mod audit;
-mod auth;
-mod error;
+pub(crate) mod auth;
+pub(crate) mod error;
+mod me;
+mod members;
 mod orgs;
 mod packages;
 mod registries;
+mod sso;
+mod teams;
 mod tokens;
+mod trust_policies;
 
 use std::sync::Arc;
 
 use axum::Router;
 use gantry_core::{
     Ctx, Error, Gantry,
-    auth::Action,
+    auth::{Action, Grant},
     model::{Org, Package, Registry, RegistryFormat},
 };
+use gantry_oidc::Oidc;
 
 use self::error::ApiError;
+use crate::Settings;
 
 #[derive(Clone)]
-struct ApiState {
-    gantry: Arc<Gantry>,
-    formats: Arc<Vec<RegistryFormat>>,
+pub(crate) struct ApiState {
+    pub gantry: Arc<Gantry>,
+    pub formats: Arc<Vec<RegistryFormat>>,
+    pub oidc: Arc<Oidc>,
+    pub settings: Arc<Settings>,
 }
 
-pub fn router(gantry: Arc<Gantry>, formats: Vec<RegistryFormat>) -> Router {
+pub(crate) fn router(state: ApiState) -> Router {
     Router::new()
+        .merge(me::routes())
         .merge(orgs::routes())
         .merge(registries::routes())
         .merge(packages::routes())
         .merge(tokens::routes())
+        .merge(members::routes())
+        .merge(teams::routes())
+        .merge(sso::routes())
+        .merge(trust_policies::routes())
         .merge(audit::routes())
-        .with_state(ApiState { gantry, formats: Arc::new(formats) })
+        .with_state(state)
 }
 
 /// Resolves an org the caller belongs to; other orgs look like they do not
 /// exist. With `admin`, the caller must also administer it.
 async fn member_org(state: &ApiState, ctx: &Ctx, slug: &str, admin: bool) -> Result<Org, ApiError> {
-    let token = ctx.principal.token().expect("the Auth extractor rejects anonymous callers");
     let org = match state.gantry.meta.org_by_slug(slug).await? {
-        Some(org) if token.instance_admin || token.org_id.as_deref() == Some(org.id.as_str()) => org,
+        Some(org) if ctx.principal.is_member(&org.id) => org,
         _ => return Err(Error::not_found(format!("org {slug}")).into()),
     };
     if admin && !ctx.principal.is_org_admin(&org.id) {
-        return Err(Error::forbidden("administering this org needs an admin grant on all registries").into());
+        return Err(Error::forbidden("administering this org needs an org administrator").into());
     }
     Ok(org)
+}
+
+/// Grants on tokens, teams, and trust policies each need at least one action.
+fn validate_grants(grants: &[Grant]) -> Result<(), ApiError> {
+    if grants.iter().any(|g| g.actions.is_empty()) {
+        return Err(Error::invalid("every grant needs at least one action").into());
+    }
+    Ok(())
+}
+
+/// Issuers of SSO connections and trust policies are fetched over HTTP(S).
+fn validate_issuer(issuer: &str) -> Result<(), ApiError> {
+    match url::Url::parse(issuer) {
+        Ok(url) if matches!(url.scheme(), "https" | "http") => Ok(()),
+        _ => Err(Error::invalid("issuer must be an http(s) URL").into()),
+    }
 }
 
 /// Resolves a registry the caller can read.

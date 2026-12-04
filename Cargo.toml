@@ -15,7 +15,9 @@ gantry-core = { path = "crates/core" }
 gantry-meta-turso = { path = "crates/meta-turso" }
 gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
+gantry-oidc = { path = "crates/oidc" }
 
+aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
@@ -24,13 +26,17 @@ bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = "0.4"
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
 percent-encoding = "2"
 rand = "0.9"
+rand_core = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rsa = "0.10"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

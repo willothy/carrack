@@ -5,7 +5,7 @@ use super::{ApiState, error::ApiError};
 
 /// An authenticated caller. Anonymous callers are rejected: the management
 /// API never serves public content without credentials.
-pub struct Auth(pub Ctx);
+pub(crate) struct Auth(pub Ctx);
 
 impl FromRequestParts<ApiState> for Auth {
     type Rejection = ApiError;
