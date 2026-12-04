@@ -11,9 +11,9 @@ use gantry_core::{
     gc::Period,
     model::{Registry, RegistryFormat, Upstream, Visibility, new_id, validate_slug},
 };
-use url::Url;
 use serde::Deserialize;
 use serde_json::json;
+use url::Url;
 
 use super::{ApiState, auth::Auth, error::ApiError, member_org, readable_registry};
 

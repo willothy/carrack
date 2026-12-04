@@ -13,8 +13,8 @@ mod manifests;
 mod names;
 mod referrers;
 mod tags;
-mod upstream;
 mod uploads;
+mod upstream;
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -93,7 +93,10 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
             return Err(OciError::new(
                 StatusCode::FORBIDDEN,
                 "DENIED",
-                format!("{} is a read-only pull-through cache of {}; push to a hosted registry", repo.name.full, upstream.url),
+                format!(
+                    "{} is a read-only pull-through cache of {}; push to a hosted registry",
+                    repo.name.full, upstream.url
+                ),
             ));
         }
         let h = Handler { gantry: &gantry, ctx: &ctx, repo: &repo, headers: &parts.headers, query: &query };

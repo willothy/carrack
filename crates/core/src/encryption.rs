@@ -3,12 +3,12 @@
 //! value; the owning row's id (an org for SSO, a registry for upstreams) is
 //! bound in as associated data so a ciphertext cannot be moved to another row.
 
+use crate::{Error, Result};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use crate::{Error, Result};
 
 /// The format of stored values: a version byte, the nonce, the ciphertext.
 const VERSION: u8 = 1;

@@ -58,7 +58,9 @@ impl Integrity {
             checks.push(Check { declared: entry.to_owned(), expected, hex: false, algorithm, hash });
         }
         if checks.is_empty() {
-            return Err(NpmError::invalid("the version's dist has no shasum or integrity to verify the tarball against"));
+            return Err(NpmError::invalid(
+                "the version's dist has no shasum or integrity to verify the tarball against",
+            ));
         }
         Ok(Self { checks })
     }

@@ -46,8 +46,11 @@ impl Remote {
         let url: url::Url = upstream.url.parse().map_err(|_| Error::internal("an upstream url does not parse"))?;
         let hub = url.host_str().is_some_and(|host| DOCKER_HUB_HOSTS.contains(&host));
         let base = if hub { DOCKER_HUB.to_owned() } else { upstream.url.trim_end_matches('/').to_owned() };
-        let repository =
-            if hub && !name.package.contains('/') { format!("library/{}", name.package) } else { name.package.to_owned() };
+        let repository = if hub && !name.package.contains('/') {
+            format!("library/{}", name.package)
+        } else {
+            name.package.to_owned()
+        };
         Ok(Self {
             gantry: gantry.clone(),
             registry: registry.clone(),
@@ -127,7 +130,8 @@ impl Remote {
             return Err(Error::upstream(format!("the upstream's token endpoint answered {}", response.status())));
         }
         let body: TokenResponse = response.json().await.map_err(|err| Error::upstream(err.without_url()))?;
-        let token = body.token.or(body.access_token).ok_or_else(|| Error::upstream("the token endpoint sent no token"))?;
+        let token =
+            body.token.or(body.access_token).ok_or_else(|| Error::upstream("the token endpoint sent no token"))?;
         // Renew a little early so a token does not expire in flight.
         let lifetime = body.expires_in.unwrap_or(60).saturating_sub(10).max(1);
         Ok((token, Duration::from_secs(lifetime)))

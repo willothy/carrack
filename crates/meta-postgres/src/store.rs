@@ -1505,7 +1505,8 @@ impl MetaStore for PostgresMeta {
     }
 
     async fn upstream_entry(&self, registry_id: &str, key: &str) -> Result<Option<UpstreamEntry>> {
-        let sql = concat!("SELECT ", upstream_entry_cols!(), " FROM upstream_entries WHERE registry_id = $1 AND key = $2");
+        let sql =
+            concat!("SELECT ", upstream_entry_cols!(), " FROM upstream_entries WHERE registry_id = $1 AND key = $2");
         sqlx::query_as(sql)
             .bind(registry_id)
             .bind(key)

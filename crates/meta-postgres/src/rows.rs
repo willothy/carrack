@@ -58,7 +58,8 @@ pub type RegistryRow = (
 pub fn registry(
     (id, org_id, slug, format, visibility, description, created_at, url, username, password, ttl): RegistryRow,
 ) -> Result<Registry> {
-    let upstream = url.map(|url| Upstream { url, username, password, ttl: Period(TimeDelta::seconds(ttl.unwrap_or(0))) });
+    let upstream =
+        url.map(|url| Upstream { url, username, password, ttl: Period(TimeDelta::seconds(ttl.unwrap_or(0))) });
     Ok(Registry {
         id,
         org_id,

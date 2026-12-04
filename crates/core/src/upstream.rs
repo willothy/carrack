@@ -29,12 +29,7 @@ use futures::{
 };
 use reqwest::{StatusCode, header};
 
-use crate::{
-    Digest, Error, Gantry, Result,
-    digest::Algorithm,
-    encryption::EncryptionKey,
-    model::Registry,
-};
+use crate::{Digest, Error, Gantry, Result, digest::Algorithm, encryption::EncryptionKey, model::Registry};
 
 /// The response header that says how a proxied response was served.
 pub const CACHE_HEADER: &str = "x-gantry-cache";
@@ -177,9 +172,10 @@ impl Upstreams {
         drop(flights);
         let result = async move {
             match flight.await {
-                Ok(value) => {
-                    value.downcast_ref::<T>().cloned().ok_or_else(|| Error::internal("an upstream fetch key was reused"))
-                }
+                Ok(value) => value
+                    .downcast_ref::<T>()
+                    .cloned()
+                    .ok_or_else(|| Error::internal("an upstream fetch key was reused")),
                 Err(err) => Err(duplicate(&err)),
             }
         };

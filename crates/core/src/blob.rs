@@ -293,7 +293,8 @@ impl BlobStore {
         self.hashes.lock().expect("hash map poisoned").insert(upload_id.clone(), (Hasher::new(algorithm), 0));
         let result = async {
             let size = self.write_part(&upload_id, 0, 0, body).await?;
-            let hasher = self.hashes.lock().expect("hash map poisoned").get(&upload_id).map(|(hasher, _)| hasher.clone());
+            let hasher =
+                self.hashes.lock().expect("hash map poisoned").get(&upload_id).map(|(hasher, _)| hasher.clone());
             let digest = hasher.ok_or_else(|| Error::internal("the fetch's hash state was lost"))?.finish();
             check(&digest, size)?;
             self.finalize(&upload_id, i64::from(size > 0), size, &digest).await?;

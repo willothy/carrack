@@ -178,7 +178,12 @@ impl Remote {
     /// Fetches a manifest by tag or digest, refuses it unless it hashes to
     /// the digest asked for (and the one the upstream announced), and
     /// records it as a version, tagged `tag` if given.
-    async fn fetch_manifest(&self, reference: String, expected: Option<Digest>, tag: Option<String>) -> Result<Version> {
+    async fn fetch_manifest(
+        &self,
+        reference: String,
+        expected: Option<Digest>,
+        tag: Option<String>,
+    ) -> Result<Version> {
         let response = self.send(Method::GET, &format!("manifests/{reference}"), Some(MANIFEST_ACCEPT)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {

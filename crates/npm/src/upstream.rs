@@ -162,14 +162,17 @@ impl Handler<'_> {
             let integrity = checking.lock().expect("integrity poisoned").take();
             match integrity.map(Integrity::verify) {
                 Some(Ok(())) => Ok(()),
-                Some(Err(err)) => Err(Error::upstream(format!("the upstream tarball failed verification ({err}); refusing to cache it"))),
+                Some(Err(err)) => Err(Error::upstream(format!(
+                    "the upstream tarball failed verification ({err}); refusing to cache it"
+                ))),
                 None => Err(Error::internal("a tarball was checked twice")),
             }
         };
         let (gantry, registry) = (self.gantry.clone(), self.registry.clone());
         let record = move |digest: gantry_core::Digest, size: u64| async move {
             let size = size as i64;
-            let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
+            let link =
+                BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
             gantry.link_blob(&registry, &package, &link).await?;
             let audit = AuditRecord {
                 org_id: Some(registry.org_id.clone()),

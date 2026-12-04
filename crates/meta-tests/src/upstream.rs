@@ -111,7 +111,7 @@ pub async fn upstream_entries_keep_their_blobs(meta: &dyn MetaStore) {
     meta.put_upstream_entry(&entry(&registry, "index/se/rd/serde", &newer, Utc::now())).await.unwrap();
     let candidates: Vec<_> =
         meta.unreferenced_blobs(far_future(), None, 10).await.unwrap().into_iter().map(|c| c.digest).collect();
-    assert_eq!(candidates, [document.clone()]);
+    assert_eq!(candidates, std::slice::from_ref(&document));
     assert!(meta.claim_blob(&document, 9, far_future()).await.unwrap());
 
     // A claimed blob cannot be cached again until its collection completes.
@@ -129,7 +129,8 @@ pub async fn claims_race_upstream_entries(meta: &dyn MetaStore) {
     let races = digests.iter().enumerate().map(|(i, digest)| {
         let entry = entry(&registry, &format!("packument/p{i}"), digest, Utc::now());
         async move {
-            let (claimed, put) = tokio::join!(meta.claim_blob(digest, 9, far_future()), meta.put_upstream_entry(&entry));
+            let (claimed, put) =
+                tokio::join!(meta.claim_blob(digest, 9, far_future()), meta.put_upstream_entry(&entry));
             (claimed.unwrap(), put)
         }
     });
