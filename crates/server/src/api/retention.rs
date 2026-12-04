@@ -70,7 +70,7 @@ async fn run(
 ) -> Result<Json<GcReport>, ApiError> {
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     let request = RunRequest {
-        scope: Scope::Registry(org, registry),
+        scope: Scope::Registry(org, Box::new(registry)),
         trigger: GcTrigger::Api,
         requested_by: ctx.actor_id(),
         dry_run: params.dry_run,
