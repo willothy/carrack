@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Gantry Cloud end to end: gantry-cloud on Postgres, a hosted registry server
+# (GANTRY_CLOUD_PRIMARY), and a linked self-hosted one that registers itself
+# with a tenant's registration token, each with its own data. curl plays the
+# browser: sign in to the cloud with an email link (the dev mailer logs it),
+# get a dashboard token through the OIDC code flow, then sign in to both
+# servers through the cloud. The sessions push an image with docker to the
+# hosted server and publish a package with npm to the linked one.
+# Needs docker, jq, node/npm, openssl, and built binaries
+# (cargo build -p gantry-server -p gantry-cloud).
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+cloud_bin=${GANTRY_CLOUD_BIN:-$root/target/debug/gantry-cloud}
+cloud_port=${CLOUD_PORT:-5151}
+hosted_port=${HOSTED_PORT:-5152}
+linked_port=${LINKED_PORT:-5153}
+dashboard_port=${DASHBOARD_PORT:-5159}
+pg_port=${PG_PORT:-5450}
+pg=${PG_CONTAINER:-gantry-cloud-e2e-$$}
+work=$(mktemp -d)
+pids=()
+cleanup() {
+  for pid in "${pids[@]}"; do { kill "$pid" && wait "$pid"; } 2>/dev/null || true; done
+  docker rm -f "$pg" >/dev/null 2>&1 || true
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep "^localhost:$hosted_port/" | xargs docker rmi -f >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+cloud="http://localhost:$cloud_port"
+hosted="http://localhost:$hosted_port"
+linked="http://localhost:$linked_port"
+dashboard="http://localhost:$dashboard_port"
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { echo "FAIL: $*"; for log in "$work"/*.log; do echo "--- $log"; tail -n 30 "$log"; done; exit 1; }
+wait_for() { for _ in $(seq 100); do curl -sf "$1" >/dev/null && return; sleep 0.2; done; fail "$1 did not come up"; }
+pkce() {
+  verifier=$(openssl rand -base64 48 | tr -d '=+/\n')
+  challenge=$(printf %s "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+}
+param() { sed -nE "s/.*[?&]$1=([^&]+).*/\1/p" <<<"$2"; }
+
+step "start Postgres on $pg_port"
+docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=gantry -e POSTGRES_PASSWORD=gantry \
+  -e POSTGRES_DB=cloud postgres:17 >/dev/null
+for _ in $(seq 100); do docker exec "$pg" pg_isready -U gantry -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
+sleep 1
+
+step "start gantry-cloud at $cloud"
+client_secret=$(openssl rand -hex 24)
+GANTRY_CLOUD_LISTEN="127.0.0.1:$cloud_port" GANTRY_CLOUD_PUBLIC_URL="$cloud" \
+  GANTRY_CLOUD_DATABASE_URL="postgres://gantry:gantry@127.0.0.1:$pg_port/cloud" \
+  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_DEV=true \
+  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost \
+  GANTRY_CLOUD_PRIMARY_API_URL="$hosted" GANTRY_CLOUD_PRIMARY_CLIENT_ID=gantry-hosted \
+  GANTRY_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$work/cloud.log" 2>&1 &
+pids+=($!)
+wait_for "$cloud/healthz"
+curl -sf "$cloud/.well-known/openid-configuration" | jq -c '{issuer, authorization_endpoint}'
+
+step "start the hosted server at $hosted"
+hosted_admin=$("$gantry" token generate)
+GANTRY_DATA_DIR="$work/hosted" GANTRY_LISTEN="127.0.0.1:$hosted_port" GANTRY_PUBLIC_URL="$hosted" \
+  GANTRY_BOOTSTRAP_TOKEN="$hosted_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
+  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" GANTRY_CLOUD_PRIMARY=true \
+  GANTRY_CLOUD_CLIENT_ID=gantry-hosted GANTRY_CLOUD_CLIENT_SECRET="$client_secret" \
+  "$gantry" >"$work/hosted.log" 2>&1 &
+pids+=($!)
+wait_for "$hosted/healthz"
+test "$(curl -sf "$hosted/auth/sso" | jq -c .)" = '{"enabled":true,"provider":"gantry-cloud"}' || fail "hosted SSO"
+
+jar="$work/cookies"
+redirect() { curl -s -o /dev/null -b "$jar" -c "$jar" -w '%{redirect_url}' "$@"; }
+
+step "sign ada in to the cloud with an email link"
+curl -sf -b "$jar" -c "$jar" "$cloud/login/email" --data-urlencode email=ada@example.com >/dev/null
+link=$(grep -oE "$cloud/login/email/verify\?token=[A-Za-z0-9_-]+" "$work/cloud.log" | tail -n1)
+[[ -n $link ]] || fail "no sign-in link in the cloud's log"
+next=$(redirect "$cloud/login/email/verify" --data-urlencode "token=$(param token "$link")")
+test "$next" = "$cloud/" || fail "the link did not sign in: $next"
+curl -sf -b "$jar" "$cloud/" | grep -q 'Signed in as <strong>ada@example.com' || fail "no cloud session"
+
+step "get a dashboard token (gantry-dashboard, PKCE, scope cloud)"
+pkce
+next=$(redirect -G "$cloud/oauth/authorize" --data-urlencode response_type=code \
+  --data-urlencode client_id=gantry-dashboard --data-urlencode "redirect_uri=$dashboard/cloud/callback" \
+  --data-urlencode scope=cloud --data-urlencode state=d1 --data-urlencode "code_challenge=$challenge" \
+  --data-urlencode code_challenge_method=S256)
+[[ $next == "$dashboard/cloud/callback?"* ]] || fail "authorize went to $next"
+cloud_token=$(curl -sf "$cloud/oauth/token" -d grant_type=authorization_code --data-urlencode "code=$(param code "$next")" \
+  --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=gantry-dashboard \
+  --data-urlencode "code_verifier=$verifier" | jq -r .access_token)
+[[ $cloud_token == gtc_* ]] || fail "no cloud token"
+capi() { curl -sf -X "$1" "$cloud/v1$2" -H "Authorization: Bearer $cloud_token" -H 'content-type: application/json' ${3:+-d "$3"}; }
+capi GET /me | jq -c '{email: .user.email, tenants}'
+
+step "create the tenant acme and start the linked server at $linked"
+registration=$(capi POST /tenants '{"slug":"acme","display_name":"Acme"}' | jq -r .registration_token)
+linked_admin=$("$gantry" token generate)
+GANTRY_DATA_DIR="$work/linked" GANTRY_LISTEN="127.0.0.1:$linked_port" GANTRY_PUBLIC_URL="$linked" \
+  GANTRY_BOOTSTRAP_TOKEN="$linked_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
+  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" \
+  GANTRY_CLOUD_REGISTRATION_TOKEN="$registration" "$gantry" >"$work/linked.log" 2>&1 &
+pids+=($!)
+wait_for "$linked/healthz"
+for _ in $(seq 100); do [[ $(curl -sf "$linked/auth/sso" | jq -r .enabled) == true ]] && break; sleep 0.2; done
+[[ $(curl -sf "$linked/auth/sso" | jq -r .enabled) == true ]] || fail "the linked server did not register"
+capi GET /tenants/acme/status | jq -c .
+test "$(capi GET /tenants/acme/status | jq -r .state)" = active || fail "tenant not active"
+test "$(curl -sf "$cloud/v1/tenants/acme" | jq -r .api_url)" = "$linked" || fail "public lookup"
+
+# Signs the cloud user in to a server as the dashboard does; prints the session.
+server_session() {
+  local base=$1
+  pkce
+  local next
+  next=$(redirect -G "$base/auth/login" --data-urlencode "redirect_uri=$dashboard/callback" \
+    --data-urlencode state=s1 --data-urlencode "code_challenge=$challenge" --data-urlencode code_challenge_method=S256)
+  while [[ $next != "$dashboard"* ]]; do
+    [[ -n $next ]] || fail "the sign-in at $base stopped before the dashboard"
+    next=$(redirect "$next")
+  done
+  [[ $(param state "$next") == s1 ]] || fail "state mismatch"
+  curl -sf "$base/auth/token" -H 'content-type: application/json' \
+    -d "{\"code\":\"$(param code "$next")\",\"code_verifier\":\"$verifier\"}" | jq -r .token
+}
+
+step "sign ada in to both servers through the cloud"
+hosted_session=$(server_session "$hosted")
+linked_session=$(server_session "$linked")
+[[ $hosted_session == gtu_* && $linked_session == gtu_* ]] || fail "no sessions"
+api() { local base=$1 cred=$2 method=$3 path=$4; curl -sf -X "$method" "$base/api/v1$path" -H "Authorization: Bearer $cred" -H 'content-type: application/json' ${5:+-d "$5"}; }
+api "$linked" "$linked_session" GET /me | jq -c '{kind, email: .user.email, memberships, session}'
+test "$(api "$linked" "$linked_session" GET /orgs | jq length)" = 0 || fail "an uninvited user sees orgs"
+
+step "hosted: ada creates an org and pushes an image with docker"
+api "$hosted" "$hosted_session" POST /orgs '{"slug":"ada","name":"Ada"}' | jq -c '{slug, name}'
+api "$hosted" "$hosted_session" POST /orgs/ada/registries '{"slug":"containers","format":"oci"}' >/dev/null
+export DOCKER_CONFIG="$work/docker"
+mkdir -p "$DOCKER_CONFIG" "$work/image"
+[ -d "$HOME/.docker/cli-plugins" ] && ln -s "$HOME/.docker/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
+echo "$hosted_session" | docker login "localhost:$hosted_port" -u ada --password-stdin
+echo "hello from gantry cloud" >"$work/image/hello.txt"
+printf 'FROM scratch\nCOPY hello.txt /hello.txt\n' >"$work/image/Dockerfile"
+docker build -q -t "localhost:$hosted_port/ada/containers/hello:1" "$work/image" >/dev/null
+docker push -q "localhost:$hosted_port/ada/containers/hello:1"
+api "$hosted" "$hosted_session" GET /orgs/ada/registries/containers/packages/hello/tags | jq -c '[.[] | .name]'
+
+step "linked: an admin invites ada, she accepts, and publishes with npm"
+api "$linked" "$linked_admin" POST /orgs '{"slug":"acme"}' >/dev/null
+api "$linked" "$linked_admin" POST /orgs/acme/registries '{"slug":"js","format":"npm"}' >/dev/null
+api "$linked" "$linked_admin" POST /orgs/acme/teams '{"slug":"web","name":"Web","grants":[{"registries":"js","actions":["read","write"]}]}' >/dev/null
+api "$linked" "$linked_admin" POST /orgs/acme/invitations '{"email":"ada@example.com","role":"member","teams":["web"]}' | jq -c '{email, role, teams}'
+invitation=$(api "$linked" "$linked_session" GET /invitations | jq -r '.[0].id')
+api "$linked" "$linked_session" POST "/invitations/$invitation/accept" '{}' | jq -c '{org: .org.slug, role}'
+export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
+printf 'registry=%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$linked" "$linked_port" "$linked_session" >"$work/npmrc"
+mkdir -p "$work/pkg"
+printf '{"name":"cloud-hello","version":"1.0.0","main":"index.js"}\n' >"$work/pkg/package.json"
+echo 'module.exports = "hello"' >"$work/pkg/index.js"
+(cd "$work/pkg" && npm_config_userconfig="$work/npmrc" npm_config_cache="$work/npm-cache" npm publish)
+test "$(npm_config_userconfig="$work/npmrc" npm_config_cache="$work/npm-cache2" npm view cloud-hello version)" = 1.0.0 || fail "npm view"
+
+step "an uninvited user gets nothing on the linked server"
+rm -f "$jar"
+curl -sf -b "$jar" -c "$jar" "$cloud/login/email" --data-urlencode email=eve@elsewhere.example >/dev/null
+link=$(grep -oE "$cloud/login/email/verify\?token=[A-Za-z0-9_-]+" "$work/cloud.log" | tail -n1)
+redirect "$cloud/login/email/verify" --data-urlencode "token=$(param token "$link")" >/dev/null
+eve=$(server_session "$linked")
+test "$(api "$linked" "$eve" GET /orgs | jq length)" = 0 || fail "eve sees orgs"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$linked/npm/acme/js/cloud-hello" -H "Authorization: Bearer $eve")
+[[ $code == 403 || $code == 404 ]] || fail "eve read the package ($code)"
+echo "eve's read: $code"
+
+step "audit"
+api "$linked" "$linked_admin" GET '/orgs/acme/audit?limit=50' | jq -r 'reverse | .[] | "\(.action) \(.actor.kind) \(.actor.name // "")"'
+test "$(api "$linked" "$linked_admin" GET /orgs/acme/audit/verify | jq -r .broken_at)" = null || fail "audit chain"
+echo
+echo "Gantry Cloud end-to-end passed"
