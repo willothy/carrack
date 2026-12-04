@@ -19,7 +19,7 @@ export default defineConfig({
         { command: 'scripts/dev-gantry.sh', url: 'http://localhost:5480/healthz', reuseExistingServer: true, timeout: 120_000 },
         {
           command: 'pnpm dev',
-          env: { GANTRY_DEV_PROXY: 'http://localhost:5480' },
+          env: { GANTRY_API_URL: 'http://localhost:5480' },
           url: `${baseURL}/sign-in`,
           reuseExistingServer: true,
           timeout: 120_000,

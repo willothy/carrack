@@ -152,7 +152,6 @@ is served with a strict nonce-based Content Security Policy whose `connect-src` 
 | --- | --- |
 | `GANTRY_API_URL` | The Gantry server, for a dashboard deployed next to one (`https://registry.example.com`) |
 | `GANTRY_TENANTS` | When `GANTRY_API_URL` is unset: a JSON object of tenant to server URL. The tenant is the first label of the dashboard's host, so `acme.dash.example.com` uses `{"acme": "https://registry.acme.internal"}` |
-| `GANTRY_DEV_PROXY` | Development only: `pnpm dev` proxies `/api` and `/auth` to this server, for servers without CORS |
 | `PORT` | Listen port of the Node server (default 3000) |
 
 The Gantry server must allow the dashboard's origin for CORS and SSO redirects with `GANTRY_DASHBOARD_ORIGINS`.
@@ -168,13 +167,14 @@ On Vercel, import the repository with `dashboard` as the root directory and set 
 the build detects Vercel and emits its output format (`pnpm build:vercel` reproduces it locally).
 
 To develop, `scripts/dev-gantry.sh` runs a Gantry on port 5480 and seeds it once with OCI, npm, and cargo packages
-published by the real clients (it needs a built gantry, docker, node, cargo, and jq). Sign in to org `acme` with the
-token it writes to `dashboard/.gantry/admin-token`:
+published by the real clients, plus a Dex identity provider on port 5591 for single sign-on (it needs a built gantry,
+docker, node, cargo, jq, and openssl). Sign in to org `acme` with the token it writes to `dashboard/.gantry/admin-token`,
+or with single sign-on as `ada@example.com` or `grace@example.com`, password `password`:
 
 ```sh
 cargo build -p gantry-server
 cd dashboard
 scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
-GANTRY_DEV_PROXY=http://localhost:5480 pnpm dev          # http://localhost:3480
+GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
 pnpm test                                                # Playwright smoke test; starts both if they are not running
 ```

@@ -5,8 +5,6 @@
  * - GANTRY_API_URL: one server (self-hosted next to Gantry).
  * - Otherwise the tenant is the first label of the host (acme.dashboard.example.com), and GANTRY_TENANTS, a JSON
  *   object of tenant to API URL, names its server.
- * - GANTRY_DEV_PROXY (development only): the dev server proxies /api and /auth to this server, so the browser calls
- *   the dashboard's own origin.
  */
 export type Target = {
   /** Where the browser sends management API and auth requests. */
@@ -20,10 +18,6 @@ export type TargetResult = { ok: true; target: Target } | { ok: false; error: st
 
 export function resolveTarget(request: Request): TargetResult {
   const url = new URL(request.url)
-  const devProxy = process.env.GANTRY_DEV_PROXY
-  if (devProxy) {
-    return { ok: true, target: { apiUrl: url.origin, registryUrl: origin(devProxy), tenant: null } }
-  }
   const apiUrl = process.env.GANTRY_API_URL
   if (apiUrl) {
     return { ok: true, target: { apiUrl: origin(apiUrl), registryUrl: origin(apiUrl), tenant: null } }
