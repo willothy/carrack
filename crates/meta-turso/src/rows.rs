@@ -9,11 +9,7 @@ use turso::{Row, Value};
 
 pub fn db_err(err: turso::Error) -> Error {
     let message = err.to_string();
-    if message.contains("UNIQUE constraint failed") {
-        Error::Conflict(message)
-    } else {
-        Error::Database(message)
-    }
+    if message.contains("UNIQUE constraint failed") { Error::Conflict(message) } else { Error::Database(message) }
 }
 
 pub fn millis(at: DateTime<Utc>) -> i64 {

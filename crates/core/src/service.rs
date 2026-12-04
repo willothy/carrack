@@ -83,13 +83,7 @@ impl Gantry {
     pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: GantryConfig) -> Result<Self> {
         let key: [u8; 32] = rand::random();
         let key = meta.secret("session-signing-key", key.to_vec()).await?;
-        Ok(Self {
-            meta,
-            blobs,
-            sessions: SessionSigner::new(key),
-            config,
-            last_touched: Mutex::default(),
-        })
+        Ok(Self { meta, blobs, sessions: SessionSigner::new(key), config, last_touched: Mutex::default() })
     }
 
     pub fn client_ip(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {

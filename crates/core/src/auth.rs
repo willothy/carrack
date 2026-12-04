@@ -157,8 +157,7 @@ impl Principal {
 
     pub fn is_org_admin(&self, org_id: &str) -> bool {
         self.token().is_some_and(|t| {
-            t.instance_admin
-                || (t.org_id.as_deref() == Some(org_id) && t.grants.iter().any(Grant::is_org_admin))
+            t.instance_admin || (t.org_id.as_deref() == Some(org_id) && t.grants.iter().any(Grant::is_org_admin))
         })
     }
 
@@ -176,11 +175,7 @@ impl Principal {
     pub fn actor(&self) -> Actor {
         match self {
             Self::Anonymous => Actor { kind: ActorKind::Anonymous, id: None, name: None },
-            Self::Token(t) => Actor {
-                kind: ActorKind::Token,
-                id: Some(t.id.clone()),
-                name: Some(t.name.clone()),
-            },
+            Self::Token(t) => Actor { kind: ActorKind::Token, id: Some(t.id.clone()), name: Some(t.name.clone()) },
         }
     }
 }
@@ -206,10 +201,7 @@ impl SessionSigner {
     }
 
     pub fn issue(&self, tid: Option<&str>, ttl: Duration) -> String {
-        let claims = SessionClaims {
-            tid: tid.map(str::to_owned),
-            exp: Utc::now().timestamp() + ttl.as_secs() as i64,
-        };
+        let claims = SessionClaims { tid: tid.map(str::to_owned), exp: Utc::now().timestamp() + ttl.as_secs() as i64 };
         let payload = B64.encode(serde_json::to_vec(&claims).expect("claims serialize"));
         let mut mac = self.mac();
         mac.update(payload.as_bytes());

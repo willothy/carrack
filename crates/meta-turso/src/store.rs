@@ -81,16 +81,13 @@ impl std::ops::Deref for WriteTx<'_> {
 
 async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
     let chain = chain_key(record.org_id.as_deref());
-    let prev = match one(
-        conn,
-        "SELECT hash FROM audit_events WHERE chain = ? ORDER BY seq DESC LIMIT 1",
-        params![chain],
-    )
-    .await?
-    {
-        Some(row) => rows::text(&row, 0)?,
-        None => GENESIS_HASH.to_owned(),
-    };
+    let prev =
+        match one(conn, "SELECT hash FROM audit_events WHERE chain = ? ORDER BY seq DESC LIMIT 1", params![chain])
+            .await?
+        {
+            Some(row) => rows::text(&row, 0)?,
+            None => GENESIS_HASH.to_owned(),
+        };
     let id = new_id();
     let at = now();
     let hash = chain_hash(&prev, &id, at, record);
@@ -217,8 +214,12 @@ impl TursoMeta {
         };
         for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied) {
             tx.execute_batch(sql).await.map_err(db_err)?;
-            exec(&tx, "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", params![*version, millis(now())])
-                .await?;
+            exec(
+                &tx,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                params![*version, millis(now())],
+            )
+            .await?;
             tracing::info!(version, "applied metadata migration");
         }
         tx.commit().await
@@ -282,8 +283,7 @@ impl MetaStore for TursoMeta {
     }
 
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>> {
-        self.read_one(&format!("SELECT {} FROM orgs WHERE slug = ?", rows::ORG_COLS), params![slug], rows::org)
-            .await
+        self.read_one(&format!("SELECT {} FROM orgs WHERE slug = ?", rows::ORG_COLS), params![slug], rows::org).await
     }
 
     async fn org_by_id(&self, id: &str) -> Result<Option<Org>> {
@@ -482,7 +482,10 @@ impl MetaStore for TursoMeta {
 
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>> {
         self.read_all(
-            &format!("SELECT {} FROM versions v WHERE v.package_id = ? ORDER BY v.created_at, v.id", rows::VERSION_COLS),
+            &format!(
+                "SELECT {} FROM versions v WHERE v.package_id = ? ORDER BY v.created_at, v.id",
+                rows::VERSION_COLS
+            ),
             params![package_id],
             rows::version,
         )
@@ -543,8 +546,9 @@ impl MetaStore for TursoMeta {
     }
 
     async fn delete_tag(&self, package_id: &str, name: &str, audit: &AuditRecord) -> Result<bool> {
-        let changed =
-            self.audited("DELETE FROM tags WHERE package_id = ? AND name = ?", params![package_id, name], audit).await?;
+        let changed = self
+            .audited("DELETE FROM tags WHERE package_id = ? AND name = ?", params![package_id, name], audit)
+            .await?;
         Ok(changed > 0)
     }
 
@@ -614,8 +618,7 @@ impl MetaStore for TursoMeta {
     }
 
     async fn token(&self, id: &str) -> Result<Option<(Token, String)>> {
-        self.read_one(&format!("SELECT {} FROM tokens WHERE id = ?", rows::TOKEN_COLS), params![id], rows::token)
-            .await
+        self.read_one(&format!("SELECT {} FROM tokens WHERE id = ?", rows::TOKEN_COLS), params![id], rows::token).await
     }
 
     async fn list_tokens(&self, org_id: Option<&str>) -> Result<Vec<Token>> {
@@ -758,15 +761,23 @@ mod tests {
     async fn publish_tags_and_cascades() {
         let (_dir, meta, org, registry) = setup().await;
         let d1 = Digest::sha256(b"m1");
-        let first = meta.publish(&publish(&registry, d1.as_str(), &d1, &["latest"]), &audit(Some(&org.id), "version.publish")).await.unwrap();
+        let first = meta
+            .publish(&publish(&registry, d1.as_str(), &d1, &["latest"]), &audit(Some(&org.id), "version.publish"))
+            .await
+            .unwrap();
         assert!(first.created);
-        let again = meta.publish(&publish(&registry, d1.as_str(), &d1, &["v1"]), &audit(Some(&org.id), "version.publish")).await.unwrap();
+        let again = meta
+            .publish(&publish(&registry, d1.as_str(), &d1, &["v1"]), &audit(Some(&org.id), "version.publish"))
+            .await
+            .unwrap();
         assert!(!again.created);
         assert_eq!(again.version.id, first.version.id);
         let tags = meta.list_tags(&first.package.id, None, 10).await.unwrap();
         assert_eq!(tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["latest", "v1"]);
 
-        let conflict = meta.publish(&publish(&registry, d1.as_str(), &Digest::sha256(b"other"), &[]), &audit(Some(&org.id), "x")).await;
+        let conflict = meta
+            .publish(&publish(&registry, d1.as_str(), &Digest::sha256(b"other"), &[]), &audit(Some(&org.id), "x"))
+            .await;
         assert!(matches!(conflict, Err(Error::Conflict(_))));
 
         meta.delete_version(&first.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();

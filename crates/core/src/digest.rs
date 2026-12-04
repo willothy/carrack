@@ -27,11 +27,7 @@ pub struct Digest(String);
 
 impl Digest {
     pub fn algorithm(&self) -> Algorithm {
-        if self.0.starts_with("sha512:") {
-            Algorithm::Sha512
-        } else {
-            Algorithm::Sha256
-        }
+        if self.0.starts_with("sha512:") { Algorithm::Sha512 } else { Algorithm::Sha256 }
     }
 
     pub fn hex(&self) -> &str {
@@ -51,9 +47,7 @@ impl FromStr for Digest {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        let (algorithm, hex) = s
-            .split_once(':')
-            .ok_or_else(|| Error::invalid(format!("invalid digest {s:?}")))?;
+        let (algorithm, hex) = s.split_once(':').ok_or_else(|| Error::invalid(format!("invalid digest {s:?}")))?;
         let len = match algorithm {
             "sha256" => 64,
             "sha512" => 128,
@@ -130,18 +124,11 @@ mod tests {
     #[test]
     fn parses_and_rejects() {
         let empty = Digest::sha256(b"");
-        assert_eq!(
-            empty.as_str(),
-            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
+        assert_eq!(empty.as_str(), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(empty.as_str().parse::<Digest>().unwrap(), empty);
         assert!("sha256:abc".parse::<Digest>().is_err());
         assert!("md5:d41d8cd98f00b204e9800998ecf8427e".parse::<Digest>().is_err());
-        assert!(
-            "sha256:E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
-                .parse::<Digest>()
-                .is_err()
-        );
+        assert!("sha256:E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855".parse::<Digest>().is_err());
     }
 
     #[test]

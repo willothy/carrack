@@ -69,7 +69,8 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")
             }
         };
-        let message = if status == StatusCode::INTERNAL_SERVER_ERROR { "internal error".to_owned() } else { self.0.to_string() };
+        let message =
+            if status == StatusCode::INTERNAL_SERVER_ERROR { "internal error".to_owned() } else { self.0.to_string() };
         (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()
     }
 }
@@ -158,7 +159,11 @@ struct CreateOrg {
     name: Option<String>,
 }
 
-async fn create_org(State(state): State<ApiState>, Auth(ctx): Auth, Json(body): Json<CreateOrg>) -> Result<(StatusCode, Json<Org>), ApiError> {
+async fn create_org(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Json(body): Json<CreateOrg>,
+) -> Result<(StatusCode, Json<Org>), ApiError> {
     require(ctx.principal.is_instance_admin())?;
     let org = state.gantry.create_org(&ctx, &body.slug, body.name).await?;
     Ok((StatusCode::CREATED, Json(org)))
@@ -168,7 +173,11 @@ async fn get_org(State(state): State<ApiState>, Auth(ctx): Auth, Path(org): Path
     Ok(Json(member_org(&state, &ctx, &org).await?))
 }
 
-async fn list_registries(State(state): State<ApiState>, Auth(ctx): Auth, Path(org): Path<String>) -> ApiResult<Vec<Registry>> {
+async fn list_registries(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+) -> ApiResult<Vec<Registry>> {
     let org = member_org(&state, &ctx, &org).await?;
     let registries = state.gantry.meta.list_registries(&org.id).await?;
     Ok(Json(registries.into_iter().filter(|r| ctx.principal.can(r, None, Action::Read)).collect()))
@@ -214,7 +223,11 @@ async fn create_registry(
     Ok((StatusCode::CREATED, Json(registry)))
 }
 
-async fn get_registry(State(state): State<ApiState>, Auth(ctx): Auth, Path((org, registry)): Path<(String, String)>) -> ApiResult<Registry> {
+async fn get_registry(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path((org, registry)): Path<(String, String)>,
+) -> ApiResult<Registry> {
     Ok(Json(registry_for(&state, &ctx, &org, &registry).await?.1))
 }
 
@@ -257,11 +270,19 @@ async fn list_packages(
     Ok(Json(PackagePage { packages, next }))
 }
 
-async fn get_package(State(state): State<ApiState>, Auth(ctx): Auth, Path(path): Path<(String, String, String)>) -> ApiResult<Package> {
+async fn get_package(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(path): Path<(String, String, String)>,
+) -> ApiResult<Package> {
     Ok(Json(package_for(&state, &ctx, path, Action::Read).await?.2))
 }
 
-async fn delete_package(State(state): State<ApiState>, Auth(ctx): Auth, Path(path): Path<(String, String, String)>) -> Result<StatusCode, ApiError> {
+async fn delete_package(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(path): Path<(String, String, String)>,
+) -> Result<StatusCode, ApiError> {
     let (org, registry, package) = package_for(&state, &ctx, path, Action::Delete).await?;
     let target = format!("{}/{}/{}", org.slug, registry.slug, package.name);
     let audit = ctx.audit(Some(&org.id), "package.delete", target, json!({}));
@@ -284,7 +305,12 @@ async fn get_version(
     Path((org, registry, package, version)): Path<(String, String, String, String)>,
 ) -> ApiResult<gantry_core::model::Version> {
     let (_, _, package) = package_for(&state, &ctx, (org, registry, package), Action::Read).await?;
-    let version = state.gantry.meta.version(&package.id, &version).await?.ok_or_else(|| Error::not_found(format!("version {version}")))?;
+    let version = state
+        .gantry
+        .meta
+        .version(&package.id, &version)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("version {version}")))?;
     Ok(Json(version))
 }
 
@@ -294,7 +320,12 @@ async fn delete_version(
     Path((org, registry, package, version)): Path<(String, String, String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let (org, registry, package) = package_for(&state, &ctx, (org, registry, package), Action::Delete).await?;
-    let found = state.gantry.meta.version(&package.id, &version).await?.ok_or_else(|| Error::not_found(format!("version {version}")))?;
+    let found = state
+        .gantry
+        .meta
+        .version(&package.id, &version)
+        .await?
+        .ok_or_else(|| Error::not_found(format!("version {version}")))?;
     let target = format!("{}/{}/{}@{}", org.slug, registry.slug, package.name, found.version);
     let audit = ctx.audit(Some(&org.id), "version.delete", target, json!({}));
     state.gantry.meta.delete_version(&found.id, &audit).await?;
@@ -376,7 +407,8 @@ async fn revoke_token(
     let org = member_org(&state, &ctx, &org).await?;
     let own = ctx.principal.token().is_some_and(|t| t.id == token_id);
     require(own || ctx.principal.is_org_admin(&org.id))?;
-    let (token, _) = state.gantry.meta.token(&token_id).await?.ok_or_else(|| Error::not_found(format!("token {token_id}")))?;
+    let (token, _) =
+        state.gantry.meta.token(&token_id).await?.ok_or_else(|| Error::not_found(format!("token {token_id}")))?;
     if token.org_id.as_deref() != Some(org.id.as_str()) {
         return Err(Error::not_found(format!("token {token_id}")).into());
     }
@@ -403,7 +435,11 @@ async fn audit_page(state: &ApiState, org_id: Option<String>, params: AuditParam
     Ok(Json(state.gantry.meta.list_audit(&query).await?))
 }
 
-async fn instance_audit(State(state): State<ApiState>, Auth(ctx): Auth, Query(params): Query<AuditParams>) -> ApiResult<Vec<AuditEvent>> {
+async fn instance_audit(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Query(params): Query<AuditParams>,
+) -> ApiResult<Vec<AuditEvent>> {
     require(ctx.principal.is_instance_admin())?;
     audit_page(&state, None, params).await
 }
@@ -420,21 +456,30 @@ async fn org_audit(
 }
 
 /// Recomputes the org's whole hash chain from the first event.
-async fn verify_org_audit(State(state): State<ApiState>, Auth(ctx): Auth, Path(org): Path<String>) -> ApiResult<ChainVerification> {
+async fn verify_org_audit(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+) -> ApiResult<ChainVerification> {
     let org = member_org(&state, &ctx, &org).await?;
     require(ctx.principal.is_org_admin(&org.id))?;
     let mut head = GENESIS_HASH.to_owned();
     let mut after = None;
     let mut events = 0;
     loop {
-        let query = AuditQuery { org_id: Some(org.id.clone()), after, limit: 1000, ascending: true, ..Default::default() };
+        let query =
+            AuditQuery { org_id: Some(org.id.clone()), after, limit: 1000, ascending: true, ..Default::default() };
         let page = state.gantry.meta.list_audit(&query).await?;
         let Some(last) = page.last() else { break };
         after = Some(last.seq);
         match verify_events(&page, head) {
             Ok(next) => head = next,
             Err(seq) => {
-                return Ok(Json(ChainVerification { events: events + page.iter().take_while(|e| e.seq < seq).count(), head: String::new(), broken_at: Some(seq) }));
+                return Ok(Json(ChainVerification {
+                    events: events + page.iter().take_while(|e| e.seq < seq).count(),
+                    head: String::new(),
+                    broken_at: Some(seq),
+                }));
             }
         }
         events += page.len();

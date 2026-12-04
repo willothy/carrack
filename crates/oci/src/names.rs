@@ -94,7 +94,12 @@ mod tests {
     fn names() {
         assert_eq!(
             split("acme/containers/team/api"),
-            Some(RepoName { full: "acme/containers/team/api", org: "acme", registry: "containers", package: "team/api" })
+            Some(RepoName {
+                full: "acme/containers/team/api",
+                org: "acme",
+                registry: "containers",
+                package: "team/api"
+            })
         );
         assert!(split("acme/containers").is_none());
         assert!(split("acme/containers/App").is_none());

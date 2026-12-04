@@ -21,10 +21,10 @@ use axum::{
 };
 use gantry_core::{
     Ctx, Digest, Gantry,
-    digest::{Algorithm, Hasher},
     auth::{Action, Principal},
+    digest::{Algorithm, Hasher},
     format::Format,
-    model::{BlobLink, Publish, Registry, RegistryFormat, RefKind, Upload, VersionRef, new_id},
+    model::{BlobLink, Publish, RefKind, Registry, RegistryFormat, Upload, VersionRef, new_id},
 };
 use serde_json::{Value, json};
 
@@ -126,11 +126,8 @@ impl Repo<'_> {
 async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path().strip_prefix("/v2/").unwrap_or_default().to_owned();
-    let query: HashMap<String, String> = parts
-        .uri
-        .query()
-        .map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect())
-        .unwrap_or_default();
+    let query: HashMap<String, String> =
+        parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default();
     let Some(route) = names::route(&path) else {
         return finish(&gantry, None, Err(OciError::new(StatusCode::NOT_FOUND, "NAME_UNKNOWN", "unknown endpoint")));
     };
@@ -205,7 +202,7 @@ fn parse_digest(value: &str) -> Result<Digest> {
     value.parse().map_err(|_| OciError::digest_invalid(format!("invalid digest {value:?}")))
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'a str> {
+fn header_str(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
@@ -213,7 +210,8 @@ fn header_str<'a>(headers: &'a HeaderMap, name: header::HeaderName) -> Option<&'
 fn parse_range(value: &str, size: u64) -> Option<Range<u64>> {
     let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
     let start: u64 = start.parse().ok()?;
-    let end: u64 = if end.is_empty() { size.checked_sub(1)? } else { end.parse::<u64>().ok()?.min(size.checked_sub(1)?) };
+    let end: u64 =
+        if end.is_empty() { size.checked_sub(1)? } else { end.parse::<u64>().ok()?.min(size.checked_sub(1)?) };
     (start <= end).then_some(start..end + 1)
 }
 
@@ -225,7 +223,11 @@ fn manifest_refs(doc: &Value) -> Result<Vec<VersionRef>> {
     let mut refs = Vec::new();
     let mut push = |kind, value: Option<&Value>| -> Result<()> {
         if let Some(digest) = value.and_then(|d| d.get("digest")).and_then(Value::as_str) {
-            refs.push(VersionRef { kind, digest: parse_digest(digest).map_err(|_| OciError::manifest_invalid(format!("invalid digest {digest:?}")))? });
+            refs.push(VersionRef {
+                kind,
+                digest: parse_digest(digest)
+                    .map_err(|_| OciError::manifest_invalid(format!("invalid digest {digest:?}")))?,
+            });
         }
         Ok(())
     };
@@ -304,8 +306,8 @@ impl Handler<'_> {
         let bytes = to_bytes(body, MANIFEST_LIMIT)
             .await
             .map_err(|_| OciError::new(StatusCode::PAYLOAD_TOO_LARGE, "SIZE_INVALID", "manifest exceeds 4 MiB"))?;
-        let doc: Value =
-            serde_json::from_slice(&bytes).map_err(|e| OciError::manifest_invalid(format!("manifest is not JSON: {e}")))?;
+        let doc: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| OciError::manifest_invalid(format!("manifest is not JSON: {e}")))?;
         let media_type = doc
             .get("mediaType")
             .and_then(Value::as_str)
@@ -338,7 +340,9 @@ impl Handler<'_> {
                 (_, RefKind::Blob) if external.contains(&reference.digest.as_str()) => true,
                 (None, _) => false,
                 (Some(p), RefKind::Blob) => self.gantry.meta.package_blob(&p.id, &reference.digest).await?.is_some(),
-                (Some(p), RefKind::Manifest) => self.gantry.meta.version(&p.id, reference.digest.as_str()).await?.is_some(),
+                (Some(p), RefKind::Manifest) => {
+                    self.gantry.meta.version(&p.id, reference.digest.as_str()).await?.is_some()
+                }
             };
             if !known {
                 return Err(OciError::manifest_blob_unknown(&reference.digest));
@@ -399,7 +403,8 @@ impl Handler<'_> {
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
         if reference.contains(':') {
             let digest = parse_digest(reference)?;
-            let version = self.gantry.meta.version(&package.id, digest.as_str()).await?.ok_or_else(OciError::manifest_unknown)?;
+            let version =
+                self.gantry.meta.version(&package.id, digest.as_str()).await?.ok_or_else(OciError::manifest_unknown)?;
             let audit = self.audit("version.delete", self.repo.target(&format!("@{digest}")), json!({}));
             self.gantry.meta.delete_version(&version.id, &audit).await?;
         } else {
@@ -486,7 +491,9 @@ impl Handler<'_> {
         let Ok((_, registry)) = self.gantry.resolve(source.org, source.registry).await else {
             return Ok(false);
         };
-        if registry.format != RegistryFormat::Oci || !self.ctx.principal.can(&registry, Some(source.package), Action::Read) {
+        if registry.format != RegistryFormat::Oci
+            || !self.ctx.principal.can(&registry, Some(source.package), Action::Read)
+        {
             return Ok(false);
         }
         let Some(package) = self.gantry.meta.package(&registry.id, source.package).await? else {
@@ -558,11 +565,8 @@ impl Handler<'_> {
                 ));
             }
         }
-        let written = self
-            .gantry
-            .blobs
-            .write_part(&upload.id, upload.parts, upload.size as u64, body.into_data_stream())
-            .await?;
+        let written =
+            self.gantry.blobs.write_part(&upload.id, upload.parts, upload.size as u64, body.into_data_stream()).await?;
         if written == 0 {
             return Ok(upload.clone());
         }
@@ -602,7 +606,8 @@ impl Handler<'_> {
         let package = self.package().await?.ok_or_else(OciError::name_unknown)?;
         let limit = self.query.get("n").and_then(|n| n.parse::<usize>().ok()).unwrap_or(1000).min(10_000);
         let last = self.query.get("last").map(String::as_str);
-        let mut tags = if limit == 0 { Vec::new() } else { self.gantry.meta.list_tags(&package.id, last, limit + 1).await? };
+        let mut tags =
+            if limit == 0 { Vec::new() } else { self.gantry.meta.list_tags(&package.id, last, limit + 1).await? };
         let more = tags.len() > limit;
         tags.truncate(limit);
         let names: Vec<&str> = tags.iter().map(|t| t.name.as_str()).collect();
@@ -615,7 +620,8 @@ impl Handler<'_> {
     }
 
     async fn referrers(&self, digest: &str) -> Result<Response> {
-        let subject = parse_digest(digest).map_err(|_| OciError::new(StatusCode::BAD_REQUEST, "DIGEST_INVALID", "invalid digest"))?;
+        let subject = parse_digest(digest)
+            .map_err(|_| OciError::new(StatusCode::BAD_REQUEST, "DIGEST_INVALID", "invalid digest"))?;
         let filter = self.query.get("artifactType");
         let versions = match self.package().await? {
             Some(package) => self.gantry.meta.referrers(&package.id, &subject).await?,
@@ -623,7 +629,9 @@ impl Handler<'_> {
         };
         let manifests: Vec<Value> = versions
             .iter()
-            .filter(|v| filter.is_none_or(|f| v.metadata.get("artifactType").and_then(Value::as_str) == Some(f.as_str())))
+            .filter(|v| {
+                filter.is_none_or(|f| v.metadata.get("artifactType").and_then(Value::as_str) == Some(f.as_str()))
+            })
             .map(|v| {
                 let mut descriptor = json!({
                     "mediaType": v.metadata.get("mediaType"),

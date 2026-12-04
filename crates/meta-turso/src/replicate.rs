@@ -168,7 +168,8 @@ impl Lease {
                 Err(object_store::Error::NotFound { .. }) => (PutMode::Create, None),
                 Err(err) => return Err(err.into()),
                 Ok(result) => {
-                    let version = UpdateVersion { e_tag: result.meta.e_tag.clone(), version: result.meta.version.clone() };
+                    let version =
+                        UpdateVersion { e_tag: result.meta.e_tag.clone(), version: result.meta.version.clone() };
                     let current: Option<LeaseBody> = serde_json::from_slice(&result.bytes().await?).ok();
                     (PutMode::Update(version), current)
                 }
@@ -176,7 +177,11 @@ impl Lease {
             if let Some(current) = &current {
                 let remaining = current.expires_at - Utc::now().timestamp_millis();
                 if current.holder != holder && remaining > 0 {
-                    tracing::warn!(holder = current.holder, remaining_ms = remaining, "metadata lease is held elsewhere; waiting");
+                    tracing::warn!(
+                        holder = current.holder,
+                        remaining_ms = remaining,
+                        "metadata lease is held elsewhere; waiting"
+                    );
                     tokio::time::sleep(Duration::from_millis(remaining as u64).min(ttl)).await;
                     continue;
                 }

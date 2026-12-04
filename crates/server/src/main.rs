@@ -24,8 +24,8 @@ use gantry_meta_turso::{
     replicate::{Lease, Replicator, restore_if_missing},
 };
 use object_store::{
-    ObjectStore, aws::AmazonS3Builder, aws::S3ConditionalPut, azure::MicrosoftAzureBuilder, gcp::GoogleCloudStorageBuilder,
-    local::LocalFileSystem, memory::InMemory,
+    ObjectStore, aws::AmazonS3Builder, aws::S3ConditionalPut, azure::MicrosoftAzureBuilder,
+    gcp::GoogleCloudStorageBuilder, local::LocalFileSystem, memory::InMemory,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -44,7 +44,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the registry server (the default).
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Work with API tokens offline.
     #[command(subcommand)]
     Token(TokenCommand),
@@ -104,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", generate_token().2);
             Ok(())
         }
-        Some(Command::Serve(args)) => serve(args).await,
+        Some(Command::Serve(args)) => serve(*args).await,
         None => serve(cli.serve).await,
     }
 }
@@ -130,10 +130,7 @@ fn open_bucket(url: &str) -> anyhow::Result<Bucket> {
         }
         "memory" => Arc::new(InMemory::new()),
         "s3" | "s3a" => Arc::new(
-            AmazonS3Builder::from_env()
-                .with_url(url)
-                .with_conditional_put(S3ConditionalPut::ETagMatch)
-                .build()?,
+            AmazonS3Builder::from_env().with_url(url).with_conditional_put(S3ConditionalPut::ETagMatch).build()?,
         ),
         "gs" => Arc::new(GoogleCloudStorageBuilder::from_env().with_url(url).build()?),
         "az" | "azure" | "abfs" | "abfss" => Arc::new(MicrosoftAzureBuilder::from_env().with_url(url).build()?),
@@ -243,7 +240,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         });
     }
 
-    let replicator = args.meta_replication.then(|| Arc::new(Mutex::new(Replicator::new(bucket.clone(), meta.clone(), args.snapshot_retain))));
+    let replicator = args
+        .meta_replication
+        .then(|| Arc::new(Mutex::new(Replicator::new(bucket.clone(), meta.clone(), args.snapshot_retain))));
     if let Some(replicator) = replicator.clone() {
         let shutdown = shutdown.clone();
         let interval = Duration::from_secs(args.snapshot_interval.max(1));
@@ -261,7 +260,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
 
     tokio::spawn(shutdown_signal(shutdown.clone()));
-    let listener = tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
+    let listener =
+        tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = %redact(&storage_url), "gantry listening");
     axum::serve(listener, gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown.clone().cancelled_owned())

@@ -20,9 +20,7 @@ pub fn validate_slug(kind: &str, slug: &str) -> Result<()> {
     if valid {
         Ok(())
     } else {
-        Err(Error::invalid(format!(
-            "{kind} {slug:?} must be 1-63 lowercase letters, digits, or inner dashes"
-        )))
+        Err(Error::invalid(format!("{kind} {slug:?} must be 1-63 lowercase letters, digits, or inner dashes")))
     }
 }
 

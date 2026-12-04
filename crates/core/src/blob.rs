@@ -10,8 +10,7 @@ use std::{collections::HashMap, fmt::Display, ops::Range, sync::Arc, sync::Mutex
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use object_store::{
-    GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, WriteMultipart,
-    path::Path,
+    GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, WriteMultipart, path::Path,
 };
 
 use crate::{
@@ -35,11 +34,7 @@ impl Bucket {
     }
 
     pub fn path(&self, relative: &str) -> Path {
-        if self.prefix.is_empty() {
-            Path::from(relative)
-        } else {
-            Path::from(format!("{}/{relative}", self.prefix))
-        }
+        if self.prefix.is_empty() { Path::from(relative) } else { Path::from(format!("{}/{relative}", self.prefix)) }
     }
 
     pub async fn size(&self, path: &Path) -> Result<Option<u64>> {
