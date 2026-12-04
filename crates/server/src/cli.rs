@@ -113,6 +113,26 @@ pub struct ServeArgs {
     /// tests only: collection can then fail pushes and uploads in progress.
     #[arg(long, env = "GANTRY_GC_TEST_MODE", default_value_t = false, action = clap::ArgAction::Set)]
     pub gc_test_mode: bool,
+    /// Sign in through Gantry Cloud (https://cloud.gantry.dev) for every org,
+    /// instead of per-org SSO. Needs GANTRY_CLOUD_REGISTRATION_TOKEN, or
+    /// GANTRY_CLOUD_PRIMARY with client credentials.
+    #[arg(long, env = "GANTRY_CLOUD_URL")]
+    pub cloud_url: Option<Url>,
+    /// The registration token of a tenant created in Gantry Cloud. The
+    /// server registers its public URL with it on startup and keeps the
+    /// credentials it receives, encrypted with GANTRY_ENCRYPTION_KEY.
+    #[arg(long, env = "GANTRY_CLOUD_REGISTRATION_TOKEN", hide_env_values = true)]
+    pub cloud_registration_token: Option<String>,
+    /// This is the hosted Gantry server: it signs in with the static client
+    /// credentials below, and any signed-in user may create an org.
+    #[arg(long, env = "GANTRY_CLOUD_PRIMARY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub cloud_primary: bool,
+    /// The hosted server's OIDC client id at Gantry Cloud.
+    #[arg(long, env = "GANTRY_CLOUD_CLIENT_ID")]
+    pub cloud_client_id: Option<String>,
+    /// The hosted server's OIDC client secret at Gantry Cloud.
+    #[arg(long, env = "GANTRY_CLOUD_CLIENT_SECRET", hide_env_values = true)]
+    pub cloud_client_secret: Option<String>,
     /// Log as JSON lines instead of human-readable text.
     #[arg(long, env = "GANTRY_LOG_JSON", default_value_t = false, action = clap::ArgAction::Set)]
     pub log_json: bool,

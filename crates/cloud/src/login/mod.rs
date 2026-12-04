@@ -1,0 +1,224 @@
+//! Signing in to the cloud: the `/login` page and each method's routes.
+//! A successful sign-in opens a browser session and returns to `return_to`
+//! (a path on the cloud, usually `/oauth/authorize?...`).
+
+mod email;
+mod github;
+mod upstream;
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use chrono::{Duration, Utc};
+use gantry_core::{Error, auth::hash_secret};
+use gantry_oidc::random_secret;
+use serde::Deserialize;
+
+use crate::{
+    Cloud, Origin,
+    accounts::{self, Verified},
+    db::db_err,
+    pages::{self, escape},
+};
+
+/// How long a person may spend at an upstream IdP.
+const LOGIN_TTL: Duration = Duration::minutes(10);
+
+pub fn router() -> Router<Arc<Cloud>> {
+    Router::new()
+        .route("/", get(home))
+        .route("/login", get(login_page))
+        .route("/logout", post(logout))
+        .route("/login/github", get(github::start))
+        .route("/login/github/callback", get(github::callback))
+        .route("/login/google", get(upstream::google))
+        .route("/login/google/callback", get(upstream::callback))
+        .route("/login/sso", post(upstream::company))
+        .route("/login/sso/callback", get(upstream::callback))
+        .route("/login/email", post(email::send))
+        .route("/login/email/verify", get(email::confirm).post(email::verify))
+}
+
+/// Only paths on the cloud itself, so a sign-in link cannot send people
+/// elsewhere.
+pub fn safe_return(return_to: Option<&str>) -> String {
+    match return_to {
+        Some(path)
+            if path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.starts_with("/\\")
+                && path.len() <= 4096
+                && !path.chars().any(char::is_control) =>
+        {
+            path.to_owned()
+        }
+        _ => "/".to_owned(),
+    }
+}
+
+/// An upstream sign-in in progress.
+pub struct LoginState {
+    pub method: String,
+    pub company_id: Option<String>,
+    pub nonce: String,
+    pub verifier: String,
+    pub return_to: String,
+}
+
+/// Records a sign-in waiting for its upstream callback; returns its state.
+pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<String> {
+    let state = random_secret();
+    let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    sqlx::query("DELETE FROM login_states WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
+    sqlx::query(
+        "INSERT INTO login_states (id, method, company_id, nonce, verifier, return_to, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(hash_secret(&state))
+    .bind(&login.method)
+    .bind(&login.company_id)
+    .bind(&login.nonce)
+    .bind(&login.verifier)
+    .bind(&login.return_to)
+    .bind(Utc::now() + LOGIN_TTL)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(state)
+}
+
+/// Takes a pending sign-in, so its state works once.
+pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+    let row: Option<(String, Option<String>, String, String, String)> = sqlx::query_as(
+        "DELETE FROM login_states WHERE id = $1 AND expires_at > now() \
+         RETURNING method, company_id, nonce, verifier, return_to",
+    )
+    .bind(hash_secret(state))
+    .fetch_optional(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    Ok(row.map(|(method, company_id, nonce, verifier, return_to)| LoginState {
+        method,
+        company_id,
+        nonce,
+        verifier,
+        return_to,
+    }))
+}
+
+/// Opens the session and goes back to where the sign-in started.
+pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    match accounts::sign_in(cloud, origin, verified).await {
+        Ok((user, cookie)) => {
+            tracing::info!(user = user.id, "signed in to the cloud");
+            let mut response = Redirect::to(return_to).into_response();
+            response.headers_mut().insert(header::SET_COOKIE, accounts::set_cookie(cloud, &cookie));
+            response
+        }
+        Err(err) => failure(err),
+    }
+}
+
+/// An error page for a sign-in that cannot go on. Internal errors are logged
+/// and not shown.
+pub fn failure(err: Error) -> Response {
+    match err {
+        Error::Invalid(message) | Error::Forbidden(message) => pages::error(StatusCode::BAD_REQUEST, &message),
+        Error::Upstream(message) => {
+            tracing::warn!(error = message, "sign-in failed upstream");
+            pages::error(StatusCode::BAD_GATEWAY, "The identity provider could not be reached. Try again.")
+        }
+        other => {
+            tracing::error!(error = %other, "sign-in failed");
+            pages::error(StatusCode::INTERNAL_SERVER_ERROR, "The sign-in could not be completed. Try again.")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct LoginParams {
+    return_to: Option<String>,
+    error: Option<String>,
+}
+
+async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginParams>) -> Response {
+    let return_to = escape(&safe_return(params.return_to.as_deref()));
+    let encoded: String =
+        url::form_urlencoded::byte_serialize(safe_return(params.return_to.as_deref()).as_bytes()).collect();
+    let mut body = String::new();
+    if let Some(error) = &params.error {
+        body.push_str(&format!(r#"<p class="alert" role="alert">{}</p>"#, escape(error)));
+    }
+    body.push_str(r#"<div class="card">"#);
+    let mut providers = String::new();
+    if cloud.config.github.is_some() {
+        providers.push_str(&format!(
+            r#"<a class="button" href="/login/github?return_to={encoded}">Continue with GitHub</a>"#
+        ));
+    }
+    if cloud.config.google.is_some() {
+        providers.push_str(&format!(
+            r#"<a class="button" href="/login/google?return_to={encoded}">Continue with Google</a>"#
+        ));
+    }
+    if !providers.is_empty() {
+        body.push_str(&providers);
+        body.push_str(r#"<div class="or" aria-hidden="true">or</div>"#);
+    }
+    body.push_str(&format!(
+        r#"<form method="post" action="/login/email">
+<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="email" required aria-describedby="email-hint">
+<p class="hint" id="email-hint">We'll send you a link to sign in.</p>
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button primary" type="submit">Email me a sign-in link</button>
+</form>
+<div class="or" aria-hidden="true">or</div>
+<form method="post" action="/login/sso">
+<label for="sso-email">Work email</label>
+<input id="sso-email" name="email" type="email" autocomplete="email" required aria-describedby="sso-hint">
+<p class="hint" id="sso-hint">For companies that sign in with their own identity provider.</p>
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button" type="submit">Continue with company SSO</button>
+</form>
+</div>"#
+    ));
+    pages::page(StatusCode::OK, "Sign in", "Sign in to Gantry", Some("One account for every Gantry registry"), &body)
+}
+
+/// Signed in: who, and a way out. Signed out: the sign-in page.
+async fn home(State(cloud): State<Arc<Cloud>>, headers: HeaderMap) -> Response {
+    match accounts::session(&cloud, &headers).await {
+        Ok(Some(session)) => {
+            let body = format!(
+                r#"<div class="card"><p class="hint" role="status">Signed in as <strong>{}</strong>.</p>
+<form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form></div>"#,
+                escape(&session.user.email)
+            );
+            pages::page(StatusCode::OK, "Signed in", "You're signed in", None, &body)
+        }
+        Ok(None) => Redirect::to("/login").into_response(),
+        Err(err) => failure(err),
+    }
+}
+
+async fn logout(State(cloud): State<Arc<Cloud>>, origin: Origin, headers: HeaderMap) -> Response {
+    if !accounts::same_site(&cloud, &headers) {
+        return pages::error(StatusCode::FORBIDDEN, "Sign out from the Gantry Cloud page.");
+    }
+    if let Ok(Some(session)) = accounts::session(&cloud, &headers).await
+        && let Err(err) = accounts::end_session(&cloud, &session, &origin).await
+    {
+        return failure(err);
+    }
+    let mut response = Redirect::to("/login").into_response();
+    response.headers_mut().insert(header::SET_COOKIE, accounts::set_cookie(&cloud, ""));
+    response
+}
