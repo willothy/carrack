@@ -899,43 +899,69 @@ impl MetaStore for TursoMeta {
     }
 
     async fn list_audit(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>> {
-        let mut sql = format!("SELECT {} FROM audit_events WHERE chain = ?", rows::AUDIT_COLS);
+        let mut filter = String::from("chain = ?");
         let mut params = params![query.org_id.as_deref().unwrap_or("")];
         if let Some(before) = query.before {
-            sql.push_str(" AND seq < ?");
+            filter.push_str(" AND seq < ?");
             params.push(Value::from(before));
         }
         if let Some(after) = query.after {
-            sql.push_str(" AND seq > ?");
+            filter.push_str(" AND seq > ?");
             params.push(Value::from(after));
         }
         if let Some(action) = &query.action {
-            sql.push_str(" AND action = ?");
+            filter.push_str(" AND action = ?");
             params.push(Value::from(action.clone()));
         }
         for (column, prefix) in [("action", &query.action_prefix), ("target", &query.target_prefix)] {
             let Some(prefix) = prefix.as_deref().filter(|p| !p.is_empty()) else { continue };
-            sql.push_str(&format!(" AND {column} >= ?"));
+            filter.push_str(&format!(" AND {column} >= ?"));
             params.push(Value::from(prefix.to_owned()));
             if let Some(end) = prefix_end(prefix) {
-                sql.push_str(&format!(" AND {column} < ?"));
+                filter.push_str(&format!(" AND {column} < ?"));
                 params.push(Value::from(end));
             }
         }
-        if let Some(actor) = &query.actor {
-            sql.push_str(" AND (actor_id = ? OR actor_name = ?)");
-            params.extend(params![actor.clone(), actor.clone()]);
-        }
         if let Some(since) = query.since {
-            sql.push_str(" AND at >= ?");
+            filter.push_str(" AND at >= ?");
             params.push(Value::from(since.timestamp_millis()));
         }
         if let Some(until) = query.until {
-            sql.push_str(" AND at < ?");
+            filter.push_str(" AND at < ?");
             params.push(Value::from(until.timestamp_millis()));
         }
-        sql.push_str(if query.ascending { " ORDER BY seq ASC LIMIT ?" } else { " ORDER BY seq DESC LIMIT ?" });
-        params.push(Value::from(query.limit as i64));
+        let order = if query.ascending { "ORDER BY seq ASC LIMIT ?" } else { "ORDER BY seq DESC LIMIT ?" };
+        let limit = Value::from(query.limit as i64);
+        let cols = rows::AUDIT_COLS;
+        // Turso's planner prefers the index that yields seq order over one that
+        // narrows a range, so the selective filters name their index.
+        let sql = match &query.actor {
+            // One ordered scan per actor column, each stopping at the limit.
+            Some(actor) => {
+                let (mut sides, mut all) = (Vec::new(), Vec::new());
+                for column in ["actor_id", "actor_name"] {
+                    sides.push(format!(
+                        "SELECT {cols} FROM (SELECT {cols} FROM audit_events WHERE {filter} AND {column} = ? {order})"
+                    ));
+                    all.extend(params.iter().cloned());
+                    all.extend(params![actor.clone(), limit.clone()]);
+                }
+                all.push(limit);
+                params = all;
+                format!("{} {order}", sides.join(" UNION "))
+            }
+            None => {
+                let index = if query.target_prefix.as_deref().is_some_and(|p| !p.is_empty()) {
+                    " INDEXED BY audit_events_by_target"
+                } else if query.action_prefix.as_deref().is_some_and(|p| !p.is_empty()) {
+                    " INDEXED BY audit_events_by_action"
+                } else {
+                    ""
+                };
+                params.push(limit);
+                format!("SELECT {cols} FROM audit_events{index} WHERE {filter} {order}")
+            }
+        };
         self.read_all(&sql, params, rows::audit_event).await
     }
 
