@@ -82,6 +82,7 @@ macro_rules! suite {
             invitations_accept_once,
             org_domains_replace,
             cloud_link_replaces,
+            orgs_are_created_with_their_admin,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {

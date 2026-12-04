@@ -475,6 +475,34 @@ impl MetaStore for TursoMeta {
         Ok(())
     }
 
+    async fn create_org_with_admin(
+        &self,
+        org: &Org,
+        user_id: &str,
+        org_audit: &AuditRecord,
+        member_audit: &AuditRecord,
+    ) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "INSERT INTO orgs (id, slug, name, created_at) VALUES (?, ?, ?, ?)",
+            params![org.id.clone(), org.slug.clone(), org.name.clone(), org.created_at.timestamp_millis()],
+        )
+        .await
+        .map_err(|e| match db_err(e) {
+            Error::Conflict(_) => Error::conflict(format!("org {} already exists", org.slug)),
+            e => e,
+        })?;
+        insert_audit(&tx, org_audit).await?;
+        tx.execute(
+            "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+            params![org.id.clone(), user_id, Role::Admin.as_str(), org.created_at.timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, member_audit).await?;
+        tx.commit().await
+    }
+
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>> {
         self.read_one(&format!("SELECT {} FROM orgs WHERE slug = ?", rows::ORG_COLS), params![slug], rows::org).await
     }

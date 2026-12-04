@@ -4,9 +4,8 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use gantry_core::{Error, identity::Role, model::Org};
+use gantry_core::{Error, model::Org};
 use serde::Deserialize;
-use serde_json::json;
 
 use super::{ApiState, auth::Auth, error::ApiError, member_org};
 
@@ -59,11 +58,7 @@ async fn create(
     let Some(creator) = creator else {
         return Err(Error::forbidden("creating orgs needs an instance administrator token").into());
     };
-    let user = creator.user.clone();
-    let org = state.gantry.create_org(&ctx, &body.slug, body.name).await?;
-    let details = json!({ "email": user.email, "role": Role::Admin, "source": "org.create" });
-    let audit = ctx.audit(Some(&org.id), "member.add", &user.id, details);
-    state.gantry.meta.set_membership(&org.id, &user.id, Role::Admin, &audit).await?;
+    let org = state.gantry.create_org_with_admin(&ctx, &body.slug, body.name, &creator.user).await?;
     Ok((StatusCode::CREATED, Json(org)))
 }
 

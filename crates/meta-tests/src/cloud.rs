@@ -139,3 +139,46 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
     assert_eq!((stored.token_hash.as_str(), stored.client_id.as_str(), stored.dashboard_origin), ("h2", "c2", None));
     assert_eq!(actions(&events(meta, None).await).iter().filter(|a| **a == "cloud.register").count(), 2);
 }
+
+/// An org created with its admin exists only with them: a taken slug or an
+/// unknown user leaves nothing behind.
+pub async fn orgs_are_created_with_their_admin(meta: &dyn MetaStore) {
+    let existing = org(meta, "acme").await;
+    let ada = user(meta, &existing, "ada@acme.dev").await;
+    let fresh = |slug: &str| gantry_core::model::Org {
+        id: new_id(),
+        slug: slug.into(),
+        name: slug.to_uppercase(),
+        created_at: Utc::now(),
+    };
+    let beta = fresh("beta");
+    let created = meta
+        .create_org_with_admin(&beta, &ada.id, &audit(None, "org.create"), &audit(Some(&beta.id), "member.add"))
+        .await;
+    created.unwrap();
+    assert_eq!(meta.org_by_slug("beta").await.unwrap().unwrap().id, beta.id);
+    assert_eq!(meta.membership(&beta.id, &ada.id).await.unwrap().unwrap().role, Role::Admin);
+    assert_eq!(actions(&events(meta, Some(&beta.id)).await), ["member.add"]);
+
+    let taken = fresh("beta");
+    let refused = meta
+        .create_org_with_admin(&taken, &ada.id, &audit(None, "org.create"), &audit(Some(&taken.id), "member.add"))
+        .await;
+    assert!(matches!(refused, Err(Error::Conflict(_))));
+    assert!(meta.org_by_id(&taken.id).await.unwrap().is_none());
+
+    let orphan = fresh("gamma");
+    let failed = meta
+        .create_org_with_admin(
+            &orphan,
+            "no-such-user",
+            &audit(None, "org.create"),
+            &audit(Some(&orphan.id), "member.add"),
+        )
+        .await;
+    assert!(failed.is_err());
+    assert!(meta.org_by_slug("gamma").await.unwrap().is_none(), "the org is not created without its admin");
+    assert!(events(meta, Some(&orphan.id)).await.is_empty());
+    let instance = actions(&events(meta, None).await).iter().filter(|a| **a == "org.create").count();
+    assert_eq!(instance, 2, "only acme and beta were recorded");
+}

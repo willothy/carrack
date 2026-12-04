@@ -251,6 +251,38 @@ impl MetaStore for PostgresMeta {
         Ok(())
     }
 
+    async fn create_org_with_admin(
+        &self,
+        org: &Org,
+        user_id: &str,
+        org_audit: &AuditRecord,
+        member_audit: &AuditRecord,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query("INSERT INTO orgs (id, slug, name, created_at) VALUES ($1, $2, $3, $4)")
+            .bind(&org.id)
+            .bind(&org.slug)
+            .bind(&org.name)
+            .bind(org.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| match db_err(e) {
+                Error::Conflict(_) => Error::conflict(format!("org {} already exists", org.slug)),
+                e => e,
+            })?;
+        insert_audit(&mut tx, org_audit).await?;
+        sqlx::query("INSERT INTO org_members (org_id, user_id, role, created_at) VALUES ($1, $2, $3, $4)")
+            .bind(&org.id)
+            .bind(user_id)
+            .bind(Role::Admin.as_str())
+            .bind(org.created_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        insert_audit(&mut tx, member_audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>> {
         let sql = concat!("SELECT ", org_cols!(), " FROM orgs WHERE slug = $1");
         sqlx::query_as(sql).bind(slug).fetch_optional(&self.pool).await.map_err(db_err)?.map(rows::org).transpose()

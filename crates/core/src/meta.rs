@@ -24,6 +24,17 @@ use crate::{
 #[async_trait]
 pub trait MetaStore: Send + Sync + 'static {
     async fn create_org(&self, org: &Org, audit: &AuditRecord) -> Result<()>;
+    /// Creates an org and makes `user_id` its administrator in one
+    /// transaction, so the org never exists without them. `org_audit` goes to
+    /// the instance chain, `member_audit` to the new org's. Fails with
+    /// `Error::Conflict`, changing nothing, when the slug is taken.
+    async fn create_org_with_admin(
+        &self,
+        org: &Org,
+        user_id: &str,
+        org_audit: &AuditRecord,
+        member_audit: &AuditRecord,
+    ) -> Result<()>;
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>>;
     async fn org_by_id(&self, id: &str) -> Result<Option<Org>>;
     async fn list_orgs(&self) -> Result<Vec<Org>>;
