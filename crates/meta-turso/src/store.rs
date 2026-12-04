@@ -17,7 +17,8 @@ use gantry_core::{
         UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, new_id},
+    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
+    search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
 };
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
@@ -34,6 +35,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_identity.sql")),
     (3, include_str!("../migrations/0003_gc.sql")),
+    (4, include_str!("../migrations/0004_search.sql")),
 ];
 const READERS: usize = 4;
 
@@ -108,8 +110,8 @@ async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
     let id = new_id();
     let at = Utc::now();
     let hash = chain_hash(&prev, &id, at, record);
-    conn.execute("INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    conn.execute("INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash, \
+         actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             id,
             at.timestamp_millis(),
@@ -123,16 +125,20 @@ async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
             record.user_agent.clone(),
             prev,
             hash,
+            record.actor.id.clone(),
+            record.actor.name.clone(),
         ]).await.map_err(db_err)?;
     Ok(())
 }
 
+/// Creates the package if needed, with its folded name and name grams.
 async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> Result<Package> {
     let at = Utc::now().timestamp_millis();
+    let folded = fold_name(name);
     conn.execute(
-        "INSERT INTO packages (id, registry_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) \
+        "INSERT INTO packages (id, registry_id, name, folded_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) \
          ON CONFLICT (registry_id, name) DO UPDATE SET updated_at = excluded.updated_at",
-        params![new_id(), registry_id, name, at, at],
+        params![new_id(), registry_id, name, folded.clone(), at, at],
     )
     .await
     .map_err(db_err)?;
@@ -142,7 +148,19 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
         .into_iter()
         .next()
         .ok_or_else(|| Error::internal("package vanished"))?;
-    rows::package(&row)
+    let package = rows::package(&row)?;
+    // Only a new package has never been updated; repeating this for one
+    // created within the same millisecond inserts nothing.
+    if package.created_at == package.updated_at {
+        let grams = name_grams(&folded);
+        let sql = format!(
+            "INSERT INTO package_grams (gram, registry_id, package_id) VALUES {} ON CONFLICT DO NOTHING",
+            vec!["(?, ?, ?)"; grams.len()].join(", ")
+        );
+        let params = grams.into_iter().flat_map(|g| params![g, registry_id, package.id.clone()]).collect::<Vec<_>>();
+        conn.execute(&sql, params).await.map_err(db_err)?;
+    }
+    Ok(package)
 }
 
 async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Result<Option<Version>> {
@@ -431,10 +449,10 @@ impl MetaStore for TursoMeta {
     async fn package_by_folded_name(&self, registry_id: &str, name: &str) -> Result<Option<Package>> {
         self.read_one(
             &format!(
-                "SELECT {} FROM packages WHERE registry_id = ? AND replace(lower(name), '-', '_') = replace(lower(?), '-', '_')",
+                "SELECT {} FROM packages WHERE registry_id = ? AND folded_name = ? ORDER BY name LIMIT 1",
                 rows::PACKAGE_COLS
             ),
-            params![registry_id, name],
+            params![registry_id, fold_name(name)],
             rows::package,
         )
         .await
@@ -448,6 +466,90 @@ impl MetaStore for TursoMeta {
             ),
             params![registry_id, after.unwrap_or(""), limit as i64],
             rows::package,
+        )
+        .await
+    }
+
+    async fn search_packages(
+        &self,
+        registry_ids: &[String],
+        text: &str,
+        after: Option<&PackageCursor>,
+        limit: usize,
+    ) -> Result<Vec<Package>> {
+        let folded = fold_name(text);
+        if folded.is_empty() || registry_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let registries = placeholders(registry_ids.len());
+        let registry_params = || registry_ids.iter().cloned().map(Value::from);
+        let conn = self.reader().await;
+        let (gram_filter, mut params) = match GramLookup::new(&folded) {
+            GramLookup::Trigrams(grams) => {
+                // Drive the lookup from the trigram with the fewest packages,
+                // counting each at most up to a bound.
+                let mut best = (usize::MAX, String::new());
+                for gram in grams {
+                    let sql = format!(
+                        "SELECT count(*) FROM (SELECT 1 FROM package_grams WHERE gram = ? AND registry_id IN ({registries}) LIMIT 1000)"
+                    );
+                    let mut params = params![gram.clone()];
+                    params.extend(registry_params());
+                    let count = match query(&conn, &sql, params).await?.first() {
+                        Some(row) => rows::int(row, 0)? as usize,
+                        None => 0,
+                    };
+                    if count < best.0 {
+                        best = (count, gram);
+                    }
+                }
+                ("g.gram = ?".to_owned(), params![best.1])
+            }
+            GramLookup::Prefix(start, Some(end)) => ("g.gram >= ? AND g.gram < ?".to_owned(), params![start, end]),
+            GramLookup::Prefix(start, None) => ("g.gram >= ?".to_owned(), params![start]),
+        };
+        let mut sql = format!(
+            "SELECT DISTINCT p.id, p.registry_id, p.name, p.created_at, p.updated_at \
+             FROM package_grams g JOIN packages p ON p.id = g.package_id \
+             WHERE {gram_filter} AND g.registry_id IN ({registries}) AND instr(p.folded_name, ?) > 0"
+        );
+        params.extend(registry_params());
+        params.push(Value::from(folded));
+        if let Some(after) = after {
+            sql.push_str(" AND (p.name > ? OR (p.name = ? AND p.id > ?))");
+            params.extend(params![after.name.clone(), after.name.clone(), after.id.clone()]);
+        }
+        sql.push_str(" ORDER BY p.name, p.id LIMIT ?");
+        params.push(Value::from(limit as i64));
+        query(&conn, &sql, params).await?.iter().map(rows::package).collect()
+    }
+
+    async fn latest_versions(&self, package_ids: &[String]) -> Result<Vec<Version>> {
+        if package_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read_all(
+            &format!(
+                "SELECT {} FROM versions v WHERE v.package_id IN ({}) AND v.id = (SELECT l.id FROM versions l \
+                 WHERE l.package_id = v.package_id ORDER BY l.created_at DESC, l.id DESC LIMIT 1)",
+                rows::VERSION_COLS,
+                placeholders(package_ids.len())
+            ),
+            package_ids.iter().cloned().map(Value::from).collect(),
+            rows::version,
+        )
+        .await
+    }
+
+    async fn version_blobs(&self, package_id: &str) -> Result<Vec<VersionBlob>> {
+        self.read_all(
+            "SELECT r.version_id, r.kind, r.digest, b.size, pb.media_type FROM versions v \
+             JOIN version_refs r ON r.version_id = v.id \
+             LEFT JOIN blobs b ON b.digest = r.digest \
+             LEFT JOIN package_blobs pb ON pb.package_id = v.package_id AND pb.digest = r.digest \
+             WHERE v.package_id = ?",
+            params![package_id],
+            rows::version_blob,
         )
         .await
     }
@@ -810,6 +912,27 @@ impl MetaStore for TursoMeta {
         if let Some(action) = &query.action {
             sql.push_str(" AND action = ?");
             params.push(Value::from(action.clone()));
+        }
+        for (column, prefix) in [("action", &query.action_prefix), ("target", &query.target_prefix)] {
+            let Some(prefix) = prefix.as_deref().filter(|p| !p.is_empty()) else { continue };
+            sql.push_str(&format!(" AND {column} >= ?"));
+            params.push(Value::from(prefix.to_owned()));
+            if let Some(end) = prefix_end(prefix) {
+                sql.push_str(&format!(" AND {column} < ?"));
+                params.push(Value::from(end));
+            }
+        }
+        if let Some(actor) = &query.actor {
+            sql.push_str(" AND (actor_id = ? OR actor_name = ?)");
+            params.extend(params![actor.clone(), actor.clone()]);
+        }
+        if let Some(since) = query.since {
+            sql.push_str(" AND at >= ?");
+            params.push(Value::from(since.timestamp_millis()));
+        }
+        if let Some(until) = query.until {
+            sql.push_str(" AND at < ?");
+            params.push(Value::from(until.timestamp_millis()));
         }
         sql.push_str(if query.ascending { " ORDER BY seq ASC LIMIT ?" } else { " ORDER BY seq DESC LIMIT ?" });
         params.push(Value::from(query.limit as i64));

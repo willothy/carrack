@@ -16,6 +16,7 @@ pub mod gc;
 pub mod identity;
 pub mod meta;
 pub mod model;
+pub mod search;
 pub mod service;
 
 pub use digest::Digest;

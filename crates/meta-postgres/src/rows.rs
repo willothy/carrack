@@ -8,7 +8,7 @@ use gantry_core::{
     auth::{Grant, Token},
     gc::{BlobCandidate, GcRun, GcStats},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User},
-    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionBlob, VersionRef},
 };
 use ipnet::IpNet;
 use serde_json::Value;
@@ -386,6 +386,14 @@ pub fn version_ref(kind: &str, digest: &str) -> Result<VersionRef> {
         other => return Err(Error::Database(format!("unknown ref kind {other:?}"))),
     };
     Ok(VersionRef { kind, digest: digest.parse()? })
+}
+
+/// `version_id, kind, digest, size, media_type`.
+pub type VersionBlobRow = (String, String, String, Option<i64>, Option<String>);
+
+pub fn version_blob((version_id, kind, digest, size, media_type): VersionBlobRow) -> Result<VersionBlob> {
+    let VersionRef { kind, digest } = version_ref(&kind, &digest)?;
+    Ok(VersionBlob { version_id, kind, digest, size, media_type })
 }
 
 macro_rules! gc_run_cols {
