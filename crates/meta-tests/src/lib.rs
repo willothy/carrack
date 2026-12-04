@@ -1,0 +1,63 @@
+//! The behavioral contract of `MetaStore`, run against every backend.
+//!
+//! Each case is an async function taking a fresh, empty store. [`suite!`]
+//! expands to one `#[tokio::test]` per case for a backend's fixture, so a
+//! new backend runs the whole contract with one line, and a new trait method
+//! gets its cases here rather than in one backend's crate.
+//!
+//! The Postgres fixture needs `GANTRY_TEST_POSTGRES_URL`; without it the
+//! Postgres cases pass without running and say so on stderr.
+
+mod audit;
+pub mod fixtures;
+mod identity;
+mod orgs;
+mod packages;
+mod sso;
+mod support;
+mod tokens;
+
+pub use self::{audit::*, identity::*, orgs::*, packages::*, sso::*, tokens::*};
+
+/// Expands to one test per case. `$open` names an async function returning
+/// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
+/// skips the case.
+#[macro_export]
+macro_rules! suite {
+    ($open:path) => {
+        $crate::suite!(@cases $open;
+            orgs_and_registries,
+            deleting_a_registry_cascades,
+            publish_tags_and_cascades,
+            tags_and_packages_list_in_byte_order,
+            deleting_a_package_cascades,
+            folded_package_names,
+            referrers_and_blobs,
+            version_metadata_updates,
+            yanking_is_audited_once,
+            uploads_round_trip,
+            audit_chains_are_per_org,
+            audit_pages_and_filters,
+            concurrent_audit_appends_keep_one_chain,
+            unchanged_writes_are_not_audited,
+            tokens_round_trip,
+            secrets_are_stable,
+            users_memberships_and_teams,
+            teams_update_and_cascade,
+            sso_connections_replace,
+            sso_states_and_codes_are_single_use,
+            concurrent_takes_redeem_once,
+            trust_policies_are_scoped_to_their_org,
+        );
+    };
+    (@cases $open:path; $($case:ident),* $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $case() {
+                if let Some((_guard, meta)) = $open().await {
+                    $crate::$case(&meta).await;
+                }
+            }
+        )*
+    };
+}

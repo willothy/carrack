@@ -1327,6 +1327,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "gantry-meta-tests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "gantry-core",
+ "gantry-meta-postgres",
+ "gantry-meta-turso",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "gantry-meta-turso"
 version = "0.1.0"
 dependencies = [
@@ -1336,7 +1351,6 @@ dependencies = [
  "ipnet",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tracing",
  "turso",

@@ -13,6 +13,7 @@ rust-version = "1.88"
 gantry-cargo = { path = "crates/cargo" }
 gantry-core = { path = "crates/core" }
 gantry-meta-postgres = { path = "crates/meta-postgres" }
+gantry-meta-tests = { path = "crates/meta-tests" }
 gantry-meta-turso = { path = "crates/meta-turso" }
 gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
