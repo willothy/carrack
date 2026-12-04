@@ -11,7 +11,7 @@ use chrono::Utc;
 use gantry_core::{
     Error,
     auth::Grant,
-    identity::{Team, TeamMember, TeamSource},
+    identity::{Team, TeamMember, TeamSource, User},
     model::{new_id, validate_slug},
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -30,7 +30,15 @@ pub(super) fn routes() -> Router<ApiState> {
 struct TeamView {
     #[serde(flatten)]
     team: Team,
-    members: Vec<TeamMember>,
+    members: Vec<TeamMemberView>,
+}
+
+/// A user, plus how they joined the team.
+#[derive(Serialize)]
+struct TeamMemberView {
+    #[serde(flatten)]
+    user: User,
+    source: TeamSource,
 }
 
 async fn list(
@@ -93,6 +101,7 @@ async fn show(
     let org = member_org(&state, &ctx, &org, false).await?;
     let team = find(&state, &org.id, &team).await?;
     let members = state.gantry.meta.team_members(&team.id).await?;
+    let members = members.into_iter().map(|m: TeamMember| TeamMemberView { user: m.user, source: m.source }).collect();
     Ok(Json(TeamView { team, members }))
 }
 

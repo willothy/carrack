@@ -429,10 +429,7 @@ async fn sign_in_provisions_users_and_syncs_teams() {
     assert_eq!(me["session"]["org"]["slug"], "acme");
 
     let (_, platform) = h.api(Method::GET, "/api/v1/orgs/acme/teams/platform", &session, None).await;
-    assert_eq!(
-        (&platform["members"][0]["user"]["id"], &platform["members"][0]["source"]),
-        (&json!(user_id), &json!("idp"))
-    );
+    assert_eq!((&platform["members"][0]["id"], &platform["members"][0]["source"]), (&json!(user_id), &json!("idp")));
     let (status, _) = h.api(Method::POST, "/api/v1/orgs/acme/teams", &session, Some(json!({ "slug": "x" }))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "members cannot administer teams");
 
