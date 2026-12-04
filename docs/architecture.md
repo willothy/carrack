@@ -7,12 +7,16 @@ lives in object storage; transactional metadata lives in an embedded Turso datab
 flowchart LR
   clients[docker / npm / cargo] --> formats
   dashboard[Dashboard] --> api[Management API]
+  dashboard --> signin
+  ci[CI jobs] --> signin
   subgraph gantry[gantry container]
     formats[Format routers: OCI, npm, cargo] --> core
     api --> core[gantry-core: model, auth, audit]
+    signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Turso metadata)]
     core --> blobs[Blob store]
   end
+  signin --> idp[(OIDC providers)]
   blobs --> bucket[(Object storage)]
 ```
 
@@ -25,7 +29,8 @@ flowchart LR
 | `gantry-oci` | OCI Distribution v1.1 |
 | `gantry-npm` | The npm registry protocol |
 | `gantry-cargo` | Cargo sparse registry and web API |
-| `gantry-server` | The `gantry` binary, configuration, and the `/api/v1` management API |
+| `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
+| `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, and `/auth` sign-in |
 
 Formats are crates implementing `Format`, registered in `gantry_server::app`.
 
@@ -63,15 +68,89 @@ deployments.
 
 ## Authentication and authorization
 
-- **API tokens** look like `gty_<id>_<secret>`. Only a SHA-256 of the secret is stored. A token belongs to an
-  org (or is an instance token) and carries **grants**: registry glob, package glob, and actions (`read`,
-  `write`, `delete`, `admin`). `admin` on all registries makes an org administrator. Tokens can expire and
-  be limited to CIDR ranges, and every use is checked against revocation.
-- **Session tokens** (`gts_…`) are short-lived HMAC-signed tokens minted for protocol handshakes such as OCI's
-  bearer flow. They reference the API token that minted them, so revoking it revokes its sessions.
-- Formats accept `Bearer`, `Basic` (the token as password), or a bare token header (cargo's style).
-- Planned: OIDC sign-in for people with IdP group to team mapping, and trusted publishing that exchanges a CI
-  provider's OIDC token for a short-lived Gantry token.
+Every credential is a row in the `tokens` table, so revocation, expiry, last use, and auditing work the same for
+all of them. Every check goes through `Principal::can` and `Principal::is_org_admin`, which formats already call,
+so OCI, npm, and cargo accept every kind of credential without knowing which one they got.
+
+| Credential | Looks like | Acts with |
+| --- | --- | --- |
+| API token | `gty_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
+| User-bound API token | `gty_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
+| User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it; 12 hours |
+| Trusted publishing token | `gty_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
+| Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake) |
+
+- **Grants** are a registry glob, a package glob, and actions (`read`, `write`, `delete`, `admin`). `admin` on
+  all registries makes an org administrator. Only a SHA-256 of a token's secret is stored. Tokens can expire and
+  be limited to CIDR ranges.
+- **Users** come from SSO. A user is keyed by their IdP's `(issuer, subject)`, never by email, so a user at one
+  IdP cannot claim another's account by sharing an address.
+- **Org roles**: `admin` administers the whole org; `member` gets only what their **teams** grant. Teams carry
+  grants in the token shape. A team with an `idp_group` follows the IdP's groups claim: each sign-in adds the
+  user to the teams of groups they are in and removes them from teams of groups they left. Members an
+  administrator adds by hand are never removed by a sign-in.
+- **User-bound tokens**: members create tokens bound to themselves; administrators may also create org-owned
+  tokens (`"user_bound": false`). A bound token's effective permission is the intersection of its grants and
+  its owner's role and team grants, loaded on every request, so it never exceeds its owner and loses access the
+  moment they leave a team or the org.
+- **Sessions are org-scoped**: a session acts only in the org whose SSO connection issued it, so each org's IdP
+  and domain rules govern access to that org. `GET /api/v1/me` lists all of the user's orgs and names the
+  session's org.
+- Formats accept `Bearer`, `Basic` (the credential as password), or a bare token header (cargo's style), so
+  `docker login`, `.npmrc`, and cargo credentials take sessions and user-bound tokens as they take any token.
+
+### SSO
+
+Each org has at most one OIDC connection (issuer, client id and secret, scopes, an optional groups claim,
+allowed email domains, and the role new users get). The client secret is encrypted with AES-256-GCM under
+`GANTRY_ENCRYPTION_KEY`, bound to the org id, and never returned. The dashboard and Gantry each run PKCE: the
+dashboard proves it started the sign-in it redeems, and Gantry proves the same to the IdP.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant D as Dashboard
+  participant G as Gantry
+  participant I as IdP
+  D->>B: redirect to /auth/{org}/login?redirect_uri&state&code_challenge
+  B->>G: GET /auth/{org}/login
+  G->>G: check redirect_uri against GANTRY_DASHBOARD_ORIGINS, store state, nonce, PKCE verifier
+  G->>B: redirect to the IdP (state, nonce, S256 challenge)
+  B->>I: sign in
+  I->>B: redirect to /auth/callback?code&state
+  B->>G: GET /auth/callback
+  G->>I: redeem code with client secret and PKCE verifier
+  G->>G: verify ID token, provision user, sync teams, issue a 60 s one-time code
+  G->>B: redirect to redirect_uri?code&state
+  D->>G: POST /auth/token {code, code_verifier}
+  G->>D: {token: gtu_…, expires_at, user}
+```
+
+- ID tokens are verified against the issuer's published keys (signature with asymmetric algorithms only, `iss`,
+  `aud`, `exp`, `nbf`, `iat`, and the sign-in's `nonce`, with 60 s of clock skew). The user's email must be
+  verified by the IdP and, when the connection lists allowed domains, in one of them.
+- Discovery documents and key sets are cached for 15 minutes per issuer. A token signed with an unknown key id
+  refetches the key set at once (the IdP rotated keys), then at most every 30 s.
+- Sign-in states expire after 10 minutes and codes after 60 seconds; both are stored hashed and are single-use.
+  Failures after the redirect URI is known go back to the dashboard as `?error=…&error_description=…&state=…`.
+- `gantry-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
+  the routes and provisioning.
+
+### Trusted publishing
+
+A **trust policy** says which CI workloads may publish: an issuer, an audience (the public URL unless set), and
+claim globs that must all match (for GitHub Actions, `repository`, `ref`, `workflow_ref`, `environment`; for
+GitLab, `project_path`, `ref`). A policy must narrow at least one claim to something more specific than `*`.
+`POST /auth/oidc/exchange {org, token}` reads the token's `iss` only to pick that org's policies for the issuer,
+verifies the token against the issuer's keys and each policy's audience, and mints a short-lived token with the
+first matching policy's grants. The audit event names the workload (subject and issuer) and the claims matched.
+
+### Audit actors
+
+Events done with a session or a user-bound token name the user (`kind: user`, the user id and email) and the
+credential they used; trusted publishing exchanges name the workload (`kind: workload`). Logins, logouts,
+provisioning, membership and team changes (including IdP syncs), SSO configuration, trust policies, and token
+exchanges are all audited.
 
 ## Audit log
 
@@ -125,19 +204,28 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 
 ## Management API
 
-All under `/api/v1`, authenticated with an API token:
+All under `/api/v1`, authenticated with an API token or a session. Browsers on `GANTRY_DASHBOARD_ORIGINS` may call
+it (and `/auth`) cross-origin.
 
 - `GET /me`, `GET|POST /orgs`, `GET /orgs/{org}`
 - `GET|POST /orgs/{org}/registries`, `GET|DELETE /orgs/{org}/registries/{registry}`
 - `GET /orgs/{org}/registries/{registry}/packages`, then `/{package}` (URL-encode slashes), `/versions`,
   `/versions/{version}`, `/tags`
-- `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}`
+- `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
+- `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
+- `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
+  `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
+- `GET|PUT|DELETE /orgs/{org}/sso`
+- `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
 - `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`
+
+Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
+`GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
 ## Roadmap
 
-1. Core, Turso metadata, OCI, management API (this phase)
+1. Core, Turso metadata, OCI, management API
 2. npm and cargo formats
-3. OIDC SSO, teams and roles, trusted publishing
+3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
 5. Upstream caching proxies, retention and garbage collection, SCIM, SAML, webhooks
