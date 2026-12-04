@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Runs a local Gantry for dashboard development and seeds it once with OCI, npm, and cargo packages published by
+# the real docker, npm, and cargo CLIs, following the flows in scripts/*-e2e.sh. State lives in dashboard/.gantry
+# (delete it to reseed). The org admin token for signing in is written to dashboard/.gantry/admin-token.
+# Needs a built gantry (cargo build -p gantry-server), docker, node, cargo, and jq.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$here/.." && pwd)
+gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+port=${GANTRY_DEV_PORT:-5480}
+state=${GANTRY_DEV_DIR:-$here/.gantry}
+base="http://localhost:$port"
+host="localhost:$port"
+
+mkdir -p "$state"
+[ -f "$state/bootstrap-token" ] || "$gantry" token generate >"$state/bootstrap-token"
+token=$(cat "$state/bootstrap-token")
+
+GANTRY_DATA_DIR="$state/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
+  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme "$gantry" &
+server=$!
+trap 'kill "$server" 2>/dev/null || true' EXIT
+for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
+
+api() {
+  curl -sf -X "$1" "$base/api/v1$2" -H "Authorization: Bearer $token" -H 'content-type: application/json' ${3:+-d "$3"}
+}
+step() { printf '\n== %s\n' "$*"; }
+
+seed_oci() {
+  step "OCI: build tiny images and push them with docker"
+  export DOCKER_CONFIG="$state/docker"
+  mkdir -p "$DOCKER_CONFIG"
+  echo "$writer" | docker login "$host" -u seed --password-stdin
+  image() {
+    local ref=$1 content=$2 dir
+    dir=$(mktemp -d)
+    echo "$content" >"$dir/release.txt"
+    printf 'FROM scratch\nCOPY release.txt /release.txt\nLABEL org.opencontainers.image.description="%s"\n' "$content" >"$dir/Dockerfile"
+    docker build -q -t "$host/acme/$ref" "$dir" >/dev/null
+    docker push -q "$host/acme/$ref"
+    rm -rf "$dir"
+  }
+  image containers/api:v1.0.0 "api 1.0.0"
+  image containers/api:v1.1.0 "api 1.1.0"
+  docker tag "$host/acme/containers/api:v1.1.0" "$host/acme/containers/api:latest"
+  docker push -q "$host/acme/containers/api:latest"
+  image containers/team/worker:2026.12.1 "worker 2026.12.1"
+  image containers/team/worker:2026.12.2 "worker 2026.12.2"
+  image base-images/runtime:3 "runtime 3"
+}
+
+seed_npm() {
+  step "npm: publish, dist-tag, and deprecate with npm"
+  local npmrc="$state/npmrc" src
+  printf 'registry=%s/npm/acme/js/\n//%s/npm/acme/js/:_authToken=%s\n' "$base" "$host" "$writer" >"$npmrc"
+  export npm_config_userconfig="$npmrc" npm_config_cache="$state/npm-cache"
+  export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
+  publish() {
+    src=$(mktemp -d)
+    printf '{"name":"%s","version":"%s","main":"index.js","description":"%s","license":"MIT"}\n' "$1" "$2" "$3" >"$src/package.json"
+    echo "module.exports = () => \"$1 $2\";" >"$src/index.js"
+    (cd "$src" && npm publish "${@:4}" >/dev/null)
+    rm -rf "$src"
+  }
+  publish gantry-hello 1.0.0 "Says hello"
+  publish gantry-hello 1.1.0 "Says hello"
+  publish gantry-hello 2.0.0-beta.1 "Says hello, louder" --tag beta
+  publish @acme/greet 1.0.0 "Greets people"
+  publish @acme/greet 1.0.1 "Greets people"
+  publish @acme/ui-tokens 0.4.0 "Design tokens"
+  npm dist-tag add gantry-hello@1.0.0 legacy >/dev/null
+  npm deprecate gantry-hello@1.0.0 "1.0.0 leaks memory; upgrade to 1.1.0"
+}
+
+seed_cargo() {
+  step "cargo: publish and yank with cargo"
+  export CARGO_HOME="$state/cargo-home"
+  mkdir -p "$CARGO_HOME"
+  cat >"$CARGO_HOME/config.toml" <<EOF
+[registry]
+global-credential-providers = ["cargo:token"]
+
+[registries.acme]
+index = "sparse+$base/cargo/acme/crates/index/"
+EOF
+  echo "$writer" | cargo login --registry acme
+  krate() {
+    local src
+    src=$(mktemp -d)
+    mkdir -p "$src/src"
+    printf '[package]\nname = "%s"\nversion = "%s"\nedition = "2021"\nlicense = "MIT"\ndescription = "%s"\n%s\n' \
+      "$1" "$2" "$3" "${4:-}" >"$src/Cargo.toml"
+    echo 'pub fn version() -> &'"'"'static str { env!("CARGO_PKG_VERSION") }' >"$src/src/lib.rs"
+    (cd "$src" && cargo publish --registry acme --no-verify --allow-dirty -q)
+    rm -rf "$src"
+  }
+  krate acme-core 0.1.0 "Shared types"
+  krate acme-core 0.2.0 "Shared types"
+  krate acme-cli 0.1.0 "Command line" $'[dependencies]\nacme-core = { version = "0.2", registry = "acme" }'
+  cargo yank --registry acme acme-core --version 0.1.0
+}
+
+if [ ! -f "$state/seeded" ]; then
+  step "registries and tokens"
+  api POST /orgs '{"slug":"globex","name":"Globex"}' >/dev/null
+  api POST /orgs/acme/registries '{"slug":"containers","format":"oci","description":"Service images"}' >/dev/null
+  api POST /orgs/acme/registries '{"slug":"base-images","format":"oci","visibility":"public","description":"Public base images"}' >/dev/null
+  api POST /orgs/acme/registries '{"slug":"js","format":"npm","description":"Internal npm packages"}' >/dev/null
+  api POST /orgs/acme/registries '{"slug":"crates","format":"cargo","description":"Internal crates"}' >/dev/null
+  api POST /orgs/globex/registries '{"slug":"images","format":"oci"}' >/dev/null
+  api POST /orgs/acme/tokens '{"name":"dashboard","description":"Org administrator for local dashboard development","grants":[{"actions":["admin"]}]}' |
+    jq -r .secret >"$state/admin-token"
+  writer=$(api POST /orgs/acme/tokens '{"name":"seed","description":"Publishes the seed packages","grants":[{"actions":["read","write"]}]}' | jq -r .secret)
+  expires=$(date -u -v+90d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+90 days' +%Y-%m-%dT%H:%M:%SZ)
+  api POST /orgs/acme/tokens "{\"name\":\"deploy-pull\",\"grants\":[{\"registries\":\"containers\",\"actions\":[\"read\"]}],\"allowed_cidrs\":[\"10.0.0.0/8\"],\"expires_at\":\"$expires\"}" >/dev/null
+  old=$(api POST /orgs/acme/tokens '{"name":"old-ci","grants":[{"registries":"js","packages":"@acme/*","actions":["read","write"]}]}' | jq -r .token.id)
+  api DELETE "/orgs/acme/tokens/$old" >/dev/null
+  seed_oci
+  seed_npm
+  seed_cargo
+  touch "$state/seeded"
+  step "seeded; sign in to org acme with the token in $state/admin-token"
+fi
+
+wait "$server"
