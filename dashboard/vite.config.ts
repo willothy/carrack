@@ -10,6 +10,7 @@ const proxy = process.env.GANTRY_DEV_PROXY
 
 export default defineConfig({
   server: { port: Number(process.env.PORT ?? 3480), strictPort: true },
+  resolve: { tsconfigPaths: true },
   plugins: [
     tailwindcss(),
     tanstackStart(),
