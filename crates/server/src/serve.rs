@@ -10,10 +10,9 @@ use gantry_core::{
     model::{Org, new_id, validate_slug},
     service::GantryConfig,
 };
-use gantry_meta_turso::TursoMeta;
 use gantry_server::Settings;
 
-use crate::{cli::ServeArgs, storage};
+use crate::{cli::ServeArgs, meta, storage};
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -34,7 +33,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
     let (bucket, storage_location) = storage::open(&storage_url)?;
-    let meta = Arc::new(TursoMeta::open(args.data_dir.join("meta.db")).await?);
+    let (meta, meta_location) = meta::open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let gantry = Arc::new(Gantry::new(meta, BlobStore::new(bucket), config).await?);
     if let Some(token) = &args.bootstrap_token {
@@ -46,7 +45,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
 
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
-    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, "gantry listening");
+    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = meta_location, "gantry listening");
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {

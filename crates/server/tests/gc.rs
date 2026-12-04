@@ -15,7 +15,6 @@ use gantry_core::{
     model::BlobLink,
     service::GantryConfig,
 };
-use gantry_meta_turso::TursoMeta;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -31,7 +30,7 @@ struct Server {
     http: Client,
     store: Arc<InMemory>,
     gantry: Arc<Gantry>,
-    _dir: tempfile::TempDir,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 fn digest(data: &[u8]) -> String {
@@ -41,8 +40,7 @@ fn digest(data: &[u8]) -> String {
 const NO_GRACE: GcConfig = GcConfig { grace: TimeDelta::zero(), upload_ttl: TimeDelta::zero() };
 
 async fn start(gc: GcConfig) -> Server {
-    let dir = tempfile::tempdir().unwrap();
-    let meta = Arc::new(TursoMeta::open(dir.path().join("meta.db")).await.unwrap());
+    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
@@ -54,7 +52,7 @@ async fn start(gc: GcConfig) -> Server {
     let settings = gantry_server::Settings { gc, ..Default::default() };
     let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), store, gantry, _dir: dir };
+    let server = Server { base, admin, http: Client::new(), store, gantry, _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
     server
 }

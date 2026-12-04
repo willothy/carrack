@@ -37,8 +37,18 @@ const MIGRATIONS: &[(i64, &str)] = &[
 ];
 const READERS: usize = 4;
 
+/// Where a synced store pushes its writes: a Turso Cloud database (or a
+/// \`tursodb --sync-server\`).
+#[derive(Clone, Debug)]
+pub struct TursoSync {
+    pub url: String,
+    pub auth_token: Option<String>,
+}
+
 pub struct TursoMeta {
-    _db: turso::Database,
+    /// Held so the database outlives its connections; `None` when synced.
+    _local: Option<turso::Database>,
+    sync: Option<turso::sync::Database>,
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
@@ -57,11 +67,21 @@ async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<R
 /// transaction dropped without `commit` is rolled back by the next `begin`.
 struct WriteTx<'a> {
     conn: MutexGuard<'a, Connection>,
+    sync: Option<&'a turso::sync::Database>,
 }
 
 impl WriteTx<'_> {
+    /// Commits, then on a synced store pushes before returning, still holding
+    /// the write lock: a write is acknowledged only once the remote has it.
+    /// When the push fails the write stays committed locally and goes out
+    /// with the next push, but this call reports the failure.
     async fn commit(self) -> Result<()> {
         self.conn.execute("COMMIT", ()).await.map_err(db_err)?;
+        if let Some(sync) = self.sync {
+            sync.push()
+                .await
+                .map_err(|e| Error::Database(format!("committed locally but not pushed to the sync remote: {e}")))?;
+        }
         Ok(())
     }
 }
@@ -130,6 +150,17 @@ async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Resul
     query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
 }
 
+fn local_path(path: &Path) -> Result<String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::Database(format!("creating {parent:?}: {e}")))?;
+    }
+    Ok(path.to_str().ok_or_else(|| Error::invalid("database path is not UTF-8"))?.to_owned())
+}
+
+fn sync_err(err: turso::Error) -> Error {
+    Error::Database(format!("syncing with the remote database: {err}"))
+}
+
 /// `?, ?, ?` for an `IN` list of `n` values.
 fn placeholders(n: usize) -> String {
     vec!["?"; n].join(", ")
@@ -184,25 +215,66 @@ async fn version_references(conn: &Connection, digest: &str) -> Result<bool> {
 }
 
 impl TursoMeta {
+    /// Opens (or creates) the database file at `path`.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::Database(format!("creating {parent:?}: {e}")))?;
-        }
-        let db = turso::Builder::new_local(path.to_str().ok_or_else(|| Error::invalid("database path is not UTF-8"))?)
-            .build()
-            .await
-            .map_err(db_err)?;
-        let connect = || -> Result<Connection> { db.connect().map_err(db_err) };
-        let writer = connect()?;
-        writer.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        let path = local_path(path.as_ref())?;
+        let db = turso::Builder::new_local(&path).build().await.map_err(db_err)?;
+        let writer = db.connect().map_err(db_err)?;
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {
-            let reader = connect()?;
-            reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
-            readers.push(Mutex::new(reader));
+            readers.push(db.connect().map_err(db_err)?);
         }
-        let meta = Self { _db: db, writer: Mutex::new(writer), readers, next_reader: AtomicUsize::new(0) };
+        Self::start(Some(db), None, writer, readers).await
+    }
+
+    /// Opens the database file at `path` as a replica of a remote database.
+    /// An empty or missing file is first filled from the remote. Every write
+    /// transaction is pushed before it returns; nothing is pulled after
+    /// startup, so only one Gantry may write to the remote at a time.
+    pub async fn open_synced(path: impl AsRef<Path>, sync: &TursoSync) -> Result<Self> {
+        let path = local_path(path.as_ref())?;
+        // The sync client uses rustls's process-wide provider, which rustls
+        // cannot pick on its own when the build enables both ring and aws-lc
+        // (the IO thread panics and the open never finishes). aws-lc is
+        // rustls's own default and already built for turso's HTTP client.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut builder = turso::sync::Builder::new_remote(&path)
+            .with_remote_url(sync.url.clone())
+            .with_client_name("gantry")
+            .bootstrap_if_empty(true);
+        if let Some(token) = &sync.auth_token {
+            builder = builder.with_auth_token(token.clone());
+        }
+        let db = builder.build().await.map_err(sync_err)?;
+        // Push what a crash left unpushed, then take anything the remote has
+        // that this file lacks (a disk restored from an older copy).
+        db.push().await.map_err(sync_err)?;
+        db.pull().await.map_err(sync_err)?;
+        let writer = db.connect().await.map_err(db_err)?;
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            readers.push(db.connect().await.map_err(db_err)?);
+        }
+        Self::start(None, Some(db), writer, readers).await
+    }
+
+    async fn start(
+        local: Option<turso::Database>,
+        sync: Option<turso::sync::Database>,
+        writer: Connection,
+        readers: Vec<Connection>,
+    ) -> Result<Self> {
+        writer.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        for reader in &readers {
+            reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        }
+        let meta = Self {
+            _local: local,
+            sync,
+            writer: Mutex::new(writer),
+            readers: readers.into_iter().map(Mutex::new).collect(),
+            next_reader: AtomicUsize::new(0),
+        };
         meta.migrate().await?;
         Ok(meta)
     }
@@ -238,7 +310,7 @@ impl TursoMeta {
             conn.execute("ROLLBACK", ()).await.map_err(db_err)?;
         }
         conn.execute("BEGIN IMMEDIATE", ()).await.map_err(db_err)?;
-        Ok(WriteTx { conn })
+        Ok(WriteTx { conn, sync: self.sync.as_ref() })
     }
 
     async fn reader(&self) -> MutexGuard<'_, Connection> {
@@ -1370,401 +1442,5 @@ impl MetaStore for TursoMeta {
         let tx = self.begin().await?;
         tx.execute("DELETE FROM leases WHERE name = ? AND holder = ?", params![name, holder]).await.map_err(db_err)?;
         tx.commit().await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gantry_core::{
-        audit::{Actor, verify_events},
-        model::{RefKind, RegistryFormat, VersionRef, Visibility},
-    };
-    use serde_json::json;
-
-    use super::*;
-
-    fn audit(org_id: Option<&str>, action: &str) -> AuditRecord {
-        AuditRecord {
-            org_id: org_id.map(str::to_owned),
-            actor: Actor::system(),
-            action: action.to_owned(),
-            target: "t".to_owned(),
-            details: json!({ "k": [1, 2] }),
-            ip: None,
-            user_agent: None,
-        }
-    }
-
-    async fn setup() -> (tempfile::TempDir, TursoMeta, Org, Registry) {
-        let dir = tempfile::tempdir().unwrap();
-        let meta = TursoMeta::open(dir.path().join("meta.db")).await.unwrap();
-        let org = Org { id: new_id(), slug: "acme".into(), name: "Acme".into(), created_at: Utc::now() };
-        meta.create_org(&org, &audit(None, "org.create")).await.unwrap();
-        let registry = Registry {
-            id: new_id(),
-            org_id: org.id.clone(),
-            slug: "containers".into(),
-            format: RegistryFormat::Oci,
-            visibility: Visibility::Private,
-            description: None,
-            created_at: Utc::now(),
-        };
-        meta.create_registry(&registry, &audit(Some(&org.id), "registry.create")).await.unwrap();
-        (dir, meta, org, registry)
-    }
-
-    fn publish(registry: &Registry, version: &str, digest: &Digest, tags: &[&str]) -> Publish {
-        Publish {
-            registry_id: registry.id.clone(),
-            package_name: "app".into(),
-            version: version.into(),
-            digest: Some(digest.clone()),
-            size: 10,
-            metadata: json!({ "mediaType": "x" }),
-            refs: vec![VersionRef { kind: RefKind::Blob, digest: Digest::sha256(b"layer") }],
-            tags: tags.iter().map(|t| t.to_string()).collect(),
-            created_by: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn publish_tags_and_cascades() {
-        let (_dir, meta, org, registry) = setup().await;
-        let d1 = Digest::sha256(b"m1");
-        let first = meta
-            .publish(&publish(&registry, d1.as_str(), &d1, &["latest"]), &audit(Some(&org.id), "version.publish"))
-            .await
-            .unwrap();
-        assert!(first.created);
-        let again = meta
-            .publish(&publish(&registry, d1.as_str(), &d1, &["v1"]), &audit(Some(&org.id), "version.publish"))
-            .await
-            .unwrap();
-        assert!(!again.created);
-        assert_eq!(again.version.id, first.version.id);
-        let tags = meta.list_tags(&first.package.id, None, 10).await.unwrap();
-        assert_eq!(tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["latest", "v1"]);
-
-        let conflict = meta
-            .publish(&publish(&registry, d1.as_str(), &Digest::sha256(b"other"), &[]), &audit(Some(&org.id), "x"))
-            .await;
-        assert!(matches!(conflict, Err(Error::Conflict(_))));
-
-        meta.delete_version(&first.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
-        assert!(meta.list_tags(&first.package.id, None, 10).await.unwrap().is_empty());
-
-        let events = meta
-            .list_audit(&AuditQuery { org_id: Some(org.id.clone()), limit: 100, ascending: true, ..Default::default() })
-            .await
-            .unwrap();
-        assert_eq!(
-            events.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
-            ["registry.create", "version.publish", "version.publish", "version.delete"]
-        );
-        assert!(verify_events(&events, GENESIS_HASH.to_owned()).is_ok());
-    }
-
-    #[tokio::test]
-    async fn folded_package_names() {
-        let (_dir, meta, org, registry) = setup().await;
-        let mut crate_publish = publish(&registry, "1.0.0", &Digest::sha256(b"c"), &[]);
-        crate_publish.package_name = "Serde_Json-Ext".into();
-        meta.publish(&crate_publish, &audit(Some(&org.id), "version.publish")).await.unwrap();
-        for name in ["serde-json-ext", "SERDE_JSON_EXT", "Serde_Json-Ext"] {
-            let found = meta.package_by_folded_name(&registry.id, name).await.unwrap().unwrap();
-            assert_eq!(found.name, "Serde_Json-Ext");
-        }
-        assert!(meta.package_by_folded_name(&registry.id, "serde-json").await.unwrap().is_none());
-        assert!(meta.package_by_folded_name(&registry.id, "serde%json%ext").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn referrers_and_blobs() {
-        let (_dir, meta, org, registry) = setup().await;
-        let subject = Digest::sha256(b"image");
-        let mut sig = publish(&registry, Digest::sha256(b"sig").as_str(), &Digest::sha256(b"sig"), &[]);
-        sig.refs.push(VersionRef { kind: RefKind::Subject, digest: subject.clone() });
-        let published = meta.publish(&sig, &audit(Some(&org.id), "version.publish")).await.unwrap();
-        assert_eq!(meta.referrers(&published.package.id, &subject).await.unwrap().len(), 1);
-
-        let layer = BlobLink { digest: Digest::sha256(b"layer"), size: 5, media_type: None };
-        let package = meta.link_blob(&registry.id, "app", &layer).await.unwrap();
-        assert_eq!(package.id, published.package.id);
-        assert!(meta.package_blob(&package.id, &layer.digest).await.unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn version_metadata_updates() {
-        let (_dir, meta, org, registry) = setup().await;
-        let digest = Digest::sha256(b"tarball");
-        let published = meta
-            .publish(&publish(&registry, "1.0.0", &digest, &[]), &audit(Some(&org.id), "version.publish"))
-            .await
-            .unwrap();
-        let deprecated = json!({ "mediaType": "x", "deprecated": "use 2.x" });
-        meta.set_version_metadata(&published.version.id, &deprecated, &audit(Some(&org.id), "version.deprecate"))
-            .await
-            .unwrap();
-        let version = meta.version(&published.package.id, "1.0.0").await.unwrap().unwrap();
-        assert_eq!(version.metadata, deprecated);
-        assert_eq!(version.digest, Some(digest));
-        let missing = meta.set_version_metadata("nope", &deprecated, &audit(Some(&org.id), "version.deprecate")).await;
-        assert!(matches!(missing, Err(Error::NotFound(_))));
-    }
-
-    #[tokio::test]
-    async fn secrets_are_stable() {
-        let (_dir, meta, _, _) = setup().await;
-        let first = meta.secret("k", vec![1, 2, 3]).await.unwrap();
-        let second = meta.secret("k", vec![9]).await.unwrap();
-        assert_eq!(first, vec![1, 2, 3]);
-        assert_eq!(second, first);
-    }
-
-    #[tokio::test]
-    async fn users_memberships_and_teams() {
-        let (_dir, meta, org, _) = setup().await;
-        let now = Utc::now();
-        let user = User {
-            id: new_id(),
-            email: "ada@acme.dev".into(),
-            name: Some("Ada".into()),
-            created_at: now,
-            last_login_at: Some(now),
-        };
-        let identity = UserIdentity {
-            issuer: "https://idp".into(),
-            subject: "sub-1".into(),
-            user_id: user.id.clone(),
-            created_at: now,
-        };
-        meta.create_user(&user, &identity, &audit(Some(&org.id), "user.create")).await.unwrap();
-        assert_eq!(meta.user_by_identity("https://idp", "sub-1").await.unwrap().unwrap().id, user.id);
-        assert!(meta.user_by_identity("https://other", "sub-1").await.unwrap().is_none());
-
-        meta.set_membership(&org.id, &user.id, Role::Member, &audit(Some(&org.id), "member.add")).await.unwrap();
-        meta.set_membership(&org.id, &user.id, Role::Admin, &audit(Some(&org.id), "member.update")).await.unwrap();
-        assert_eq!(meta.membership(&org.id, &user.id).await.unwrap().unwrap().role, Role::Admin);
-        assert_eq!(meta.list_members(&org.id).await.unwrap()[0].1.email, "ada@acme.dev");
-
-        let team = Team {
-            id: new_id(),
-            org_id: org.id.clone(),
-            slug: "platform".into(),
-            name: "Platform".into(),
-            idp_group: Some("eng".into()),
-            grants: vec![gantry_core::auth::Grant {
-                registries: "*".into(),
-                packages: "*".into(),
-                actions: vec![gantry_core::auth::Action::Read],
-            }],
-            created_at: now,
-            updated_at: now,
-        };
-        meta.create_team(&team, &audit(Some(&org.id), "team.create")).await.unwrap();
-        meta.add_team_member(&team.id, &user.id, TeamSource::Idp, &audit(Some(&org.id), "team.member.add"))
-            .await
-            .unwrap();
-        let teams = meta.user_teams(&org.id, &user.id).await.unwrap();
-        assert_eq!((teams[0].0.slug.as_str(), teams[0].1), ("platform", TeamSource::Idp));
-        assert_eq!(meta.team_members(&team.id).await.unwrap()[0].user.id, user.id);
-
-        assert!(meta.remove_membership(&org.id, &user.id, &audit(Some(&org.id), "member.remove")).await.unwrap());
-        assert!(meta.membership(&org.id, &user.id).await.unwrap().is_none());
-        assert!(meta.user_teams(&org.id, &user.id).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn sso_states_and_codes_are_single_use() {
-        let (_dir, meta, org, _) = setup().await;
-        let state = SsoState {
-            id: "s1".into(),
-            org_id: org.id.clone(),
-            nonce: "n".into(),
-            idp_verifier: "v".into(),
-            redirect_uri: "http://localhost:3000/cb".into(),
-            client_state: "cs".into(),
-            code_challenge: "cc".into(),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
-        };
-        meta.create_sso_state(&state).await.unwrap();
-        assert_eq!(meta.take_sso_state("s1").await.unwrap().unwrap().nonce, "n");
-        assert!(meta.take_sso_state("s1").await.unwrap().is_none());
-
-        let expired = SsoState { id: "s2".into(), expires_at: Utc::now() - chrono::Duration::seconds(1), ..state };
-        meta.create_sso_state(&expired).await.unwrap();
-        assert!(meta.take_sso_state("s2").await.unwrap().is_none());
-    }
-
-    fn link(digest: &Digest) -> BlobLink {
-        BlobLink { digest: digest.clone(), size: 7, media_type: None }
-    }
-
-    fn far_future() -> DateTime<Utc> {
-        Utc::now() + TimeDelta::hours(1)
-    }
-
-    #[tokio::test]
-    async fn blob_claims_follow_references_and_grace() {
-        let (_dir, meta, org, registry) = setup().await;
-        let layer = Digest::sha256(b"layer");
-        let package = meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
-        let candidates = |cutoff| {
-            let meta = &meta;
-            async move {
-                meta.unreferenced_blobs(cutoff, None, 10)
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|c| c.digest)
-                    .collect::<Vec<_>>()
-            }
-        };
-        // Within the grace period nothing is a candidate, and a claim refuses.
-        let past = Utc::now() - TimeDelta::hours(1);
-        assert!(candidates(past).await.is_empty());
-        assert!(!meta.claim_blob(&layer, 7, past).await.unwrap());
-
-        // A version referencing the blob keeps it, whatever the cutoff.
-        let m = Digest::sha256(b"m");
-        let published = meta
-            .publish(&publish(&registry, m.as_str(), &m, &[]), &audit(Some(&org.id), "version.publish"))
-            .await
-            .unwrap();
-        assert!(candidates(far_future()).await.is_empty());
-        assert!(!meta.claim_blob(&layer, 7, far_future()).await.unwrap());
-
-        // Once the version is gone the stale link no longer protects it.
-        meta.delete_version(&published.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
-        assert_eq!(candidates(far_future()).await, std::slice::from_ref(&layer));
-        assert!(meta.claim_blob(&layer, 7, far_future()).await.unwrap());
-        assert!(meta.package_blob(&package.id, &layer).await.unwrap().is_none());
-        assert!(meta.unreferenced_blobs(far_future(), None, 10).await.unwrap()[0].claimed);
-
-        // While claimed, linking and publishing it fail and change nothing.
-        assert!(matches!(meta.link_blob(&registry.id, "app", &link(&layer)).await, Err(Error::Conflict(_))));
-        let again =
-            meta.publish(&publish(&registry, "v2", &Digest::sha256(b"m2"), &[]), &audit(Some(&org.id), "x")).await;
-        assert!(matches!(again, Err(Error::Conflict(_))));
-        assert!(meta.version(&package.id, "v2").await.unwrap().is_none());
-        // A claim is never undone; it only completes.
-        assert!(meta.claim_blob(&layer, 7, past).await.unwrap());
-
-        meta.delete_claimed_blob(&layer).await.unwrap();
-        assert_eq!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap(), std::slice::from_ref(&layer));
-        meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
-        assert!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn orphan_claims_and_touched_links() {
-        let (_dir, meta, org, registry) = setup().await;
-        let orphan = Digest::sha256(b"orphan");
-        assert!(meta.claim_blob(&orphan, 5, far_future()).await.unwrap());
-        assert!(meta.missing_blobs(std::slice::from_ref(&orphan)).await.unwrap().is_empty());
-        assert!(matches!(meta.link_blob(&registry.id, "app", &link(&orphan)).await, Err(Error::Conflict(_))));
-        meta.delete_claimed_blob(&orphan).await.unwrap();
-        assert_eq!(meta.missing_blobs(std::slice::from_ref(&orphan)).await.unwrap(), [orphan]);
-
-        // An object without a row that a version refers to is not an orphan.
-        let subject = Digest::sha256(b"subject");
-        let mut referrer = publish(&registry, "sig", &Digest::sha256(b"sig"), &[]);
-        referrer.refs = vec![VersionRef { kind: RefKind::Subject, digest: subject.clone() }];
-        meta.publish(&referrer, &audit(Some(&org.id), "version.publish")).await.unwrap();
-        assert!(!meta.claim_blob(&subject, 5, far_future()).await.unwrap());
-
-        // Touching returns what the package links and restarts the grace period.
-        let layer = Digest::sha256(b"layer");
-        let package = meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let before_touch = Utc::now();
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let linked = meta.touch_blob_links(&package.id, &[layer.clone(), Digest::sha256(b"nope")]).await.unwrap();
-        assert_eq!(linked, std::slice::from_ref(&layer));
-        assert!(!meta.claim_blob(&layer, 7, before_touch).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn conditional_version_deletes() {
-        let (_dir, meta, org, registry) = setup().await;
-        let child = Digest::sha256(b"child");
-        let index = Digest::sha256(b"index");
-        let a = audit(Some(&org.id), "version.publish");
-        let missing = Publish {
-            refs: vec![VersionRef { kind: RefKind::Manifest, digest: child.clone() }],
-            ..publish(&registry, index.as_str(), &index, &["v1"])
-        };
-        assert!(matches!(meta.publish(&missing, &a).await, Err(Error::Conflict(_))));
-        let child_version = meta.publish(&publish(&registry, child.as_str(), &child, &[]), &a).await.unwrap().version;
-        let index_version = meta.publish(&missing, &a).await.unwrap();
-        let package = index_version.package.id.clone();
-
-        let versions = meta.retention_versions(&package).await.unwrap();
-        let listed = versions.iter().find(|v| v.version.id == index_version.version.id).unwrap();
-        assert_eq!(listed.tags, ["v1"]);
-        assert!(listed.refs.iter().any(|r| r.kind == RefKind::Manifest && r.digest == child));
-
-        let delete = audit(Some(&org.id), "version.delete");
-        assert!(!meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
-        assert!(!meta.delete_version_if_unreferenced(&index_version.version.id, &delete).await.unwrap());
-        meta.delete_tag(&package, "v1", &audit(Some(&org.id), "tag.delete")).await.unwrap();
-        assert!(meta.delete_version_if_unreferenced(&index_version.version.id, &delete).await.unwrap());
-        assert!(meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
-        assert!(!meta.delete_version_if_unreferenced(&child_version.id, &delete).await.unwrap());
-        let events = meta
-            .list_audit(&AuditQuery {
-                org_id: Some(org.id.clone()),
-                action: Some("version.delete".into()),
-                limit: 10,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert_eq!(events.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn leases_runs_and_policies() {
-        let (_dir, meta, org, registry) = setup().await;
-        let ttl = TimeDelta::minutes(5);
-        assert!(meta.acquire_lease("gc", "a", ttl).await.unwrap());
-        assert!(!meta.acquire_lease("gc", "b", ttl).await.unwrap());
-        assert!(meta.acquire_lease("gc", "a", ttl).await.unwrap());
-        meta.release_lease("gc", "b").await.unwrap();
-        assert!(!meta.acquire_lease("gc", "b", ttl).await.unwrap());
-        meta.release_lease("gc", "a").await.unwrap();
-        assert!(meta.acquire_lease("gc", "b", -TimeDelta::seconds(1)).await.unwrap());
-        assert!(meta.acquire_lease("gc", "c", ttl).await.unwrap(), "an expired lease is free");
-
-        assert!(meta.retention_policy(&registry.id).await.unwrap().is_none());
-        let policy: RetentionPolicy = serde_json::from_value(json!({ "keep_latest": 2, "packages": "app*" })).unwrap();
-        meta.put_retention_policy(&registry.id, &policy, &audit(Some(&org.id), "retention.update")).await.unwrap();
-        assert_eq!(meta.retention_policy(&registry.id).await.unwrap(), Some(policy));
-
-        let mut run = GcRun {
-            id: new_id(),
-            kind: gantry_core::gc::GcKind::Full,
-            org_id: None,
-            registry_id: None,
-            trigger: gantry_core::gc::GcTrigger::Api,
-            requested_by: Some("tok".into()),
-            dry_run: false,
-            status: gantry_core::gc::GcStatus::Running,
-            started_at: DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap(),
-            finished_at: None,
-            stats: Default::default(),
-            errors: Vec::new(),
-        };
-        meta.put_gc_run(&run).await.unwrap();
-        run.status = gantry_core::gc::GcStatus::Failed;
-        run.stats.blobs_deleted = 3;
-        run.errors.push("blobs: boom".into());
-        run.finished_at = Some(run.started_at);
-        meta.put_gc_run(&run).await.unwrap();
-        let second = GcRun { id: new_id(), ..run.clone() };
-        meta.put_gc_run(&second).await.unwrap();
-        let runs = meta.list_gc_runs(None, 10).await.unwrap();
-        assert_eq!(runs, [second.clone(), run.clone()]);
-        assert_eq!(meta.list_gc_runs(Some(&second.id), 10).await.unwrap(), [run]);
     }
 }

@@ -7,10 +7,24 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  POSTGRES_URL: postgres://gantry:gantry@localhost:5432/gantry
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A non-C collation, so tests catch queries that lean on the server's
+    # default ordering.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: gantry
+          POSTGRES_PASSWORD: gantry
+          POSTGRES_DB: gantry
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
@@ -18,9 +32,37 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: cargo test (metadata suite and server on Postgres)
+        run: cargo test -p gantry-meta-tests -p gantry-server
+        env:
+          GANTRY_TEST_POSTGRES_URL: ${{ env.POSTGRES_URL }}
+      - name: Start a Turso sync server
+        run: |
+          curl -sSfL https://github.com/tursodatabase/turso/releases/download/v0.8.4/turso_cli-x86_64-unknown-linux-gnu.tar.xz \
+            | tar -xJ -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/sync"
+          "$RUNNER_TEMP/turso_cli-x86_64-unknown-linux-gnu/tursodb" --sync-server 127.0.0.1:8081 --sync-dir "$RUNNER_TEMP/sync" &
+      - name: cargo test (metadata suite on synced Turso)
+        run: cargo test -p gantry-meta-tests --test turso_sync
+        env:
+          GANTRY_TEST_TURSO_SYNC_URL: http://127.0.0.1:8081
 
   oci-conformance:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        meta: [turso, postgres]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: gantry
+          POSTGRES_PASSWORD: gantry
+          POSTGRES_DB: gantry
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
@@ -29,7 +71,12 @@ jobs:
         with:
           go-version: stable
       - run: cargo build -p gantry-server
-      - run: scripts/oci-conformance.sh
+      - if: matrix.meta == 'turso'
+        run: scripts/oci-conformance.sh
+      - if: matrix.meta == 'postgres'
+        run: scripts/oci-conformance.sh
+        env:
+          GANTRY_DATABASE_URL: ${{ env.POSTGRES_URL }}
 
   dashboard:
     runs-on: ubuntu-latest

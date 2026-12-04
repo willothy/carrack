@@ -41,6 +41,23 @@ pub struct ServeArgs {
     /// Local directory for the metadata database.
     #[arg(long, env = "GANTRY_DATA_DIR", default_value = "./data")]
     pub data_dir: PathBuf,
+    /// Metadata in Postgres (postgres://user:pass@host/db), shared by every
+    /// replica. Unset, metadata lives in <data-dir>/meta.db (embedded Turso),
+    /// which allows a single replica.
+    #[arg(long, env = "GANTRY_DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<String>,
+    /// Most Postgres connections each replica opens.
+    #[arg(long, env = "GANTRY_DATABASE_MAX_CONNECTIONS", default_value_t = 16)]
+    pub database_max_connections: u32,
+    /// Sync the embedded database to this Turso Cloud database
+    /// (libsql://... or https://...); TURSO_DATABASE_URL also works. Every
+    /// write is pushed before it is acknowledged, and an empty data directory
+    /// is restored from it. Only one replica may run against it.
+    #[arg(long, env = "GANTRY_TURSO_DATABASE_URL")]
+    pub turso_database_url: Option<String>,
+    /// Auth token for the Turso Cloud database; TURSO_AUTH_TOKEN also works.
+    #[arg(long, env = "GANTRY_TURSO_AUTH_TOKEN", hide_env_values = true)]
+    pub turso_auth_token: Option<String>,
     /// Where blobs live: s3://bucket/prefix, gs://bucket/prefix,
     /// az://container/prefix, file:///path, or memory://. Defaults to
     /// <data-dir>/objects on local disk. Cloud credentials come from the usual
