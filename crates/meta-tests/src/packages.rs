@@ -206,3 +206,51 @@ pub async fn uploads_round_trip(meta: &dyn MetaStore) {
     meta.delete_upload(&upload.id).await.unwrap();
     assert!(meta.upload(&upload.id).await.unwrap().is_none());
 }
+
+pub async fn unpublishing_leaves_tombstones(meta: &dyn MetaStore) {
+    let (org, registry) = setup(meta).await;
+    let release =
+        |package: &str, version: &str| publish(&registry, package, version, &Digest::sha256(version.as_bytes()), &[]);
+    let mut ids = Vec::new();
+    for version in ["1.0.0", "1.1.0", "2.0.0"] {
+        ids.push(
+            meta.publish(&release("app", version), &audit(Some(&org.id), "version.publish")).await.unwrap().version,
+        );
+    }
+    meta.publish(&release("other", "1.0.0"), &audit(Some(&org.id), "version.publish")).await.unwrap();
+    let package_id = ids[0].package_id.clone();
+
+    meta.unpublish_version(&ids[1].id, &audit(Some(&org.id), "version.unpublish")).await.unwrap();
+    assert!(meta.version(&package_id, "1.1.0").await.unwrap().is_none());
+    let tombstones = meta.version_tombstones(&registry.id, "app").await.unwrap();
+    assert_eq!(tombstones.iter().map(|t| t.version.as_str()).collect::<Vec<_>>(), ["1.1.0"]);
+    assert!((Utc::now() - tombstones[0].unpublished_at).num_seconds().abs() < 60);
+    meta.unpublish_version(&ids[1].id, &audit(Some(&org.id), "version.unpublish")).await.unwrap();
+
+    meta.unpublish_package(&package_id, &audit(Some(&org.id), "package.unpublish")).await.unwrap();
+    assert!(meta.package(&registry.id, "app").await.unwrap().is_none());
+    let tombstones = meta.version_tombstones(&registry.id, "app").await.unwrap();
+    assert_eq!(tombstones.iter().map(|t| t.version.as_str()).collect::<Vec<_>>(), ["1.0.0", "1.1.0", "2.0.0"]);
+    assert!(meta.version_tombstones(&registry.id, "other").await.unwrap().is_empty());
+    meta.unpublish_package(&package_id, &audit(Some(&org.id), "package.unpublish")).await.unwrap();
+
+    let again = meta.publish(&release("app", "3.0.0"), &audit(Some(&org.id), "version.publish")).await.unwrap();
+    assert_ne!(again.package.id, package_id);
+    assert_eq!(meta.version_tombstones(&registry.id, "app").await.unwrap().len(), 3);
+    assert_eq!(
+        actions(&events(meta, Some(&org.id)).await),
+        [
+            "registry.create",
+            "version.publish",
+            "version.publish",
+            "version.publish",
+            "version.publish",
+            "version.unpublish",
+            "package.unpublish",
+            "version.publish"
+        ]
+    );
+
+    meta.delete_registry(&registry.id, &audit(Some(&org.id), "registry.delete")).await.unwrap();
+    assert!(meta.version_tombstones(&registry.id, "app").await.unwrap().is_empty());
+}

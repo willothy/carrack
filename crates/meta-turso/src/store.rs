@@ -20,7 +20,10 @@ use gantry_core::{
         UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
+    model::{
+        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
+        VersionTombstone, new_id,
+    },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     upstream::UpstreamEntry,
 };
@@ -44,6 +47,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_gc.sql")),
     (4, include_str!("../migrations/0004_search.sql")),
     (5, include_str!("../migrations/0005_upstreams.sql")),
+    (6, include_str!("../migrations/0006_tombstones.sql")),
 ];
 const READERS: usize = 4;
 
@@ -808,6 +812,63 @@ impl MetaStore for TursoMeta {
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
         self.audited("DELETE FROM versions WHERE id = ?", params![version_id], audit).await?;
         Ok(())
+    }
+
+    async fn unpublish_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        let found = query(
+            &tx,
+            "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id WHERE v.id = ?",
+            params![version_id],
+        )
+        .await?;
+        let Some(row) = found.first() else {
+            return Ok(());
+        };
+        tx.execute(
+            "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT DO NOTHING",
+            params![rows::text(row, 0)?, rows::text(row, 1)?, rows::text(row, 2)?, Utc::now().timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn unpublish_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        let found = query(
+            &tx,
+            "SELECT p.registry_id, p.name, v.version FROM packages p JOIN versions v ON v.package_id = p.id WHERE p.id = ?",
+            params![package_id],
+        )
+        .await?;
+        let at = Utc::now().timestamp_millis();
+        for row in &found {
+            tx.execute(
+                "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                params![rows::text(row, 0)?, rows::text(row, 1)?, rows::text(row, 2)?, at],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        if tx.execute("DELETE FROM packages WHERE id = ?", params![package_id]).await.map_err(db_err)? > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>> {
+        self.read_all(
+            "SELECT version, unpublished_at FROM version_tombstones WHERE registry_id = ? AND package_name = ? \
+             ORDER BY version",
+            params![registry_id, package_name],
+            |row| Ok(VersionTombstone { version: rows::text(row, 0)?, unpublished_at: rows::ts(row, 1)? }),
+        )
+        .await
     }
 
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()> {

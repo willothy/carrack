@@ -16,7 +16,9 @@ use crate::{
         Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
         UserIdentity,
     },
-    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob},
+    model::{
+        BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
+    },
     search::PackageCursor,
     upstream::UpstreamEntry,
 };
@@ -78,6 +80,17 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()>;
+    /// Deletes a version as `delete_version` does and, in the same
+    /// transaction, records a tombstone for its number under the registry and
+    /// package name, for formats that never let a removed version number be
+    /// published again (npm). A missing version changes nothing.
+    async fn unpublish_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
+    /// Deletes a package as `delete_package` does, recording a tombstone for
+    /// each of its versions in the same transaction.
+    async fn unpublish_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()>;
+    /// The tombstones of a package name in a registry, ordered by version.
+    /// They outlive the package; deleting the registry deletes them.
+    async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>>;
     /// Replaces a version's format metadata, for changes a format allows after
     /// publishing such as an npm deprecation message. Content stays immutable.
     async fn set_version_metadata(&self, version_id: &str, metadata: &Value, audit: &AuditRecord) -> Result<()>;
