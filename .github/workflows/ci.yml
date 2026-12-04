@@ -36,6 +36,16 @@ jobs:
         run: cargo test -p gantry-meta-tests -p gantry-server
         env:
           GANTRY_TEST_POSTGRES_URL: ${{ env.POSTGRES_URL }}
+      - name: Start a Turso sync server
+        run: |
+          curl -sSfL https://github.com/tursodatabase/turso/releases/download/v0.8.4/turso_cli-x86_64-unknown-linux-gnu.tar.xz \
+            | tar -xJ -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/sync"
+          "$RUNNER_TEMP/turso_cli-x86_64-unknown-linux-gnu/tursodb" --sync-server 127.0.0.1:8081 --sync-dir "$RUNNER_TEMP/sync" &
+      - name: cargo test (metadata suite on synced Turso)
+        run: cargo test -p gantry-meta-tests --test turso_sync
+        env:
+          GANTRY_TEST_TURSO_SYNC_URL: http://127.0.0.1:8081
 
   oci-conformance:
     runs-on: ubuntu-latest

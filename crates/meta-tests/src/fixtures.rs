@@ -4,16 +4,36 @@ use std::{any::Any, sync::Arc};
 
 use gantry_core::meta::MetaStore;
 use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_turso::TursoMeta;
+use gantry_meta_turso::{TursoMeta, TursoSync};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tempfile::TempDir;
 
 /// A Postgres server tests may create schemas in. Unset, Postgres tests skip.
 pub const POSTGRES_URL: &str = "GANTRY_TEST_POSTGRES_URL";
+/// A `tursodb --sync-server ADDR --sync-dir DIR` base URL; tests sync to fresh
+/// databases under it. Unset, Turso sync tests skip.
+pub const TURSO_SYNC_URL: &str = "GANTRY_TEST_TURSO_SYNC_URL";
 
 pub async fn turso() -> Option<(TempDir, TursoMeta)> {
     let dir = tempfile::tempdir().unwrap();
     let meta = TursoMeta::open(dir.path().join("meta.db")).await.unwrap();
+    Some((dir, meta))
+}
+
+/// A fresh remote database on the test sync server, or `None` to skip.
+pub fn turso_remote() -> Option<TursoSync> {
+    let Ok(base) = std::env::var(TURSO_SYNC_URL) else {
+        eprintln!("skipped: set {TURSO_SYNC_URL} to run against a Turso sync server");
+        return None;
+    };
+    let name = gantry_core::model::new_id();
+    Some(TursoSync { url: format!("{}/db/{name}", base.trim_end_matches('/')), auth_token: None })
+}
+
+pub async fn turso_synced() -> Option<(TempDir, TursoMeta)> {
+    let remote = turso_remote()?;
+    let dir = tempfile::tempdir().unwrap();
+    let meta = TursoMeta::open_synced(dir.path().join("meta.db"), &remote).await.unwrap();
     Some((dir, meta))
 }
 

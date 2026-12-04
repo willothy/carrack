@@ -31,8 +31,18 @@ const MIGRATIONS: &[(i64, &str)] =
     &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_identity.sql"))];
 const READERS: usize = 4;
 
+/// Where a synced store pushes its writes: a Turso Cloud database (or a
+/// \`tursodb --sync-server\`).
+#[derive(Clone, Debug)]
+pub struct TursoSync {
+    pub url: String,
+    pub auth_token: Option<String>,
+}
+
 pub struct TursoMeta {
-    _db: turso::Database,
+    /// Held so the database outlives its connections; `None` when synced.
+    _local: Option<turso::Database>,
+    sync: Option<turso::sync::Database>,
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
@@ -51,11 +61,21 @@ async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<R
 /// transaction dropped without `commit` is rolled back by the next `begin`.
 struct WriteTx<'a> {
     conn: MutexGuard<'a, Connection>,
+    sync: Option<&'a turso::sync::Database>,
 }
 
 impl WriteTx<'_> {
+    /// Commits, then on a synced store pushes before returning, still holding
+    /// the write lock: a write is acknowledged only once the remote has it.
+    /// When the push fails the write stays committed locally and goes out
+    /// with the next push, but this call reports the failure.
     async fn commit(self) -> Result<()> {
         self.conn.execute("COMMIT", ()).await.map_err(db_err)?;
+        if let Some(sync) = self.sync {
+            sync.push()
+                .await
+                .map_err(|e| Error::Database(format!("committed locally but not pushed to the sync remote: {e}")))?;
+        }
         Ok(())
     }
 }
@@ -124,26 +144,78 @@ async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Resul
     query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
 }
 
+fn local_path(path: &Path) -> Result<String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::Database(format!("creating {parent:?}: {e}")))?;
+    }
+    Ok(path.to_str().ok_or_else(|| Error::invalid("database path is not UTF-8"))?.to_owned())
+}
+
+fn sync_err(err: turso::Error) -> Error {
+    Error::Database(format!("syncing with the remote database: {err}"))
+}
+
 impl TursoMeta {
+    /// Opens (or creates) the database file at `path`.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::Database(format!("creating {parent:?}: {e}")))?;
-        }
-        let db = turso::Builder::new_local(path.to_str().ok_or_else(|| Error::invalid("database path is not UTF-8"))?)
-            .build()
-            .await
-            .map_err(db_err)?;
-        let connect = || -> Result<Connection> { db.connect().map_err(db_err) };
-        let writer = connect()?;
-        writer.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        let path = local_path(path.as_ref())?;
+        let db = turso::Builder::new_local(&path).build().await.map_err(db_err)?;
+        let writer = db.connect().map_err(db_err)?;
         let mut readers = Vec::with_capacity(READERS);
         for _ in 0..READERS {
-            let reader = connect()?;
-            reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
-            readers.push(Mutex::new(reader));
+            readers.push(db.connect().map_err(db_err)?);
         }
-        let meta = Self { _db: db, writer: Mutex::new(writer), readers, next_reader: AtomicUsize::new(0) };
+        Self::start(Some(db), None, writer, readers).await
+    }
+
+    /// Opens the database file at `path` as a replica of a remote database.
+    /// An empty or missing file is first filled from the remote. Every write
+    /// transaction is pushed before it returns; nothing is pulled after
+    /// startup, so only one Gantry may write to the remote at a time.
+    pub async fn open_synced(path: impl AsRef<Path>, sync: &TursoSync) -> Result<Self> {
+        let path = local_path(path.as_ref())?;
+        // The sync client uses rustls's process-wide provider, which rustls
+        // cannot pick on its own when the build enables both ring and aws-lc
+        // (the IO thread panics and the open never finishes). aws-lc is
+        // rustls's own default and already built for turso's HTTP client.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut builder = turso::sync::Builder::new_remote(&path)
+            .with_remote_url(sync.url.clone())
+            .with_client_name("gantry")
+            .bootstrap_if_empty(true);
+        if let Some(token) = &sync.auth_token {
+            builder = builder.with_auth_token(token.clone());
+        }
+        let db = builder.build().await.map_err(sync_err)?;
+        // Push what a crash left unpushed, then take anything the remote has
+        // that this file lacks (a disk restored from an older copy).
+        db.push().await.map_err(sync_err)?;
+        db.pull().await.map_err(sync_err)?;
+        let writer = db.connect().await.map_err(db_err)?;
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            readers.push(db.connect().await.map_err(db_err)?);
+        }
+        Self::start(None, Some(db), writer, readers).await
+    }
+
+    async fn start(
+        local: Option<turso::Database>,
+        sync: Option<turso::sync::Database>,
+        writer: Connection,
+        readers: Vec<Connection>,
+    ) -> Result<Self> {
+        writer.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        for reader in &readers {
+            reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
+        }
+        let meta = Self {
+            _local: local,
+            sync,
+            writer: Mutex::new(writer),
+            readers: readers.into_iter().map(Mutex::new).collect(),
+            next_reader: AtomicUsize::new(0),
+        };
         meta.migrate().await?;
         Ok(meta)
     }
@@ -179,7 +251,7 @@ impl TursoMeta {
             conn.execute("ROLLBACK", ()).await.map_err(db_err)?;
         }
         conn.execute("BEGIN IMMEDIATE", ()).await.map_err(db_err)?;
-        Ok(WriteTx { conn })
+        Ok(WriteTx { conn, sync: self.sync.as_ref() })
     }
 
     async fn reader(&self) -> MutexGuard<'_, Connection> {
