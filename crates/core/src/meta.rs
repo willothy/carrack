@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 
 use crate::{
     Digest, Result,
@@ -43,6 +44,9 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()>;
+    /// Replaces a version's format metadata, for changes a format allows after
+    /// publishing such as an npm deprecation message. Content stays immutable.
+    async fn set_version_metadata(&self, version_id: &str, metadata: &Value, audit: &AuditRecord) -> Result<()>;
     /// Versions in the package that declare `subject` as their subject.
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>>;
 

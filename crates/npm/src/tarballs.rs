@@ -1,0 +1,42 @@
+//! Tarball downloads and the tarball delete that ends `npm unpublish name@version`.
+
+use axum::{
+    Json,
+    body::Body,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use gantry_core::auth::Action;
+use serde_json::json;
+
+use crate::{Handler, NpmError, Result, names};
+
+impl Handler<'_> {
+    pub(crate) async fn get_tarball(&self, name: &str, file: &str) -> Result<Response> {
+        let package = self.package(name).await?;
+        let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
+        let version = self.gantry.meta.version(&package.id, version).await?.ok_or_else(|| NpmError::not_found(file))?;
+        let digest = version.digest.ok_or_else(|| NpmError::not_found(file))?;
+        self.gantry.meta.package_blob(&package.id, &digest).await?.ok_or_else(|| NpmError::not_found(file))?;
+        let read = self.gantry.blobs.get(&digest, None).await?;
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_LENGTH, read.size)
+            .body(Body::from_stream(read.stream))
+            .expect("valid response"))
+    }
+
+    /// npm deletes the tarball after removing its version from the document,
+    /// so this usually finds nothing left to do. Deleting a tarball whose
+    /// version still exists unpublishes that version.
+    pub(crate) async fn delete_tarball(&self, name: &str, file: &str) -> Result<Response> {
+        self.require(name, Action::Delete)?;
+        let package = self.package(name).await?;
+        let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
+        if let Some(version) = self.gantry.meta.version(&package.id, version).await? {
+            self.unpublish_version(name, &package, &version).await?;
+        }
+        Ok(Json(json!({ "ok": true })).into_response())
+    }
+}

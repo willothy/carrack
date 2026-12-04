@@ -23,6 +23,7 @@ flowchart LR
 | `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
 | `gantry-meta-turso` | `MetaStore` on embedded Turso |
 | `gantry-oci` | OCI Distribution v1.1 |
+| `gantry-npm` | The npm registry protocol |
 | `gantry-server` | The `gantry` binary, configuration, and the `/api/v1` management API |
 
 New formats (`gantry-npm`, `gantry-cargo`) are crates implementing `Format`, registered in `gantry_server::app`.
@@ -83,6 +84,26 @@ chain, readable by instance administrators at `/api/v1/audit`.
 A repository `<org>/<registry>/<name>` is package `<name>` in an `oci` registry. Manifests are versions
 keyed by digest and stored as blobs; tags are tags; layers are blobs linked to the package. Cross-repository
 mounts link an existing blob without copying it. `/v2/token` implements the Docker bearer handshake.
+
+## npm mapping
+
+A registry is mounted at `/npm/<org>/<registry>/`, so `.npmrc` holds `registry=https://host/npm/acme/js/` (or
+`@acme:registry=…`) and `//host/npm/acme/js/:_authToken=<gantry token>`. Package `<name>` (scoped names keep
+their `@scope/`) is a package; each published version is a version whose `metadata` is the version manifest npm
+sent, minus `dist.tarball`; dist-tags are tags. Tarballs are sha512 blobs linked to the package, verified against
+the manifest's `integrity` and `shasum` before anything is recorded.
+
+- Packuments are built from the versions and tags on each read, with tarball URLs under `GANTRY_PUBLIC_URL`;
+  `Accept: application/vnd.npm.install-v1+json` gets the abbreviated form.
+- Republishing a version is refused (403) like npmjs, rather than treated as a tag move.
+- `npm deprecate` and `npm unpublish name@version` send back an edited packument; Gantry diffs it against the
+  stored versions and tags. A changed `deprecated` message is written to the version's metadata
+  (`MetaStore::set_version_metadata`), a missing version is deleted and its tarball unlinked, and changed
+  dist-tags move. Other edits to published versions are ignored. `_rev` is reported but not checked.
+- Permissions: `read` for packuments and tarballs, `write` for publish, dist-tags, and deprecation, `delete` for
+  unpublishing a version or a whole package.
+- `/-/whoami` returns the token's name. `npm login` and `npm adduser` get a 501 explaining how to configure a
+  token from the management API.
 
 ## Management API
 

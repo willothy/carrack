@@ -138,7 +138,7 @@ async fn push_pull_and_permissions() {
         assert_eq!(status, StatusCode::CREATED);
     }
     let (status, _) = server
-        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "js", "format": "npm" })))
+        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "js", "format": "cargo" })))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "formats this build does not serve are refused");
 
