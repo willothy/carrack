@@ -442,6 +442,21 @@ impl MetaStore for TursoMeta {
         Ok(())
     }
 
+    async fn set_version_metadata(
+        &self,
+        version_id: &str,
+        metadata: &serde_json::Value,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let changed = self
+            .audited("UPDATE versions SET metadata = ? WHERE id = ?", params![metadata.to_string(), version_id], audit)
+            .await?;
+        if changed == 0 {
+            return Err(Error::not_found(format!("version {version_id}")));
+        }
+        Ok(())
+    }
+
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>> {
         self.read_all(
             &format!(
@@ -746,6 +761,25 @@ mod tests {
         let package = meta.link_blob(&registry.id, "app", &layer).await.unwrap();
         assert_eq!(package.id, published.package.id);
         assert!(meta.package_blob(&package.id, &layer.digest).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn version_metadata_updates() {
+        let (_dir, meta, org, registry) = setup().await;
+        let digest = Digest::sha256(b"tarball");
+        let published = meta
+            .publish(&publish(&registry, "1.0.0", &digest, &[]), &audit(Some(&org.id), "version.publish"))
+            .await
+            .unwrap();
+        let deprecated = json!({ "mediaType": "x", "deprecated": "use 2.x" });
+        meta.set_version_metadata(&published.version.id, &deprecated, &audit(Some(&org.id), "version.deprecate"))
+            .await
+            .unwrap();
+        let version = meta.version(&published.package.id, "1.0.0").await.unwrap().unwrap();
+        assert_eq!(version.metadata, deprecated);
+        assert_eq!(version.digest, Some(digest));
+        let missing = meta.set_version_metadata("nope", &deprecated, &audit(Some(&org.id), "version.deprecate")).await;
+        assert!(matches!(missing, Err(Error::NotFound(_))));
     }
 
     #[tokio::test]
