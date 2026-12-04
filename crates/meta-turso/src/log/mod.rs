@@ -29,7 +29,7 @@ use std::{
 use futures::TryStreamExt;
 use gantry_core::{Error, Result, blob::Bucket};
 use object_store::{ObjectStoreExt, PutMode, PutOptions, PutPayload};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, watch};
 use turso::Connection;
 
 pub(crate) use self::restore::restore;
@@ -76,7 +76,7 @@ pub(crate) struct Log {
     db: turso::Database,
     state: StdMutex<State>,
     /// Why writes stopped, once another writer took the log over.
-    fenced: StdMutex<Option<String>>,
+    fenced: watch::Sender<Option<String>>,
     snapshot_wanted: Arc<Notify>,
 }
 
@@ -233,13 +233,18 @@ impl Log {
             snapshot_every: config.snapshot_every.max(1),
             db,
             state: StdMutex::default(),
-            fenced: StdMutex::default(),
+            fenced: watch::Sender::new(None),
             snapshot_wanted: Arc::default(),
         }
     }
 
+    /// Watches for fencing: the reason once writes stopped.
+    pub(crate) fn fencing(&self) -> watch::Receiver<Option<String>> {
+        self.fenced.subscribe()
+    }
+
     pub(crate) fn check_fenced(&self) -> Result<()> {
-        match &*self.fenced.lock().expect("fence lock") {
+        match &*self.fenced.borrow() {
             Some(reason) => Err(Error::Database(format!("metadata writes are stopped: {reason}"))),
             None => Ok(()),
         }
@@ -248,7 +253,7 @@ impl Log {
     fn fence(&self, reason: String) -> Error {
         tracing::error!(reason, "fenced: this gantry no longer accepts metadata writes");
         let error = Error::Database(format!("metadata writes are stopped: {reason}"));
-        *self.fenced.lock().expect("fence lock") = Some(reason);
+        self.fenced.send_replace(Some(reason));
         error
     }
 
@@ -384,7 +389,8 @@ impl Log {
         let superseded = |by: String| {
             Error::Database(format!(
                 "this data directory's metadata (generation {generation}, segment {seq}) was superseded: {by}. \
-                 Its unshipped changes were never acknowledged. Move meta.db aside to restore from the log"
+                 Its unshipped changes were never acknowledged. Remove meta.db from the data directory (or move it \
+                 aside) and start again to restore from the log"
             ))
         };
         if newest > generation {
@@ -395,7 +401,9 @@ impl Log {
             return Err(superseded(format!("the log has a snapshot at segment {snapshot_seq}")));
         }
         *self.state.lock().expect("state lock") = State { generation, seq, snapshot_seq, ..Default::default() };
-        self.ship(conn).await?;
+        self.ship(conn)
+            .await
+            .map_err(|e| if self.fenced.borrow().is_some() { superseded(e.to_string()) } else { e })?;
         let seq = self.state.lock().expect("state lock").seq;
         if let Some(last) = logs.get(&generation).and_then(|s| s.last()).filter(|last| **last > seq) {
             return Err(superseded(format!("the log has segment {last}")));

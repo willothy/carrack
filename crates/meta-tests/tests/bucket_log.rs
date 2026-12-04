@@ -232,8 +232,14 @@ async fn a_restore_fences_the_old_writer(log: BucketLog) {
     registry(&old, &acme, "before").await.unwrap();
 
     // A second gantry on an empty disk, while the first still runs.
+    let fenced = old.fenced();
     let (_new_disk, new) = restore(&old_disk.log).await;
+    let fenced = tokio::spawn(fenced);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!fenced.is_finished(), "fenced before its next write");
     assert_fenced(registry(&old, &acme, "lost").await, "sealed by a restore");
+    let reason = tokio::time::timeout(Duration::from_secs(5), fenced).await.unwrap().unwrap();
+    assert!(reason.contains("sealed by a restore"), "{reason}");
     assert_fenced(registry(&old, &acme, "lost-again").await, "metadata writes are stopped");
     // Reads keep working, and the refused writes reached no one.
     assert_eq!(registries(&old, &acme).await, ["before", "lost"]);
@@ -241,9 +247,11 @@ async fn a_restore_fences_the_old_writer(log: BucketLog) {
     drop(old);
     drop(new);
 
-    // The old data directory cannot rejoin.
+    // The old data directory cannot rejoin, and says how to recover.
     let reopened = TursoMeta::open_logged(old_disk.dir.path().join("meta.db"), &old_disk.log).await;
     assert_fenced(reopened, "superseded");
+    let reopened = TursoMeta::open_logged(old_disk.dir.path().join("meta.db"), &old_disk.log).await;
+    assert_fenced(reopened, "Remove meta.db from the data directory");
 
     let (_disk, restored) = restore(&old_disk.log).await;
     assert_eq!(registries(&restored, &acme).await, ["after", "before"]);
@@ -269,6 +277,8 @@ async fn the_second_of_two_writers_on_one_generation_is_fenced(log: BucketLog) {
     registry(&a, &acme, "a-again").await.unwrap();
     drop(a);
     drop(b);
+    let reopened = TursoMeta::open_logged(copy.path().join("meta.db"), &first.log).await;
+    assert_fenced(reopened, "superseded");
     let (_disk, restored) = restore(&first.log).await;
     assert_eq!(registries(&restored, &acme).await, ["a", "a-again"]);
 }

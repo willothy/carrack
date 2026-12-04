@@ -313,6 +313,22 @@ impl TursoMeta {
         log.snapshot(&self.writer).await
     }
 
+    /// Resolves with the reason once this store is fenced: another Gantry
+    /// took over its bucket log, and it refuses every write from then on.
+    /// The server shuts down on it so its orchestrator restarts it. Never
+    /// resolves for a store without a bucket log.
+    pub fn fenced(&self) -> impl Future<Output = String> + Send + 'static {
+        let fencing = self.log.as_ref().map(|log| log.fencing());
+        async move {
+            if let Some(mut fencing) = fencing
+                && let Ok(reason) = fencing.wait_for(Option::is_some).await
+            {
+                return reason.clone().unwrap_or_default();
+            }
+            std::future::pending().await
+        }
+    }
+
     /// Opens the database file at `path` as a replica of a remote database.
     /// An empty or missing file is first filled from the remote. Every write
     /// transaction is pushed before it returns; nothing is pulled after
