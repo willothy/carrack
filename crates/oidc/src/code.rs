@@ -67,14 +67,15 @@ impl Oidc {
         ];
         let methods = &metadata.token_endpoint_auth_methods_supported;
         let basic = methods.is_empty() || methods.iter().any(|m| m == "client_secret_basic");
-        let mut request = self.http.post(&endpoint);
+        let mut request = self.http.post(&endpoint).map_err(|e| OidcError::provider(issuer, e))?;
         if basic {
             let encode = |s: &str| byte_serialize(s.as_bytes()).collect::<String>();
             request = request.basic_auth(encode(client_id), Some(encode(client_secret)));
         } else {
             form.push(("client_secret", client_secret));
         }
-        let response = request.form(&form).send().await.map_err(|e| OidcError::provider(issuer, e))?;
+        let response =
+            request.form(&form).send().await.map_err(|e| OidcError::provider(issuer, gantry_outbound::describe(e)))?;
         let status = response.status();
         let body = response.bytes().await.map_err(|e| OidcError::provider(issuer, e))?;
         if !status.is_success() {

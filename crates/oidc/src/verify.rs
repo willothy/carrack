@@ -33,7 +33,7 @@ pub struct Expected<'a> {
 }
 
 pub async fn verify(
-    http: &reqwest::Client,
+    http: &gantry_outbound::Client,
     provider: &Provider,
     token: &str,
     expected: &Expected<'_>,
