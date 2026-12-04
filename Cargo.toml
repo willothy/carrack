@@ -10,6 +10,7 @@ repository = "https://github.com/willothy/gantry"
 rust-version = "1.88"
 
 [workspace.dependencies]
+gantry-cargo = { path = "crates/cargo" }
 gantry-core = { path = "crates/core" }
 gantry-meta-turso = { path = "crates/meta-turso" }
 gantry-oci = { path = "crates/oci" }
@@ -29,6 +30,7 @@ object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
 percent-encoding = "2"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

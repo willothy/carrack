@@ -974,6 +974,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gantry-cargo"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "gantry-core",
+ "semver",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "gantry-core"
 version = "0.1.0"
 dependencies = [
@@ -1037,6 +1050,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "gantry-cargo",
  "gantry-core",
  "gantry-meta-turso",
  "gantry-oci",
