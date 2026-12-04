@@ -14,10 +14,9 @@ futures.workspace = true
 gantry-core.workspace = true
 gantry-meta-postgres.workspace = true
 gantry-meta-turso.workspace = true
+object_store.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
-
-[dev-dependencies]
 turso.workspace = true
