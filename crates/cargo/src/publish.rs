@@ -183,7 +183,7 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
     let size = crate_file.len() as i64;
     let digest = access.gantry.blobs.put_bytes(crate_file, Algorithm::Sha256).await?;
     let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/gzip".to_owned()) };
-    meta.link_blob(&access.registry.id, &new.name, &link).await?;
+    access.gantry.link_blob(&access.registry, &new.name, &link).await?;
     let cksum = digest.hex().to_owned();
     let audit = access.audit("version.publish", &new.name, &new.vers, json!({ "size": size, "cksum": cksum }));
     let publish = Publish {

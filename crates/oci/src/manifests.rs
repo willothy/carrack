@@ -4,6 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use gantry_core::{
+    Digest,
     digest::{Algorithm, Hasher},
     model::{BlobLink, Publish, RefKind, VersionRef},
 };
@@ -103,12 +104,22 @@ impl Handler<'_> {
         let refs = manifest_refs(&doc)?;
         let external = external_layers(&doc);
         let package = self.package().await?;
+        // Touching the links restarts their garbage collection grace period, so
+        // they cannot be collected between this check and the publish.
+        let blobs: Vec<Digest> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Blob && !external.contains(&r.digest.as_str()))
+            .map(|r| r.digest.clone())
+            .collect();
+        let linked = match &package {
+            Some(p) => self.gantry.meta.touch_blob_links(&p.id, &blobs).await?,
+            None => Vec::new(),
+        };
         for reference in &refs {
             let known = match (&package, reference.kind) {
                 (_, RefKind::Subject) => true,
-                (_, RefKind::Blob) if external.contains(&reference.digest.as_str()) => true,
-                (None, _) => false,
-                (Some(p), RefKind::Blob) => self.gantry.meta.package_blob(&p.id, &reference.digest).await?.is_some(),
+                (_, RefKind::Blob) => !blobs.contains(&reference.digest) || linked.contains(&reference.digest),
+                (None, RefKind::Manifest) => false,
                 (Some(p), RefKind::Manifest) => {
                     self.gantry.meta.version(&p.id, reference.digest.as_str()).await?.is_some()
                 }
@@ -121,7 +132,7 @@ impl Handler<'_> {
         let size = bytes.len() as i64;
         self.gantry.blobs.put_bytes(bytes, algorithm).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some(media_type.clone()) };
-        self.gantry.meta.link_blob(&self.repo.registry.id, self.repo.name.package, &link).await?;
+        self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
 
         let subject = doc.get("subject").and_then(|s| s.get("digest")).and_then(Value::as_str).map(str::to_owned);
         let artifact_type = doc

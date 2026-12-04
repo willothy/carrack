@@ -1636,7 +1636,7 @@ mod tests {
 
         // Once the version is gone the stale link no longer protects it.
         meta.delete_version(&published.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
-        assert_eq!(candidates(far_future()).await, [layer.clone()]);
+        assert_eq!(candidates(far_future()).await, std::slice::from_ref(&layer));
         assert!(meta.claim_blob(&layer, 7, far_future()).await.unwrap());
         assert!(meta.package_blob(&package.id, &layer).await.unwrap().is_none());
         assert!(meta.unreferenced_blobs(far_future(), None, 10).await.unwrap()[0].claimed);
@@ -1651,7 +1651,7 @@ mod tests {
         assert!(meta.claim_blob(&layer, 7, past).await.unwrap());
 
         meta.delete_claimed_blob(&layer).await.unwrap();
-        assert_eq!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap(), [layer.clone()]);
+        assert_eq!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap(), std::slice::from_ref(&layer));
         meta.link_blob(&registry.id, "app", &link(&layer)).await.unwrap();
         assert!(meta.missing_blobs(std::slice::from_ref(&layer)).await.unwrap().is_empty());
     }
@@ -1680,7 +1680,7 @@ mod tests {
         let before_touch = Utc::now();
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let linked = meta.touch_blob_links(&package.id, &[layer.clone(), Digest::sha256(b"nope")]).await.unwrap();
-        assert_eq!(linked, [layer.clone()]);
+        assert_eq!(linked, std::slice::from_ref(&layer));
         assert!(!meta.claim_blob(&layer, 7, before_touch).await.unwrap());
     }
 
