@@ -726,3 +726,65 @@ async fn trusted_publishing_exchanges_ci_tokens() {
     assert_eq!(exchanged[0]["details"]["claims"]["ref"], "refs/heads/main");
     assert!(events.iter().any(|e| e["action"] == "trust_policy.create"));
 }
+
+/// With per-org SSO, an invitation admits someone outside the allowed
+/// domains with its role and teams, an auto-join domain sets the role of
+/// new members, and an org's IdP is never trusted for another org's
+/// invitations.
+#[tokio::test]
+async fn invitations_and_domains_with_per_org_sso() {
+    let h = start().await;
+    let invite = json!({ "email": "Bob@Contractor.test", "role": "admin", "teams": ["platform"] });
+    let (status, invitation) = h.api(Method::POST, "/api/v1/orgs/acme/invitations", &h.admin, Some(invite)).await;
+    assert_eq!(status, StatusCode::CREATED, "{invitation}");
+    let missing = json!({ "email": "x@y.test", "teams": ["nope"] });
+    assert_eq!(
+        h.api(Method::POST, "/api/v1/orgs/acme/invitations", &h.admin, Some(missing)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let again = json!({ "email": "bob@contractor.test" });
+    assert_eq!(
+        h.api(Method::POST, "/api/v1/orgs/acme/invitations", &h.admin, Some(again)).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Outside the allowed domains and uninvited: refused, as before.
+    h.idp.set(|s| {
+        s.user = json!({ "sub": "dave", "email": "dave@contractor.test", "email_verified": true, "groups": [] })
+    });
+    let (landing, _) = h.sign_in_redirect().await;
+    assert_eq!(params(&landing).get("error").map(String::as_str), Some("access_denied"));
+
+    h.idp.set(|s| {
+        s.user = json!({ "sub": "bob", "email": "bob@contractor.test", "email_verified": true, "groups": [] })
+    });
+    let (bob, user) = h.sign_in().await;
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &bob, None).await;
+    assert_eq!(me["memberships"][0]["role"], "admin");
+    let (_, platform) = h.api(Method::GET, "/api/v1/orgs/acme/teams/platform", &bob, None).await;
+    assert_eq!((&platform["members"][0]["id"], &platform["members"][0]["source"]), (&user["id"], &json!("manual")));
+    let (_, open) = h.api(Method::GET, "/api/v1/orgs/acme/invitations", &h.admin, None).await;
+    assert_eq!(open, json!([]), "the sign-in accepted the invitation");
+
+    let domains = json!({ "domains": [{ "domain": "acme.dev", "role": "admin" }] });
+    assert_eq!(h.api(Method::PUT, "/api/v1/orgs/acme/domains", &h.admin, Some(domains)).await.0, StatusCode::OK);
+    h.idp.set(|s| s.user = json!({ "sub": "carl", "email": "carl@acme.dev", "email_verified": true, "groups": [] }));
+    let (carl, _) = h.sign_in().await;
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &carl, None).await;
+    assert_eq!(me["memberships"][0]["role"], "admin", "the domain's role replaces the default");
+
+    // acme's IdP vouches for carl's email in acme only.
+    assert_eq!(
+        h.api(Method::POST, "/api/v1/orgs", &h.admin, Some(json!({ "slug": "beta" }))).await.0,
+        StatusCode::CREATED
+    );
+    let invite = json!({ "email": "carl@acme.dev" });
+    let (_, beta) = h.api(Method::POST, "/api/v1/orgs/beta/invitations", &h.admin, Some(invite)).await;
+    assert_eq!(h.api(Method::GET, "/api/v1/invitations", &carl, None).await.1, json!([]));
+    let accept = format!("/api/v1/invitations/{}/accept", beta["id"].as_str().unwrap());
+    assert_eq!(h.api(Method::POST, &accept, &carl, None).await.0, StatusCode::NOT_FOUND);
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &carl, None).await;
+    assert_eq!(me["memberships"].as_array().unwrap().len(), 1);
+    let events = h.audit_actions().await;
+    assert!(events.iter().any(|e| e["action"] == "invitation.accept" && e["actor"]["kind"] == "user"));
+}

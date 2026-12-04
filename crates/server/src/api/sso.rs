@@ -78,6 +78,9 @@ async fn put(
     Json(body): Json<PutSso>,
 ) -> Result<Json<SsoView>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
+    if state.settings.cloud.is_some() {
+        return Err(Error::conflict("per-org SSO is disabled: this server signs in through Gantry Cloud").into());
+    }
     let key = state
         .settings
         .encryption_key

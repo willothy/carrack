@@ -41,10 +41,10 @@ pub async fn redeem(
     let expires_at = Utc::now() + SESSION_TTL;
     let new = NewToken {
         kind: TokenKind::Session,
-        org_id: Some(code.org_id.clone()),
+        org_id: code.org_id.clone(),
         user_id: Some(user.id.clone()),
         name: user.email.clone(),
-        description: Some("SSO session".to_owned()),
+        description: Some(if code.org_id.is_some() { "SSO session" } else { "Gantry Cloud session" }.to_owned()),
         grants: Vec::new(),
         instance_admin: false,
         allowed_cidrs: Vec::new(),
@@ -52,7 +52,7 @@ pub async fn redeem(
     };
     let audit = AuditRecord {
         actor: Actor::user(&user),
-        ..ctx.audit(Some(&code.org_id), "auth.login", "", json!({ "email": user.email, "expires_at": expires_at }))
+        ..ctx.audit(code.org_id.as_deref(), "auth.login", "", json!({ "email": user.email, "expires_at": expires_at }))
     };
     let (_, session) = state.gantry.mint_token(new, Some(user.id.clone()), audit).await?;
     Ok(Json(json!({ "token": session, "expires_at": expires_at, "user": user })))

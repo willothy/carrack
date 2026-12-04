@@ -26,6 +26,8 @@ use crate::api::ApiState;
 
 pub(crate) fn router(state: ApiState) -> Router {
     Router::new()
+        .route("/auth/sso", get(login::enabled_any))
+        .route("/auth/login", get(login::start_any))
         .route("/auth/{org}/sso", get(login::enabled))
         .route("/auth/{org}/login", get(login::start))
         .route("/auth/callback", get(callback::callback))

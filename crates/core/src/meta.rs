@@ -13,8 +13,8 @@ use crate::{
     auth::Token,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
-        UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
+        TeamSource, TrustPolicy, User, UserIdentity,
     },
     model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob},
     search::PackageCursor,
@@ -24,6 +24,17 @@ use crate::{
 #[async_trait]
 pub trait MetaStore: Send + Sync + 'static {
     async fn create_org(&self, org: &Org, audit: &AuditRecord) -> Result<()>;
+    /// Creates an org and makes `user_id` its administrator in one
+    /// transaction, so the org never exists without them. `org_audit` goes to
+    /// the instance chain, `member_audit` to the new org's. Fails with
+    /// `Error::Conflict`, changing nothing, when the slug is taken.
+    async fn create_org_with_admin(
+        &self,
+        org: &Org,
+        user_id: &str,
+        org_audit: &AuditRecord,
+        member_audit: &AuditRecord,
+    ) -> Result<()>;
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>>;
     async fn org_by_id(&self, id: &str) -> Result<Option<Org>>;
     async fn list_orgs(&self) -> Result<Vec<Org>>;
@@ -256,4 +267,33 @@ pub trait MetaStore: Send + Sync + 'static {
     /// said, not a change anyone made. Deleting the registry deletes its
     /// entries.
     async fn put_upstream_entry(&self, entry: &UpstreamEntry) -> Result<()>;
+
+    /// Fails with `Error::Conflict` while the org has an invitation for the
+    /// same email.
+    async fn create_invitation(&self, invitation: &Invitation, audit: &AuditRecord) -> Result<()>;
+    async fn invitation(&self, id: &str) -> Result<Option<Invitation>>;
+    /// The org's invitations, expired ones included, oldest first.
+    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>>;
+    /// Invitations to `email` (lowercased) in every org, expired ones
+    /// included, oldest first.
+    async fn invitations_for_email(&self, email: &str) -> Result<Vec<Invitation>>;
+    async fn delete_invitation(&self, id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// In one transaction: takes the unexpired invitation `id`, makes the
+    /// user a member with its role (a current member keeps their role), and
+    /// adds them by hand to its teams that still exist. Returns the role the
+    /// user now has, or `None` (changing nothing) when the invitation is
+    /// missing or expired.
+    async fn accept_invitation(&self, id: &str, user_id: &str, audit: &AuditRecord) -> Result<Option<Role>>;
+
+    /// The org's auto-join domains, by domain.
+    async fn org_domains(&self, org_id: &str) -> Result<Vec<AutoJoinDomain>>;
+    /// Replaces the org's auto-join domains.
+    async fn put_org_domains(&self, org_id: &str, domains: &[AutoJoinDomain], audit: &AuditRecord) -> Result<()>;
+    /// Orgs that auto-join `domain` (lowercased), as `(org_id, role)`.
+    async fn domain_orgs(&self, domain: &str) -> Result<Vec<(String, Role)>>;
+
+    /// This server's Gantry Cloud registration, if it has one.
+    async fn cloud_link(&self) -> Result<Option<CloudLink>>;
+    /// Creates or replaces the registration.
+    async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()>;
 }

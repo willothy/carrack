@@ -23,6 +23,7 @@ use crate::{
     },
     blob::BlobStore,
     encryption::EncryptionKey,
+    identity::{Role, User},
     meta::MetaStore,
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
     upstream::Upstreams,
@@ -207,11 +208,20 @@ impl Gantry {
         if stale && let Err(err) = self.meta.touch_token(id, now).await {
             tracing::warn!(token = id, error = %err, "failed to record token use");
         }
+        let mut orgs = HashMap::new();
         let user = match (&token.user_id, &token.org_id) {
             (Some(user_id), Some(org_id)) => Some(self.user_access(org_id, user_id).await?),
+            (Some(user_id), None) if token.kind == TokenKind::Session => {
+                let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
+                for membership in self.meta.user_memberships(user_id).await? {
+                    let access = self.user_access(&membership.org_id, user_id).await?;
+                    orgs.insert(membership.org_id, access);
+                }
+                Some(UserAccess { user, role: None, grants: Vec::new() })
+            }
             _ => None,
         };
-        Ok(Principal::Token(Arc::new(Credential { token, user })))
+        Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
     }
 
     /// What a user may do in an org right now, from their role and teams.
@@ -247,6 +257,22 @@ impl Gantry {
         };
         let audit = ctx.audit(None, "org.create", slug, serde_json::json!({ "org_id": org.id, "name": org.name }));
         self.meta.create_org(&org, &audit).await?;
+        Ok(org)
+    }
+
+    /// Creates an org administered by `user`, in one transaction.
+    pub async fn create_org_with_admin(&self, ctx: &Ctx, slug: &str, name: Option<String>, user: &User) -> Result<Org> {
+        validate_slug("org", slug)?;
+        let org = Org {
+            id: new_id(),
+            slug: slug.to_owned(),
+            name: name.unwrap_or_else(|| slug.to_owned()),
+            created_at: Utc::now(),
+        };
+        let org_audit = ctx.audit(None, "org.create", slug, serde_json::json!({ "org_id": org.id, "name": org.name }));
+        let details = serde_json::json!({ "email": user.email, "role": Role::Admin, "source": "org.create" });
+        let member_audit = ctx.audit(Some(&org.id), "member.add", &user.id, details);
+        self.meta.create_org_with_admin(&org, &user.id, &org_audit, &member_audit).await?;
         Ok(org)
     }
 

@@ -9,7 +9,7 @@
 //! HMAC-signed tokens minted for handshakes like OCI's; they point back at the
 //! credential that minted them, so revoking it revokes every session it issued.
 
-use std::{net::IpAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use chrono::{DateTime, Utc};
@@ -222,7 +222,12 @@ impl UserAccess {
 #[derive(Clone, Debug)]
 pub struct Credential {
     pub token: Token,
+    /// For a server-wide session, the user with no role of its own: see
+    /// `orgs`.
     pub user: Option<UserAccess>,
+    /// A server-wide session's access in each org its user belongs to, by
+    /// org id, loaded fresh for every request. Empty for other credentials.
+    pub orgs: HashMap<String, UserAccess>,
 }
 
 impl Credential {
@@ -235,9 +240,12 @@ impl Credential {
         }
     }
 
-    /// The owner's limits. A credential that should have an owner but has
-    /// none loaded is refused rather than treated as unbound.
-    fn owner_allows(&self, check: impl Fn(&UserAccess) -> bool) -> bool {
+    /// The owner's limits in the org. A credential that should have an owner
+    /// but has none loaded is refused rather than treated as unbound.
+    fn owner_allows(&self, org_id: &str, check: impl Fn(&UserAccess) -> bool) -> bool {
+        if self.is_server_wide() {
+            return self.orgs.get(org_id).is_some_and(check);
+        }
         match &self.user {
             Some(user) => check(user),
             None => self.token.kind != TokenKind::Session && self.token.user_id.is_none(),
@@ -245,7 +253,13 @@ impl Credential {
     }
 
     fn in_org(&self, org_id: &str) -> bool {
-        self.token.org_id.as_deref() == Some(org_id)
+        self.token.org_id.as_deref() == Some(org_id) || (self.is_server_wide() && self.orgs.contains_key(org_id))
+    }
+
+    /// A session with no org: signed in through Gantry Cloud, it acts in
+    /// every org its user belongs to.
+    pub fn is_server_wide(&self) -> bool {
+        self.token.kind == TokenKind::Session && self.token.org_id.is_none() && !self.token.instance_admin
     }
 }
 
@@ -280,8 +294,9 @@ impl Principal {
     /// Whether the caller belongs to the org at all: an org token, or a user
     /// credential whose owner is still a member.
     pub fn is_member(&self, org_id: &str) -> bool {
-        self.credential()
-            .is_some_and(|c| c.token.instance_admin || (c.in_org(org_id) && c.owner_allows(|u| u.role.is_some())))
+        self.credential().is_some_and(|c| {
+            c.token.instance_admin || (c.in_org(org_id) && c.owner_allows(org_id, |u| u.role.is_some()))
+        })
     }
 
     pub fn is_org_admin(&self, org_id: &str) -> bool {
@@ -289,7 +304,7 @@ impl Principal {
             c.token.instance_admin
                 || (c.in_org(org_id)
                     && c.token_allows(Grant::is_org_admin)
-                    && c.owner_allows(|u| u.role == Some(Role::Admin)))
+                    && c.owner_allows(org_id, |u| u.role == Some(Role::Admin)))
         })
     }
 
@@ -301,7 +316,7 @@ impl Principal {
             c.token.instance_admin
                 || (c.in_org(&registry.org_id)
                     && c.token_allows(|g| g.allows(&registry.slug, package, action))
-                    && c.owner_allows(|u| u.allows(&registry.slug, package, action)))
+                    && c.owner_allows(&registry.org_id, |u| u.allows(&registry.slug, package, action)))
         })
     }
 
@@ -310,10 +325,10 @@ impl Principal {
     pub fn actor(&self) -> Actor {
         match self.credential() {
             None => Actor { kind: ActorKind::Anonymous, id: None, name: None, token: None },
-            Some(Credential { token, user: Some(access) }) => {
+            Some(Credential { token, user: Some(access), .. }) => {
                 Actor { token: Some(token.id.clone()), ..Actor::user(&access.user) }
             }
-            Some(Credential { token, user: None }) => Actor {
+            Some(Credential { token, user: None, .. }) => Actor {
                 kind: ActorKind::Token,
                 id: Some(token.id.clone()),
                 name: Some(token.name.clone()),
@@ -433,7 +448,7 @@ mod tests {
             last_used_at: None,
             revoked_at: None,
         };
-        Principal::Token(Arc::new(Credential { token, user }))
+        Principal::Token(Arc::new(Credential { token, user, orgs: HashMap::new() }))
     }
 
     fn access(role: Option<Role>, grants: Vec<Grant>) -> UserAccess {
@@ -487,5 +502,34 @@ mod tests {
         assert_eq!(unbound.actor().kind, ActorKind::Token);
         assert_eq!(admin.actor().kind, ActorKind::User);
         assert_eq!(admin.actor().token.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn server_wide_sessions_act_in_each_membership() {
+        let registry = |org: &str| Registry {
+            id: "r".into(),
+            org_id: org.into(),
+            slug: "containers".into(),
+            format: crate::model::RegistryFormat::Oci,
+            visibility: Visibility::Private,
+            description: None,
+            created_at: Utc::now(),
+            upstream: None,
+        };
+        let read = Grant { registries: "containers".into(), packages: "*".into(), actions: vec![Action::Read] };
+        let Principal::Token(base) = credential(TokenKind::Session, vec![], Some(access(None, vec![]))) else {
+            unreachable!()
+        };
+        let mut credential = (*base).clone();
+        credential.token.org_id = None;
+        credential.orgs.insert("a".into(), access(Some(Role::Admin), vec![]));
+        credential.orgs.insert("b".into(), access(Some(Role::Member), vec![read]));
+        let session = Principal::Token(Arc::new(credential));
+        assert!(session.is_org_admin("a") && session.can(&registry("a"), Some("api"), Action::Delete));
+        assert!(session.is_member("b") && !session.is_org_admin("b"));
+        assert!(session.can(&registry("b"), Some("api"), Action::Read));
+        assert!(!session.can(&registry("b"), Some("api"), Action::Write));
+        assert!(!session.is_member("c") && !session.can(&registry("c"), Some("api"), Action::Read));
+        assert!(!session.is_instance_admin());
     }
 }

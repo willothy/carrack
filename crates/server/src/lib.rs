@@ -1,5 +1,6 @@
 pub mod api;
 mod auth;
+pub mod cloud;
 
 use std::sync::Arc;
 
@@ -15,7 +16,10 @@ use gantry_core::{
     gc::{Collector, GcConfig},
 };
 use gantry_oidc::Oidc;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower_http::{
+    cors::{AllowOrigin, CorsLayer},
+    trace::TraceLayer,
+};
 use url::Url;
 
 pub use gantry_core::encryption::EncryptionKey;
@@ -30,6 +34,17 @@ pub struct Settings {
     pub encryption_key: Option<EncryptionKey>,
     /// Grace period and upload TTL for API-triggered garbage collection.
     pub gc: GcConfig,
+    /// Sign-in through Gantry Cloud for every org, instead of per-org SSO.
+    pub cloud: Option<Arc<cloud::CloudMode>>,
+}
+
+impl Settings {
+    /// Whether a browser on `origin` may call `/api` and `/auth` and receive
+    /// sign-in results: a configured dashboard, or the registered tenant's.
+    pub fn allows_origin(&self, origin: &url::Origin) -> bool {
+        self.dashboard_origins.iter().any(|url| &url.origin() == origin)
+            || self.cloud.as_ref().is_some_and(|cloud| cloud.is_dashboard_origin(origin))
+    }
 }
 
 pub fn app(gantry: Arc<Gantry>) -> Router {
@@ -46,14 +61,21 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
         collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
         settings: Arc::new(settings),
     };
-    let mut control = api::router(state.clone()).merge(auth::router(state.clone()));
-    if !state.settings.dashboard_origins.is_empty() {
-        let origins = state.settings.dashboard_origins.iter().map(|url| {
-            HeaderValue::from_str(&url.origin().ascii_serialization()).expect("an origin is a valid header value")
+    let mut control = api::router(state.clone())
+        .merge(auth::router(state.clone()))
+        .route("/cloud/challenge", get(cloud::challenge).with_state(state.clone()));
+    if !state.settings.dashboard_origins.is_empty() || state.settings.cloud.is_some() {
+        let settings = state.settings.clone();
+        let allowed = AllowOrigin::predicate(move |origin: &HeaderValue, _| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|o| Url::parse(o).ok())
+                .is_some_and(|url| settings.allows_origin(&url.origin()))
         });
         control = control.layer(
             CorsLayer::new()
-                .allow_origin(origins.collect::<Vec<_>>())
+                .allow_origin(allowed)
                 .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE])
                 .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
                 .max_age(std::time::Duration::from_secs(600)),

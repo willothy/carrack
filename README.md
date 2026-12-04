@@ -7,7 +7,9 @@ Status: OCI is implemented and passes the OCI distribution-spec conformance suit
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io. A web dashboard lives in `dashboard/`; see
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io. Gantry
+Cloud (`gantry-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
+email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
 [docs/architecture.md](docs/architecture.md) for the design.
 
 ## Run it
@@ -155,6 +157,33 @@ curl -s https://registry.example.com/auth/oidc/exchange -H 'content-type: applic
   -d "{\"org\": \"acme\", \"token\": \"$jwt\"}" | jq -r .token   # a gty_ token for 15 minutes
 ```
 
+### Gantry Cloud
+
+Instead of per-org SSO, a server can sign everyone in through Gantry Cloud. Create a tenant in the cloud (the
+dashboard's Self-host area, or `POST /v1/tenants`), then start the server with its registration token:
+
+```sh
+docker run -p 8080:8080 -v gantry:/data \
+  -e GANTRY_PUBLIC_URL=https://registry.acme.com -e GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  -e GANTRY_CLOUD_URL=https://cloud.gantry.dev -e GANTRY_CLOUD_REGISTRATION_TOKEN=gtr_… gantry
+```
+
+On startup the server registers its public URL (the cloud calls it back to check it answers there, so the URL
+must be reachable from the cloud), keeps the OIDC client it receives encrypted, and retries with backoff until the
+cloud accepts. Then:
+
+- Signing in creates the user but grants nothing. People get in through invitations
+  (`POST /api/v1/orgs/acme/invitations {"email", "role", "teams"}`, accepted by the invitee) or an org's auto-join
+  domains (`PUT /api/v1/orgs/acme/domains {"domains": [{"domain": "acme.com", "role": "member"}]}`).
+- One session works in every org the person belongs to on that server. Members, teams, roles, and tokens stay on
+  the server, as do audit events.
+- Per-org SSO is off. Invitations and auto-join domains also work with per-org SSO: signing in through an org's
+  connection accepts that org's invitation (even outside its allowed domains), and a matching domain sets the new
+  member's role.
+
+The hosted server is the same binary with `GANTRY_CLOUD_PRIMARY=true` and static client credentials; there, any
+signed-in person may create an org. Run the cloud itself with `gantry-cloud` (Postgres, see below).
+
 ### Retention and garbage collection
 
 Deleted versions, unpublished packages, and abandoned uploads are cleaned up by garbage collection, which
@@ -227,8 +256,30 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
 | `GANTRY_GC_GRACE` | `24h` | Blobs and objects created or referenced more recently are never collected |
 | `GANTRY_UPLOAD_TTL` | `24h` | Upload sessions idle longer than this are deleted |
 | `GANTRY_GC_TEST_MODE` | `false` | Allow a grace period or upload TTL under an hour (tests only) |
+| `GANTRY_CLOUD_URL` | | Sign in through this Gantry Cloud for every org (per-org SSO is then off) |
+| `GANTRY_CLOUD_REGISTRATION_TOKEN` | | A tenant's registration token: register this server's public URL on startup (needs `GANTRY_ENCRYPTION_KEY`) |
+| `GANTRY_CLOUD_PRIMARY` | `false` | This is the hosted server: use the client below, and let signed-in people create orgs |
+| `GANTRY_CLOUD_CLIENT_ID`, `GANTRY_CLOUD_CLIENT_SECRET` | | The hosted server's OIDC client at the cloud |
 
 Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` variables.
+
+### Gantry Cloud (`gantry-cloud`)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GANTRY_CLOUD_LISTEN` | `0.0.0.0:8080` | Listen address |
+| `GANTRY_CLOUD_PUBLIC_URL` | | Where people and servers reach the cloud; also the OIDC issuer |
+| `GANTRY_CLOUD_DATABASE_URL` | | Postgres (`postgres://…`); migrations apply on startup |
+| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key sealing signing keys and company IdP secrets |
+| `GANTRY_CLOUD_GITHUB_CLIENT_ID`, `_SECRET` | | GitHub OAuth app (`GANTRY_CLOUD_GITHUB_URL`, `_API_URL` for GitHub Enterprise) |
+| `GANTRY_CLOUD_GOOGLE_CLIENT_ID`, `_SECRET` | | Google OAuth client (`GANTRY_CLOUD_GOOGLE_ISSUER` to change the issuer) |
+| `GANTRY_CLOUD_SMTP_URL` | | `smtps://user:pass@host` for sign-in links; `GANTRY_CLOUD_MAIL_FROM` sets the sender |
+| `GANTRY_CLOUD_PRIMARY_HOST` | | The hosted dashboard's host (`app.gantry.dev`): the dashboard client's redirect URI and CORS origin |
+| `GANTRY_CLOUD_TENANT_DOMAIN` | | Tenants' dashboards are at `https://<slug>.<domain>` |
+| `GANTRY_CLOUD_PRIMARY_API_URL`, `_REGISTRY_URL`, `_CLIENT_ID`, `_CLIENT_SECRET` | | The hosted registry server and its client |
+| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Ranges outbound requests (company IdPs, registration callbacks) may reach besides public addresses |
+| `GANTRY_CLOUD_KEY_ROTATION` | `30d` | How long each ID token signing key signs |
+| `GANTRY_CLOUD_DEV` | `false` | Log sign-in links instead of mailing them, admit dashboards on `http://localhost`, drop `Secure` cookies |
 
 ### Where metadata lives
 
@@ -260,6 +311,7 @@ cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq;
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 cargo build -p gantry-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
 cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
+cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
 ```
 
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless
@@ -268,7 +320,7 @@ pointed at a server; the scripts take `GANTRY_DATABASE_URL` to run against Postg
 ```sh
 docker run -d --name gantry-pg -p 5433:5432 -e POSTGRES_PASSWORD=gantry postgres:17
 export GANTRY_TEST_POSTGRES_URL=postgres://postgres:gantry@localhost:5433/postgres
-cargo test -p gantry-meta-tests -p gantry-server        # suite and HTTP tests on Postgres
+cargo test -p gantry-meta-tests -p gantry-server -p gantry-cloud   # suite, HTTP tests, and the cloud on Postgres
 
 tursodb --sync-server 127.0.0.1:8081 --sync-dir /tmp/turso-sync &   # tursodb 0.8.4 from the turso releases
 GANTRY_TEST_TURSO_SYNC_URL=http://127.0.0.1:8081 cargo test -p gantry-meta-tests --test turso_sync

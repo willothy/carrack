@@ -1,0 +1,378 @@
+//! A registry server in cloud mode against a real cloud: registration,
+//! signing in through the cloud, access only by invitation or auto-join
+//! domain, one session across orgs, and access ending the moment a
+//! membership or team grant does.
+
+mod support;
+
+use std::{net::SocketAddr, sync::Arc};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use gantry_core::{
+    Gantry,
+    blob::{BlobStore, Bucket},
+    encryption::EncryptionKey,
+    service::GantryConfig,
+};
+use gantry_server::{
+    Settings,
+    cloud::{CloudConfig, CloudMode},
+};
+use object_store::memory::InMemory;
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{Value, json};
+use support::{Browser, Options, PRIMARY_CLIENT, PRIMARY_SECRET, TestCloud, query};
+
+const DASHBOARD: &str = "http://dash.test";
+
+struct Registry {
+    base: String,
+    admin: String,
+    gantry: Arc<Gantry>,
+    key: EncryptionKey,
+    http: Client,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
+}
+
+fn key() -> EncryptionKey {
+    STANDARD.encode([9u8; 32]).parse().unwrap()
+}
+
+/// Binds a listener for a registry server, so its URL is known before the
+/// cloud (which needs the hosted server's URL) starts.
+async fn listener() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (listener, base)
+}
+
+async fn registry(listener: tokio::net::TcpListener, base: String, config: CloudConfig) -> (Registry, Arc<CloudMode>) {
+    let (guard, meta) = gantry_meta_tests::fixtures::turso().await.unwrap();
+    let config_g = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let gantry = Arc::new(Gantry::new(Arc::new(meta), blobs, config_g).await.unwrap().with_encryption_key(key()));
+    let admin = gantry_core::auth::generate_token().2;
+    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let cloud = Arc::new(CloudMode::new(config));
+    let settings = Settings {
+        dashboard_origins: vec![DASHBOARD.parse().unwrap()],
+        encryption_key: Some(key()),
+        cloud: Some(cloud.clone()),
+        ..Default::default()
+    };
+    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    cloud.start(gantry.clone(), key()).await.unwrap();
+    let registry = Registry { base, admin, gantry, key: key(), http: Client::new(), _meta: Box::new(guard) };
+    (registry, cloud)
+}
+
+impl Registry {
+    async fn call(&self, method: Method, path: &str, token: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> Value {
+        let (status, body) = self.call(method, path, &self.admin.clone(), body).await;
+        assert!(status.is_success(), "{path}: {status} {body}");
+        body
+    }
+
+    /// Signs the browser's cloud user in to this server, as the dashboard
+    /// does, and returns the session.
+    async fn session(&self, browser: &mut Browser, path: &str) -> String {
+        let (verifier, challenge) = support::pkce();
+        let url = format!(
+            "{}{path}?redirect_uri={DASHBOARD}/cb&state=st&code_challenge={challenge}&code_challenge_method=S256",
+            self.base
+        );
+        let landed = browser.follow(&url, DASHBOARD).await;
+        assert_eq!(query(&landed, "state").as_deref(), Some("st"));
+        let code = query(&landed, "code").unwrap_or_else(|| panic!("no code: {landed}"));
+        let response = self
+            .http
+            .post(format!("{}/auth/token", self.base))
+            .json(&json!({ "code": code, "code_verifier": verifier }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        body["token"].as_str().unwrap().to_owned()
+    }
+}
+
+/// A tenant in the cloud and its registration token.
+async fn tenant(cloud: &TestCloud, slug: &str) -> String {
+    let mut owner = Browser::new();
+    cloud.sign_in_by_email(&mut owner, &format!("owner@{slug}.test")).await;
+    let token = cloud.dashboard_token(&mut owner).await;
+    let (_, created) = cloud.api(Method::POST, "/v1/tenants", &token, Some(json!({ "slug": slug }))).await;
+    created["registration_token"].as_str().unwrap().to_owned()
+}
+
+async fn linked(cloud: &TestCloud) -> (Registry, Arc<CloudMode>) {
+    let registration = tenant(cloud, "acme").await;
+    let (listener, base) = listener().await;
+    let config = CloudConfig { url: cloud.url.parse().unwrap(), registration_token: Some(registration), primary: None };
+    let (registry, mode) = registry(listener, base, config).await;
+    for _ in 0..100 {
+        if mode.client().is_some() {
+            return (registry, mode);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the server did not register");
+}
+
+fn names(orgs: &Value) -> Vec<&str> {
+    orgs.as_array().unwrap().iter().map(|o| o["slug"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn access_comes_only_from_invitations_and_domains() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, _) = linked(&cloud).await;
+    let status: Value =
+        server.http.get(format!("{}/auth/sso", server.base)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(status, json!({ "enabled": true, "provider": "gantry-cloud" }));
+    let status: Value =
+        server.http.get(format!("{}/auth/acme/sso", server.base)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["provider"], "gantry-cloud");
+
+    for org in ["acme", "beta"] {
+        server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": org }))).await;
+    }
+    server
+        .admin(Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "containers", "format": "oci" })))
+        .await;
+    server.admin(Method::POST, "/api/v1/orgs/beta/registries", Some(json!({ "slug": "js", "format": "npm" }))).await;
+    let readers = json!({ "slug": "readers", "name": "Readers", "grants": [{ "registries": "containers", "actions": ["read"] }] });
+    server.admin(Method::POST, "/api/v1/orgs/acme/teams", Some(readers)).await;
+
+    // Signing in creates the user and nothing else.
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!((me["kind"].as_str(), me["memberships"].clone()), (Some("user"), json!([])));
+    assert_eq!(me["session"]["org"], Value::Null);
+    let (_, orgs) = server.call(Method::GET, "/api/v1/orgs", &session, None).await;
+    assert_eq!(orgs, json!([]));
+    let packages = "/api/v1/orgs/acme/registries/containers/packages";
+    assert_eq!(server.call(Method::GET, packages, &session, None).await.0, StatusCode::NOT_FOUND);
+    let (status, _) = server.call(Method::POST, "/api/v1/orgs", &session, Some(json!({ "slug": "mine" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the hosted server lets users create orgs");
+
+    // An invitation, accepted, grants the role and teams it names.
+    let invite = json!({ "email": "Ada@Example.test", "role": "member", "teams": ["readers"] });
+    let invitation = server.admin(Method::POST, "/api/v1/orgs/acme/invitations", Some(invite)).await;
+    assert_eq!(
+        (invitation["email"].as_str(), invitation["teams"].clone()),
+        (Some("ada@example.test"), json!(["readers"]))
+    );
+    let carol = server
+        .admin(Method::POST, "/api/v1/orgs/acme/invitations", Some(json!({ "email": "carol@example.test" })))
+        .await;
+    let (_, mine) = server.call(Method::GET, "/api/v1/invitations", &session, None).await;
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    assert_eq!(mine[0]["org"]["slug"], "acme");
+    let carols = format!("/api/v1/invitations/{}/accept", carol["id"].as_str().unwrap());
+    assert_eq!(server.call(Method::POST, &carols, &session, None).await.0, StatusCode::NOT_FOUND);
+    let accept = format!("/api/v1/invitations/{}/accept", mine[0]["id"].as_str().unwrap());
+    let (status, accepted) = server.call(Method::POST, &accept, &session, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((accepted["org"]["slug"].as_str(), accepted["role"].as_str()), (Some("acme"), Some("member")));
+    assert_eq!(server.call(Method::GET, packages, &session, None).await.0, StatusCode::OK);
+    assert_eq!(
+        server.call(Method::GET, "/api/v1/orgs/acme/invitations", &session, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Beta auto-joins example.test as admins: the next sign-in joins it.
+    let domains = json!({ "domains": [{ "domain": "Example.test", "role": "admin" }] });
+    let (status, saved) =
+        server.call(Method::PUT, "/api/v1/orgs/beta/domains", &server.admin.clone(), Some(domains)).await;
+    assert_eq!(
+        (status, saved),
+        (StatusCode::OK, json!({ "domains": [{ "domain": "example.test", "role": "admin" }] }))
+    );
+    let second = server.session(&mut ada, "/auth/beta/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &second, None).await;
+    let roles: Vec<(&str, &str)> = me["memberships"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["org"]["slug"].as_str().unwrap(), m["role"].as_str().unwrap()))
+        .collect();
+    assert_eq!(roles, [("acme", "member"), ("beta", "admin")]);
+
+    // One session acts in both orgs, each with its own role.
+    let (_, orgs) = server.call(Method::GET, "/api/v1/orgs", &session, None).await;
+    assert_eq!(names(&orgs), ["acme", "beta"]);
+    assert_eq!(
+        server.call(Method::GET, "/api/v1/orgs/beta/registries/js/packages", &session, None).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/beta/invitations", &session, None).await.0, StatusCode::OK);
+    let token = json!({ "name": "ci", "grants": [{ "registries": "js", "actions": ["read", "write"] }] });
+    let (status, created) = server.call(Method::POST, "/api/v1/orgs/beta/tokens", &session, Some(token)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["token"]["user_id"], me["user"]["id"]);
+
+    // Someone else signs in: no orgs, and nobody else's invitations.
+    let mut eve = Browser::new();
+    cloud.sign_in_by_email(&mut eve, "eve@elsewhere.test").await;
+    let eves = server.session(&mut eve, "/auth/login").await;
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs", &eves, None).await.1, json!([]));
+    assert_eq!(server.call(Method::GET, "/api/v1/invitations", &eves, None).await.1, json!([]));
+    assert_eq!(server.call(Method::POST, &carols, &eves, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, packages, &eves, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/beta", &eves, None).await.0, StatusCode::NOT_FOUND);
+
+    // Per-org SSO is off in cloud mode.
+    let sso = json!({ "issuer": "https://idp.test", "client_id": "x", "client_secret": "y" });
+    assert_eq!(
+        server.call(Method::PUT, "/api/v1/orgs/acme/sso", &server.admin.clone(), Some(sso)).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+/// Access is computed on every request, so a live cloud session loses an
+/// org the moment its membership or team grant goes.
+#[tokio::test]
+async fn removing_members_and_grants_cuts_live_sessions() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, _) = linked(&cloud).await;
+    for org in ["acme", "beta"] {
+        server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": org }))).await;
+        server
+            .admin(
+                Method::POST,
+                &format!("/api/v1/orgs/{org}/registries"),
+                Some(json!({ "slug": "containers", "format": "oci" })),
+            )
+            .await;
+    }
+    let readers = json!({ "slug": "readers", "name": "Readers", "grants": [{ "registries": "containers", "actions": ["read"] }] });
+    server.admin(Method::POST, "/api/v1/orgs/acme/teams", Some(readers)).await;
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_owned();
+    server.admin(Method::PUT, &format!("/api/v1/orgs/acme/members/{user_id}"), Some(json!({ "role": "member" }))).await;
+    server.admin(Method::PUT, &format!("/api/v1/orgs/acme/teams/readers/members/{user_id}"), None).await;
+    server.admin(Method::PUT, &format!("/api/v1/orgs/beta/members/{user_id}"), Some(json!({ "role": "admin" }))).await;
+
+    let acme = "/api/v1/orgs/acme/registries/containers/packages";
+    let beta = "/api/v1/orgs/beta/registries/containers/packages";
+    assert_eq!(server.call(Method::GET, acme, &session, None).await.0, StatusCode::OK);
+    assert_eq!(server.call(Method::GET, beta, &session, None).await.0, StatusCode::OK);
+
+    // Dropping the team's grant ends package access in acme at once.
+    let none = json!({ "grants": [{ "registries": "charts", "actions": ["read"] }] });
+    server.admin(Method::PATCH, "/api/v1/orgs/acme/teams/readers", Some(none)).await;
+    assert_eq!(server.call(Method::GET, acme, &session, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/acme", &session, None).await.0, StatusCode::OK);
+    // Removing the membership ends the org; the other org is untouched.
+    assert_eq!(
+        server
+            .call(Method::DELETE, &format!("/api/v1/orgs/acme/members/{user_id}"), &server.admin.clone(), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/acme", &session, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, beta, &session, None).await.0, StatusCode::OK);
+    server.call(Method::DELETE, &format!("/api/v1/orgs/beta/members/{user_id}"), &server.admin.clone(), None).await;
+    assert_eq!(server.call(Method::GET, beta, &session, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs", &session, None).await.1, json!([]));
+}
+
+#[tokio::test]
+async fn the_hosted_server_lets_users_create_orgs() {
+    let (listener, base) = listener().await;
+    let options = Options { primary_api: Some(base.clone()), ..Default::default() };
+    let Some(cloud) = support::cloud(options).await else { return };
+    let config = CloudConfig {
+        url: cloud.url.parse().unwrap(),
+        registration_token: None,
+        primary: Some((PRIMARY_CLIENT.into(), PRIMARY_SECRET.into())),
+    };
+    let (server, _) = registry(listener, base, config).await;
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+    let (status, org) =
+        server.call(Method::POST, "/api/v1/orgs", &session, Some(json!({ "slug": "ada-co", "name": "Ada Co" }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{org}");
+    assert_eq!(org["name"], "Ada Co");
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["memberships"][0]["role"], "admin");
+    let (status, _) = server
+        .call(
+            Method::POST,
+            "/api/v1/orgs/ada-co/registries",
+            &session,
+            Some(json!({ "slug": "containers", "format": "oci" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut eve = Browser::new();
+    cloud.sign_in_by_email(&mut eve, "eve@example.test").await;
+    let eves = server.session(&mut eve, "/auth/login").await;
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/ada-co", &eves, None).await.0, StatusCode::NOT_FOUND);
+    // A user-bound API token is not a cloud session and cannot create orgs.
+    let token = json!({ "name": "t", "grants": [{ "actions": ["read"] }] });
+    let (_, created) = server.call(Method::POST, "/api/v1/orgs/ada-co/tokens", &session, Some(token)).await;
+    let secret = created["secret"].as_str().unwrap();
+    assert_eq!(
+        server.call(Method::POST, "/api/v1/orgs", secret, Some(json!({ "slug": "other" }))).await.0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+/// Registration is stored encrypted and reused on restart; the tenant's
+/// dashboard origin may receive sign-ins and call the API.
+#[tokio::test]
+async fn registrations_persist_and_allow_the_tenant_dashboard() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let link = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    let secret = mode.client().unwrap().client_secret;
+    assert_ne!(link.client_secret, secret.as_bytes());
+    assert_eq!(server.key.decrypt("cloud-link", &link.client_secret).unwrap(), secret.as_bytes());
+
+    // A restarted server with the same token uses what it stored: the token
+    // is spent, so registering again would fail.
+    let restarted = Arc::new(CloudMode::new(mode.config.clone()));
+    restarted.start(server.gantry.clone(), key()).await.unwrap();
+    assert_eq!(restarted.client().unwrap().client_id, mode.client().unwrap().client_id);
+
+    let (_, challenge) = support::pkce();
+    let url = format!(
+        "{}/auth/login?redirect_uri=https://acme.gantry.test/cb&state=s&code_challenge={challenge}&code_challenge_method=S256",
+        server.base
+    );
+    let response = Browser::new().get(&url).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "the tenant dashboard may receive sign-ins");
+    let response = Browser::new().get(&url.replace("acme.gantry.test", "evil.test")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let preflight = server
+        .http
+        .request(Method::OPTIONS, format!("{}/api/v1/me", server.base))
+        .header("origin", "https://acme.gantry.test")
+        .header("access-control-request-method", "GET")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "https://acme.gantry.test");
+}

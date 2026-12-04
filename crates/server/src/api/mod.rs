@@ -2,8 +2,10 @@
 
 mod audit;
 pub(crate) mod auth;
+mod domains;
 pub(crate) mod error;
 mod gc;
+mod invitations;
 mod me;
 mod members;
 mod orgs;
@@ -46,6 +48,8 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(packages::routes())
         .merge(tokens::routes())
         .merge(members::routes())
+        .merge(invitations::routes())
+        .merge(domains::routes())
         .merge(teams::routes())
         .merge(sso::routes())
         .merge(trust_policies::routes())
