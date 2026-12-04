@@ -1,10 +1,12 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use chrono::TimeDelta;
 use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
     blob::BlobStore,
+    gc::{Collector, GcConfig},
     model::{Org, new_id, validate_slug},
     service::GantryConfig,
 };
@@ -23,6 +25,10 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         logs.init();
     }
 
+    let gc = GcConfig { grace: args.gc_grace.0, upload_ttl: args.upload_ttl.0 };
+    if !args.gc_test_mode && (gc.grace < TimeDelta::hours(1) || gc.upload_ttl < TimeDelta::hours(1)) {
+        bail!("GANTRY_GC_GRACE and GANTRY_UPLOAD_TTL must be at least 1h unless GANTRY_GC_TEST_MODE is set");
+    }
     let storage_url = match &args.storage_url {
         Some(url) => url.clone(),
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
@@ -41,7 +47,13 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, "gantry listening");
-    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key: args.encryption_key };
+    if let Ok(interval) = args.gc_interval.0.to_std()
+        && !interval.is_zero()
+    {
+        tracing::info!(interval = %args.gc_interval, grace = %args.gc_grace, "scheduled garbage collection");
+        tokio::spawn(Arc::new(Collector::new(gantry.clone(), gc)).run_every(interval));
+    }
+    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key: args.encryption_key, gc };
     let app = gantry_server::app_with(gantry, settings);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())

@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use self::{
     retention::{Planned, Rule, plan},
-    run::{Collector, GcConfig, RunRequest, Scope},
+    run::{BlobReport, Collector, GcConfig, GcReport, RunRequest, Scope, VersionReport},
 };
 use crate::{
     Digest, Error, Result,

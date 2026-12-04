@@ -10,7 +10,11 @@ use axum::{
     http::{HeaderValue, Method, header},
     routing::get,
 };
-use gantry_core::{Gantry, format::Format};
+use gantry_core::{
+    Gantry,
+    format::Format,
+    gc::{Collector, GcConfig},
+};
 use gantry_oidc::Oidc;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use url::Url;
@@ -25,6 +29,8 @@ pub struct Settings {
     pub dashboard_origins: Vec<Url>,
     /// Encrypts stored IdP client secrets; SSO cannot be configured without it.
     pub encryption_key: Option<EncryptionKey>,
+    /// Grace period and upload TTL for API-triggered garbage collection.
+    pub gc: GcConfig,
 }
 
 pub fn app(gantry: Arc<Gantry>) -> Router {
@@ -38,6 +44,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
         gantry: gantry.clone(),
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
         oidc: Arc::new(Oidc::default()),
+        collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
         settings: Arc::new(settings),
     };
     let mut control = api::router(state.clone()).merge(auth::router(state.clone()));
