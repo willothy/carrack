@@ -9,6 +9,7 @@ use gantry_core::{
     service::GantryConfig,
 };
 use gantry_meta_turso::TursoMeta;
+use gantry_server::Settings;
 
 use crate::{cli::ServeArgs, storage};
 
@@ -40,7 +41,9 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, "gantry listening");
-    axum::serve(listener, gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>())
+    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key: args.encryption_key };
+    let app = gantry_server::app_with(gantry, settings);
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

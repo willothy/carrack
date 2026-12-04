@@ -17,6 +17,7 @@ gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
 gantry-oidc = { path = "crates/oidc" }
 
+aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }

@@ -1297,6 +1297,7 @@ dependencies = [
 name = "gantry-server"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "axum",
  "base64 0.22.1",
@@ -1307,9 +1308,11 @@ dependencies = [
  "gantry-meta-turso",
  "gantry-npm",
  "gantry-oci",
+ "gantry-oidc",
  "hex",
  "ipnet",
  "object_store",
+ "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",

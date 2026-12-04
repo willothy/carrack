@@ -1,0 +1,149 @@
+//! An org's OIDC sign-in connection. The client secret is encrypted with
+//! `GANTRY_ENCRYPTION_KEY` and never returned.
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
+use chrono::Utc;
+use gantry_core::{
+    Error,
+    identity::{Role, SsoConnection},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{ApiState, auth::Auth, error::ApiError, member_org, validate_issuer};
+use crate::auth::callback_url;
+
+pub(super) fn routes() -> Router<ApiState> {
+    Router::new().route("/api/v1/orgs/{org}/sso", get(show).put(put).delete(remove))
+}
+
+#[derive(Serialize)]
+struct SsoView {
+    issuer: String,
+    client_id: String,
+    scopes: Vec<String>,
+    groups_claim: Option<String>,
+    allowed_domains: Vec<String>,
+    default_role: Role,
+    /// What to register at the IdP as the redirect URI.
+    redirect_uri: String,
+}
+
+fn view(state: &ApiState, connection: SsoConnection) -> SsoView {
+    SsoView {
+        issuer: connection.issuer,
+        client_id: connection.client_id,
+        scopes: connection.scopes,
+        groups_claim: connection.groups_claim,
+        allowed_domains: connection.allowed_domains,
+        default_role: connection.default_role,
+        redirect_uri: callback_url(&state.gantry),
+    }
+}
+
+async fn show(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+) -> Result<Json<SsoView>, ApiError> {
+    let org = member_org(&state, &ctx, &org, true).await?;
+    let connection = state.gantry.meta.sso_connection(&org.id).await?;
+    Ok(Json(view(&state, connection.ok_or_else(|| Error::not_found(format!("SSO connection for {}", org.slug)))?)))
+}
+
+#[derive(Deserialize)]
+struct PutSso {
+    issuer: String,
+    client_id: String,
+    /// Required unless the issuer and client are unchanged.
+    client_secret: Option<String>,
+    scopes: Option<Vec<String>>,
+    groups_claim: Option<String>,
+    #[serde(default)]
+    allowed_domains: Vec<String>,
+    default_role: Option<Role>,
+}
+
+/// Creates or replaces the connection after checking the issuer's discovery
+/// document, so a typo fails here rather than at the next sign-in.
+async fn put(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+    Json(body): Json<PutSso>,
+) -> Result<Json<SsoView>, ApiError> {
+    let org = member_org(&state, &ctx, &org, true).await?;
+    let key = state
+        .settings
+        .encryption_key
+        .as_ref()
+        .ok_or_else(|| Error::invalid("configuring SSO needs GANTRY_ENCRYPTION_KEY on the server"))?;
+    let issuer = body.issuer.trim().to_owned();
+    validate_issuer(&issuer)?;
+    if body.client_id.trim().is_empty() {
+        return Err(Error::invalid("client_id is required").into());
+    }
+    state.oidc.metadata(&issuer).await.map_err(Error::invalid)?;
+    let scopes = body.scopes.unwrap_or_else(|| ["openid", "email", "profile"].map(str::to_owned).to_vec());
+    if !scopes.iter().any(|s| s == "openid") {
+        return Err(Error::invalid("scopes must include openid").into());
+    }
+
+    let existing = state.gantry.meta.sso_connection(&org.id).await?;
+    let secret_changed = body.client_secret.as_ref().is_some_and(|s| !s.is_empty());
+    let client_secret = match (body.client_secret, &existing) {
+        (Some(secret), _) if !secret.is_empty() => key.encrypt(&org.id, secret.as_bytes())?,
+        (_, Some(existing)) if existing.issuer == issuer && existing.client_id == body.client_id => {
+            existing.client_secret.clone()
+        }
+        _ => return Err(Error::invalid("client_secret is required").into()),
+    };
+    let now = Utc::now();
+    let connection = SsoConnection {
+        org_id: org.id.clone(),
+        issuer,
+        client_id: body.client_id,
+        client_secret,
+        scopes,
+        groups_claim: body.groups_claim.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()),
+        allowed_domains: body
+            .allowed_domains
+            .iter()
+            .map(|d| d.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect(),
+        default_role: body.default_role.unwrap_or(Role::Member),
+        created_at: existing.map_or(now, |e| e.created_at),
+        updated_at: now,
+    };
+    let details = json!({
+        "issuer": connection.issuer,
+        "client_id": connection.client_id,
+        "scopes": connection.scopes,
+        "groups_claim": connection.groups_claim,
+        "allowed_domains": connection.allowed_domains,
+        "default_role": connection.default_role,
+        "secret_changed": secret_changed,
+    });
+    let audit = ctx.audit(Some(&org.id), "sso.update", &org.slug, details);
+    state.gantry.meta.put_sso_connection(&connection, &audit).await?;
+    Ok(Json(view(&state, connection)))
+}
+
+async fn remove(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(org): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let org = member_org(&state, &ctx, &org, true).await?;
+    let audit = ctx.audit(Some(&org.id), "sso.delete", &org.slug, json!({}));
+    if !state.gantry.meta.delete_sso_connection(&org.id, &audit).await? {
+        return Err(Error::not_found(format!("SSO connection for {}", org.slug)).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
