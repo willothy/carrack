@@ -27,6 +27,9 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn delete_registry(&self, registry_id: &str, audit: &AuditRecord) -> Result<()>;
 
     async fn package(&self, registry_id: &str, name: &str) -> Result<Option<Package>>;
+    /// Finds a package whose name matches ignoring ASCII case and treating `-`
+    /// and `_` as the same character, the way crates.io matches crate names.
+    async fn package_by_folded_name(&self, registry_id: &str, name: &str) -> Result<Option<Package>>;
     /// Packages ordered by name, starting after `after`.
     async fn list_packages(&self, registry_id: &str, after: Option<&str>, limit: usize) -> Result<Vec<Package>>;
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()>;

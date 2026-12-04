@@ -138,9 +138,9 @@ async fn push_pull_and_permissions() {
         assert_eq!(status, StatusCode::CREATED);
     }
     let (status, _) = server
-        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "js", "format": "cargo" })))
+        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "py", "format": "pypi" })))
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "formats this build does not serve are refused");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown formats are refused");
 
     let anonymous = server.http.get(format!("{}/v2/acme/private/app/tags/list", server.base)).send().await.unwrap();
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);

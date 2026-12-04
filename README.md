@@ -3,8 +3,8 @@
 A package and container registry in a box: one container, backed by object storage, serving private OCI
 (container), npm, and cargo registries with fine-grained tokens and a tamper-evident audit log.
 
-Status: OCI is implemented and passes the OCI distribution-spec conformance suite. npm is implemented and tested
-with the npm CLI. cargo, SSO, and the dashboard are next; see [docs/architecture.md](docs/architecture.md).
+Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
+with the real npm and cargo CLIs. SSO and the dashboard are next; see [docs/architecture.md](docs/architecture.md).
 
 ## Run it
 
@@ -38,6 +38,8 @@ docker login registry.example.com -u ci   # password: the token's secret
 docker push registry.example.com/acme/containers/team-api:v1
 ```
 
+### npm
+
 For npm, create a registry with `"format": "npm"` and point `.npmrc` at it with a token (`npm login` is not used):
 
 ```ini
@@ -47,6 +49,28 @@ registry=https://registry.example.com/npm/acme/js/
 
 To send only one scope to Gantry, use `@acme:registry=https://registry.example.com/npm/acme/js/` instead of
 `registry=`. Then `npm publish`, `npm install`, `npm dist-tag`, `npm deprecate`, and `npm unpublish` work as usual.
+
+### Cargo
+
+Create a registry with `"format": "cargo"` (for example `crates`), then point cargo at its sparse index in
+`~/.cargo/config.toml`. Cargo needs a credential provider for registries that require authentication:
+
+```toml
+[registry]
+global-credential-providers = ["cargo:token"]
+
+[registries.acme]
+index = "sparse+https://registry.example.com/cargo/acme/crates/index/"
+```
+
+```sh
+cargo login --registry acme   # paste a Gantry token with read and write on the registry
+cargo publish --registry acme
+cargo yank --registry acme my-crate --version 0.1.0
+```
+
+Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
+skip `auth-required`, so reads work without a token.
 
 ## Configuration
 
@@ -69,4 +93,5 @@ Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` vari
 cargo test --workspace
 cargo build -p gantry-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
+cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 ```

@@ -16,6 +16,7 @@ anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
+gantry-cargo.workspace = true
 gantry-core.workspace = true
 gantry-meta-turso.workspace = true
 gantry-npm.workspace = true
