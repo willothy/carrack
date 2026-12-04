@@ -1,0 +1,9 @@
+node_modules/
+.output/
+.vercel/
+.nitro/
+.tanstack/
+dist/
+.gantry/
+test-results/
+playwright-report/
