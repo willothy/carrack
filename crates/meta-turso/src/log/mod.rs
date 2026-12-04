@@ -252,6 +252,15 @@ impl Log {
         error
     }
 
+    /// Records shipped changes locally. If that fails the connection may be
+    /// left capturing nothing, so writes stop until a restart, which
+    /// reconciles with the bucket (a segment that landed is recognized there).
+    async fn bookkeep(&self, conn: &Connection, statements: &[(&str, Vec<turso::Value>)]) -> Result<()> {
+        uncaptured(conn, statements)
+            .await
+            .map_err(|e| self.fence(format!("recording shipped metadata changes failed ({e}); restart gantry")))
+    }
+
     /// Ships what the last commit on `conn` (the writer, still locked)
     /// captured, plus anything a failed write left behind, as the next
     /// segment. Returns only once the segment is in the bucket.
@@ -259,7 +268,7 @@ impl Log {
         self.check_fenced()?;
         let (Some(last_id), changes) = pending(conn).await? else { return Ok(()) };
         if changes.is_empty() {
-            return uncaptured(conn, &[("DELETE FROM turso_cdc WHERE change_id <= ?", vec![last_id.into()])]).await;
+            return self.bookkeep(conn, &[("DELETE FROM turso_cdc WHERE change_id <= ?", vec![last_id.into()])]).await;
         }
         let (generation, seq) = {
             let state = self.state.lock().expect("state lock");
@@ -316,7 +325,7 @@ impl Log {
             seq - state.snapshot_seq >= self.snapshot_every || state.bytes_since_snapshot >= SNAPSHOT_BYTES
         };
         let update = format!("UPDATE {STATE_TABLE} SET seq = ? WHERE id = 1");
-        uncaptured(
+        self.bookkeep(
             conn,
             &[
                 ("DELETE FROM turso_cdc WHERE change_id <= ?", vec![covered.into()]),
