@@ -313,3 +313,42 @@ async fn company_sso_needs_a_verified_domain() {
     assert_eq!(status, StatusCode::CONFLICT);
     cloud.cloud.verify_audit().await.unwrap();
 }
+
+/// At most 5 links per address per 15 minutes and 20 per client per hour,
+/// and a refused request looks exactly like a sent one.
+#[tokio::test]
+async fn magic_links_are_rate_limited() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let mut browser = Browser::new();
+    let send = |email: &'static str| {
+        let url = format!("{}/login/email", cloud.url);
+        let http = cloud.http.clone();
+        async move {
+            let response = http.post(url).form(&[("email", email)]).send().await.unwrap();
+            (response.status(), response.text().await.unwrap())
+        }
+    };
+    let mailed = |email: &str| cloud.outbox.lock().unwrap().iter().filter(|m| m.to == email).count();
+    let (status, first) = send("victim@example.test").await;
+    for _ in 0..5 {
+        let (again, page) = send("victim@example.test").await;
+        assert_eq!((again, page.contains("If victim@example.test can receive mail")), (status, true));
+    }
+    assert_eq!(mailed("victim@example.test"), 5);
+    assert!(first.contains("If victim@example.test can receive mail"));
+
+    // The client has sent 5; 15 more addresses reach its hourly limit of 20.
+    let others: Vec<String> = (0..16).map(|i| format!("user{i}@example.test")).collect();
+    for email in &others {
+        let response =
+            cloud.http.post(format!("{}/login/email", cloud.url)).form(&[("email", email)]).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    assert_eq!(cloud.outbox.lock().unwrap().len(), 20);
+    assert_eq!(mailed("user15@example.test"), 0, "the 21st link from one client is not sent");
+
+    // Links already sent still work.
+    let token = query(&cloud.link_for("victim@example.test"), "token").unwrap();
+    let response = browser.post_form(&format!("{}/login/email/verify", cloud.url), &[("token", &token)]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}

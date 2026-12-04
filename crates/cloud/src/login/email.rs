@@ -1,6 +1,10 @@
 //! Sign-in by email: a single-use link, valid for 15 minutes. Opening it
 //! shows a button rather than signing in at once, so mail scanners that
 //! follow links do not use them up.
+//!
+//! Links are rate-limited per address and per client address, so the cloud
+//! cannot be used to flood an inbox. A refused request gets the same page as
+//! a sent one.
 
 use std::sync::Arc;
 
@@ -25,6 +29,12 @@ use crate::{
 };
 
 const LINK_TTL: Duration = Duration::minutes(15);
+/// At most this many links per address per 15 minutes...
+const PER_EMAIL: i64 = 5;
+const EMAIL_WINDOW: Duration = Duration::minutes(15);
+/// ...and per client address per hour.
+const PER_IP: i64 = 20;
+const IP_WINDOW: Duration = Duration::hours(1);
 
 #[derive(Deserialize)]
 pub struct SendForm {
@@ -32,7 +42,7 @@ pub struct SendForm {
     return_to: Option<String>,
 }
 
-pub async fn send(State(cloud): State<Arc<Cloud>>, Form(form): Form<SendForm>) -> Response {
+pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): Form<SendForm>) -> Response {
     let email = form.email.trim().to_ascii_lowercase();
     let plausible = email.split_once('@').is_some_and(|(local, domain)| {
         !local.is_empty() && domain.contains('.') && !email.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -41,40 +51,82 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, Form(form): Form<SendForm>) -
         return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address.");
     }
     let token = random_secret();
-    let mut tx = match cloud.db.begin().await {
-        Ok(tx) => tx,
+    let return_to = safe_return(form.return_to.as_deref());
+    match store(&cloud, &email, origin.ip.as_deref(), &token, &return_to).await {
+        Ok(true) => {
+            let link = format!("{}/login/email/verify?token={token}", cloud.issuer);
+            let mail = Mail {
+                to: email.clone(),
+                subject: "Sign in to Gantry".into(),
+                body: format!(
+                    "Open this link to sign in to Gantry:\n\n{link}\n\nIt works once, for 15 minutes. If you did not ask for it, ignore this email.\n"
+                ),
+            };
+            if let Err(err) = cloud.config.mailer.send(mail).await {
+                return failure(err);
+            }
+        }
+        Ok(false) => tracing::warn!(ip = origin.ip, "refused a sign-in link over the rate limit"),
         Err(err) => return failure(db_err(err)),
-    };
-    let stored = async {
-        sqlx::query("DELETE FROM magic_links WHERE expires_at <= now()").execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO magic_links (id, email, return_to, expires_at) VALUES ($1, $2, $3, $4)")
-            .bind(hash_secret(&token))
-            .bind(&email)
-            .bind(safe_return(form.return_to.as_deref()))
-            .bind(Utc::now() + LINK_TTL)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await
-    };
-    if let Err(err) = stored.await {
-        return failure(db_err(err));
-    }
-    let link = format!("{}/login/email/verify?token={token}", cloud.issuer);
-    let mail = Mail {
-        to: email.clone(),
-        subject: "Sign in to Gantry".into(),
-        body: format!(
-            "Open this link to sign in to Gantry:\n\n{link}\n\nIt works once, for 15 minutes. If you did not ask for it, ignore this email.\n"
-        ),
-    };
-    if let Err(err) = cloud.config.mailer.send(mail).await {
-        return failure(err);
     }
     pages::notice(
         "Check your email",
         "Check your email",
-        &format!("We sent a sign-in link to {email}. It works once, for 15 minutes."),
+        &format!("If {email} can receive mail, a sign-in link is on its way. It works once, for 15 minutes."),
     )
+}
+
+/// Records the link unless the address or the client is over its limit;
+/// returns whether to send it. The checks and the insert hold locks on the
+/// address and the client, so concurrent requests cannot both slip under.
+async fn store(
+    cloud: &Cloud,
+    email: &str,
+    ip: Option<&str>,
+    token: &str,
+    return_to: &str,
+) -> Result<bool, sqlx::Error> {
+    let now = Utc::now();
+    let mut tx = cloud.db.begin().await?;
+    for key in [Some(email), ip].into_iter().flatten() {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('magic-link:' || $1))").bind(key).execute(&mut *tx).await?;
+    }
+    sqlx::query("DELETE FROM magic_links WHERE expires_at <= $1").bind(now).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM magic_link_sends WHERE sent_at <= $1").bind(now - IP_WINDOW).execute(&mut *tx).await?;
+    let by_email: i64 = sqlx::query_scalar("SELECT count(*) FROM magic_link_sends WHERE email = $1 AND sent_at > $2")
+        .bind(email)
+        .bind(now - EMAIL_WINDOW)
+        .fetch_one(&mut *tx)
+        .await?;
+    let by_ip: i64 = match ip {
+        Some(ip) => {
+            sqlx::query_scalar("SELECT count(*) FROM magic_link_sends WHERE ip = $1 AND sent_at > $2")
+                .bind(ip)
+                .bind(now - IP_WINDOW)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+        None => 0,
+    };
+    if by_email >= PER_EMAIL || by_ip >= PER_IP {
+        tx.commit().await?;
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO magic_link_sends (email, ip, sent_at) VALUES ($1, $2, $3)")
+        .bind(email)
+        .bind(ip)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO magic_links (id, email, return_to, expires_at) VALUES ($1, $2, $3, $4)")
+        .bind(hash_secret(token))
+        .bind(email)
+        .bind(return_to)
+        .bind(now + LINK_TTL)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[derive(Deserialize)]
