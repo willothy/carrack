@@ -1,0 +1,123 @@
+import { useSyncExternalStore } from 'react'
+import { ApiError } from './api'
+import { cloudClientId, cloudRedirectUri } from './pkce'
+
+/**
+ * Gantry Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area. The browser calls
+ * the cloud directly with a `gtc_` token from the cloud's own code flow; like server credentials, the token lives in
+ * this tab's sessionStorage only.
+ */
+
+export type CloudUser = { id: string; email: string; name: string | null; picture?: string | null }
+export type TenantState = 'pending' | 'active' | 'unreachable'
+export type CloudTenant = { slug: string; role: string; display_name?: string | null; state?: TenantState }
+export type CloudMe = { user: CloudUser; tenants: CloudTenant[] }
+export type TenantStatus = { state: TenantState; server_url?: string | null; registered_at?: string | null }
+export type CreatedTenant = { tenant: CloudTenant & { display_name: string }; registration_token: string }
+
+async function call<T>(cloudUrl: string, method: string, path: string, init: { token?: string; json?: unknown; form?: URLSearchParams } = {}): Promise<T> {
+  const headers: Record<string, string> = { accept: 'application/json' }
+  if (init.token) headers.authorization = `Bearer ${init.token}`
+  let body: string | undefined
+  if (init.json !== undefined) {
+    headers['content-type'] = 'application/json'
+    body = JSON.stringify(init.json)
+  } else if (init.form) {
+    headers['content-type'] = 'application/x-www-form-urlencoded'
+    body = init.form.toString()
+  }
+  let response: Response
+  try {
+    response = await fetch(cloudUrl + path, { method, headers, body, credentials: 'omit' })
+  } catch {
+    throw new ApiError(0, 'network', `Could not reach Gantry Cloud at ${cloudUrl}.`)
+  }
+  if (response.status === 204) return undefined as T
+  const text = await response.text()
+  let json: unknown
+  try {
+    json = text ? JSON.parse(text) : undefined
+  } catch {
+    json = undefined
+  }
+  if (response.ok) return json as T
+  if (response.status === 401) forgetCloudToken(cloudUrl)
+  // Management errors are `{ error: { code, message } }`; OAuth errors are `{ error, error_description }`.
+  const error = (json as { error?: unknown; error_description?: string } | undefined) ?? {}
+  if (typeof error.error === 'object' && error.error) {
+    const { code, message } = error.error as { code?: string; message?: string }
+    throw new ApiError(response.status, code ?? 'http', message ?? response.statusText)
+  }
+  if (typeof error.error === 'string') throw new ApiError(response.status, error.error, error.error_description ?? error.error)
+  throw new ApiError(response.status, response.status === 404 ? 'not_found' : 'http', response.statusText || `HTTP ${response.status}`)
+}
+
+/** Finishes the cloud's code flow: `POST /oauth/token` as the public `gantry-dashboard` client. */
+export async function exchangeCloudCode(cloudUrl: string, code: string, verifier: string): Promise<CloudToken> {
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: cloudRedirectUri(),
+    client_id: cloudClientId,
+    code_verifier: verifier,
+  })
+  const body = await call<{ access_token: string; expires_in?: number }>(cloudUrl, 'POST', '/oauth/token', { form })
+  return { token: body.access_token, expiresAt: body.expires_in ? Date.now() + body.expires_in * 1000 : null }
+}
+
+export function createCloudClient(cloudUrl: string, token: string) {
+  const seg = encodeURIComponent
+  const authed = <T>(method: string, path: string, json?: unknown) => call<T>(cloudUrl, method, path, { token, json })
+  return {
+    me: () => authed<CloudMe>('GET', '/v1/me'),
+    createTenant: (body: { slug: string; display_name: string }) => authed<CreatedTenant>('POST', '/v1/tenants', body),
+    status: (slug: string) => authed<TenantStatus>('GET', `/v1/tenants/${seg(slug)}/status`),
+    rotateToken: (slug: string) => authed<{ registration_token: string }>('POST', `/v1/tenants/${seg(slug)}/registration-token`),
+    deleteTenant: (slug: string) => authed<void>('DELETE', `/v1/tenants/${seg(slug)}`),
+  }
+}
+
+export type CloudClient = ReturnType<typeof createCloudClient>
+
+export type CloudToken = { token: string; expiresAt: number | null }
+
+const listeners = new Set<() => void>()
+const memory = new Map<string, CloudToken | null>()
+const storageKey = (cloudUrl: string) => `gantry.cloud-token:${cloudUrl}`
+
+export function cloudToken(cloudUrl: string): CloudToken | null {
+  if (typeof window === 'undefined') return null
+  if (!memory.has(cloudUrl)) {
+    let stored: CloudToken | null = null
+    try {
+      stored = JSON.parse(sessionStorage.getItem(storageKey(cloudUrl)) ?? 'null') as CloudToken | null
+    } catch {
+      stored = null
+    }
+    memory.set(cloudUrl, stored && (!stored.expiresAt || stored.expiresAt > Date.now()) ? stored : null)
+  }
+  return memory.get(cloudUrl) ?? null
+}
+
+export function saveCloudToken(cloudUrl: string, token: CloudToken) {
+  memory.set(cloudUrl, token)
+  sessionStorage.setItem(storageKey(cloudUrl), JSON.stringify(token))
+  for (const listener of listeners) listener()
+}
+
+export function forgetCloudToken(cloudUrl: string) {
+  memory.set(cloudUrl, null)
+  sessionStorage.removeItem(storageKey(cloudUrl))
+  for (const listener of listeners) listener()
+}
+
+export function useCloudToken(cloudUrl: string): CloudToken | null {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => cloudToken(cloudUrl),
+    () => null,
+  )
+}
