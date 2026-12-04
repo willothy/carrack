@@ -38,6 +38,8 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+futures.workspace = true
 getrandom.workspace = true
 jsonwebtoken.workspace = true
 rand_core.workspace = true
