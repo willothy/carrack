@@ -24,7 +24,14 @@ export type Registry = {
 }
 
 export type Package = { id: string; registry_id: string; name: string; created_at: string; updated_at: string }
-export type PackagePage = { packages: Package[]; next: string | null }
+/** A package in a listing or search result, with its registry and most recently published version. */
+export type PackageSummary = Package & {
+  registry: string
+  format: RegistryFormat
+  latest_version: string | null
+  latest_published_at: string | null
+}
+export type PackagePage = { packages: PackageSummary[]; next: string | null }
 
 export type Version = {
   id: string
@@ -38,6 +45,71 @@ export type Version = {
   yanked: boolean
   created_at: string
   created_by: string | null
+  /** Bytes in storage: the artifact, the blobs it references, and an OCI index's manifests, each blob once. */
+  total_size?: number
+}
+
+/** An OCI image's config or layer. `stored` is false for foreign layers Gantry does not hold. */
+export type BlobEntry = {
+  digest: string
+  role: 'config' | 'layer'
+  media_type: string | null
+  size: number
+  stored: boolean
+  annotations: Record<string, string> | null
+}
+export type Platform = { architecture?: string; os?: string; variant?: string; 'os.version'?: string }
+export type ManifestEntry = {
+  digest: string
+  media_type: string | null
+  platform: Platform | null
+  size: number
+  total_size: number | null
+  annotations: Record<string, string> | null
+}
+/** OCI versions carry `blobs` (an image) or `manifests` (an index). */
+export type VersionDetail = Version & { total_size: number; blobs?: BlobEntry[]; manifests?: ManifestEntry[] }
+
+export type RetentionPolicy = {
+  enabled: boolean
+  packages?: string
+  keep_latest?: number
+  max_age?: string
+  untagged_max_age?: string
+}
+export type RetentionRule = 'keep_latest' | 'max_age' | 'untagged_max_age' | 'dependent'
+export type RetentionPreview = {
+  versions: { package: string; version: string; rule: RetentionRule; created_at: string; size: number }[]
+  total: number
+  packages: number
+}
+
+export type GcStats = {
+  versions_deleted: number
+  versions_skipped: number
+  blobs_deleted: number
+  orphans_deleted: number
+  uploads_deleted: number
+  bytes_freed: number
+}
+export type GcRun = {
+  id: string
+  kind: 'full' | 'retention'
+  org_id: string | null
+  registry_id: string | null
+  trigger: 'schedule' | 'api'
+  requested_by: string | null
+  dry_run: boolean
+  status: 'running' | 'succeeded' | 'failed'
+  started_at: string
+  finished_at: string | null
+  stats: GcStats
+  errors: string[]
+}
+export type GcReport = {
+  run: GcRun
+  versions: { registry: string; package: string; version: string; rule: RetentionRule }[]
+  blobs: { digest: string; size: number; orphan: boolean }[]
 }
 
 export type Tag = { name: string; version_id: string; version: string; updated_at: string }
@@ -84,6 +156,17 @@ export type AuditEvent = {
   user_agent: string | null
   prev_hash: string
   hash: string
+}
+
+export type AuditFilters = {
+  action?: string
+  action_prefix?: string
+  /** An actor id, email, or token name. */
+  actor?: string
+  target_prefix?: string
+  /** ISO times: at or after `since`, before `until`. */
+  since?: string
+  until?: string
 }
 
 export type ChainVerification = { events: number; head: string; broken_at: number | null }
@@ -201,20 +284,42 @@ export function createClient(apiUrl: string, options: Options = {}) {
       call<Registry>('POST', `${org(o)}/registries`, body),
     deleteRegistry: (o: string, r: string) => call<void>('DELETE', `${org(o)}/registries/${seg(r)}`),
 
-    packages: (o: string, r: string, after?: string) =>
-      call<PackagePage>('GET', `${org(o)}/registries/${seg(r)}/packages?limit=50${after ? `&after=${seg(after)}` : ''}`),
+    packages: (o: string, r: string, query: { after?: string; q?: string } = {}) => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (query.after) params.set('after', query.after)
+      if (query.q) params.set('q', query.q)
+      return call<PackagePage>('GET', `${org(o)}/registries/${seg(r)}/packages?${params}`)
+    },
+    /** Packages whose names contain `q`, ignoring case and `-` versus `_`, across the org's readable registries. */
+    searchPackages: (o: string, q: string, query: { after?: string; limit?: number } = {}) => {
+      const params = new URLSearchParams({ q, limit: String(query.limit ?? 20) })
+      if (query.after) params.set('after', query.after)
+      return call<PackagePage>('GET', `${org(o)}/packages?${params}`)
+    },
     package: (o: string, r: string, p: string) => call<Package>('GET', pkg(o, r, p)),
     versions: (o: string, r: string, p: string) => call<Version[]>('GET', `${pkg(o, r, p)}/versions`),
+    version: (o: string, r: string, p: string, v: string) => call<VersionDetail>('GET', `${pkg(o, r, p)}/versions/${seg(v)}`),
     tags: (o: string, r: string, p: string) => call<Tag[]>('GET', `${pkg(o, r, p)}/tags`),
+
+    retention: (o: string, r: string) => call<RetentionPolicy>('GET', `${org(o)}/registries/${seg(r)}/retention`),
+    saveRetention: (o: string, r: string, policy: RetentionPolicy) =>
+      call<RetentionPolicy>('PUT', `${org(o)}/registries/${seg(r)}/retention`, policy),
+    /** What a policy, saved or not, would delete now. Changes nothing. */
+    previewRetention: (o: string, r: string, policy: RetentionPolicy) =>
+      call<RetentionPreview>('POST', `${org(o)}/registries/${seg(r)}/retention/preview`, policy),
+    runRetention: (o: string, r: string, dryRun: boolean) =>
+      call<GcReport>('POST', `${org(o)}/registries/${seg(r)}/retention/run?dry_run=${dryRun}`),
+
+    gcRuns: (before?: string) => call<GcRun[]>('GET', `${v1}/gc/runs?limit=50${before ? `&before=${seg(before)}` : ''}`),
+    runGc: (dryRun: boolean) => call<GcReport>('POST', `${v1}/gc?dry_run=${dryRun}`),
 
     tokens: (o: string) => call<Token[]>('GET', `${org(o)}/tokens`),
     createToken: (o: string, body: NewToken) => call<{ token: Token; secret: string }>('POST', `${org(o)}/tokens`, body),
     revokeToken: (o: string, id: string) => call<void>('DELETE', `${org(o)}/tokens/${seg(id)}`),
 
-    audit: (o: string, query: { before?: number; action?: string; limit: number }) => {
-      const params = new URLSearchParams({ limit: String(query.limit) })
-      if (query.before !== undefined) params.set('before', String(query.before))
-      if (query.action) params.set('action', query.action)
+    audit: (o: string, query: AuditFilters & { before?: number; limit: number }) => {
+      const params = new URLSearchParams()
+      for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') params.set(key, String(value))
       return call<AuditEvent[]>('GET', `${org(o)}/audit?${params}`)
     },
     verifyAudit: (o: string) => call<ChainVerification>('GET', `${org(o)}/audit/verify`),
