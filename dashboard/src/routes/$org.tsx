@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Navigate, Outlet, useNavigate } from '@tanstack/react-router'
 import { useMemo } from 'react'
-import { Shell } from '../components/shell'
-import { createClient, isMissingEndpoint } from '../lib/api'
-import { OrgContext, type OrgScope, useTarget } from '../lib/context'
-import { queries } from '../lib/queries'
-import { credentialFor, removeCredential, useCredentials } from '../lib/session'
+import { Shell } from '@/components/shell'
+import { createClient, isMissingEndpoint } from '@/lib/api'
+import { OrgContext, type OrgScope, useTarget } from '@/lib/context'
+import { queries } from '@/lib/queries'
+import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
 
 /** Everything under an org needs the tab's credential, so it renders in the browser only. */
 export const Route = createFileRoute('/$org')({

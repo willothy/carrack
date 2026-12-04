@@ -10,7 +10,10 @@ export type Credential = {
   kind: 'token' | 'user'
   /** The token's name, or the user's name or email. */
   name: string
+  /** Every org the identity belongs to, for the org switcher. */
   memberships: Membership[]
+  /** Orgs this credential can act in. An SSO session acts only in the org whose SSO issued it. */
+  actsIn: string[]
   expiresAt: string | null
 }
 
@@ -29,7 +32,7 @@ export function credentials(apiUrl: string): Credential[] {
       list = []
     }
     const now = Date.now()
-    list = list.filter((c) => !c.expiresAt || Date.parse(c.expiresAt) > now)
+    list = list.filter((c) => Array.isArray(c.actsIn) && (!c.expiresAt || Date.parse(c.expiresAt) > now))
     cache.set(apiUrl, list)
   }
   return list
@@ -51,7 +54,7 @@ export function removeCredential(apiUrl: string, token: string) {
 }
 
 export function credentialFor(list: Credential[], org: string): Credential | undefined {
-  return list.find((c) => c.memberships.some((m) => m.org.slug === org))
+  return list.find((c) => c.actsIn.includes(org))
 }
 
 export function useCredentials(apiUrl: string): Credential[] {
@@ -65,12 +68,23 @@ export function useCredentials(apiUrl: string): Credential[] {
   )
 }
 
-/** Asks the server who a token is and which orgs it reaches. */
+/** Asks the server who a credential is and which orgs it reaches. */
 export async function identify(client: Client, token: string, expiresAt: string | null = null): Promise<Credential> {
   const me = await client.me()
-  if ('kind' in me) {
-    const name = me.kind === 'user' ? me.user.name || me.user.email : me.token.name
-    return { token, kind: me.kind, name, memberships: me.memberships, expiresAt: expiresAt ?? (me.kind === 'token' ? me.token.expires_at : null) }
+  const slugs = (memberships: Membership[]) => memberships.map((m) => m.org.slug)
+  if ('memberships' in me && me.kind === 'user') {
+    const sessionOrg = me.session && (typeof me.session.org === 'string' ? me.session.org : me.session.org.slug)
+    return {
+      token,
+      kind: 'user',
+      name: me.user.name || me.user.email,
+      memberships: me.memberships,
+      actsIn: sessionOrg ? [sessionOrg] : slugs(me.memberships),
+      expiresAt: expiresAt ?? me.session?.expires_at ?? null,
+    }
+  }
+  if ('memberships' in me) {
+    return { token, kind: 'token', name: me.token.name, memberships: me.memberships, actsIn: slugs(me.memberships), expiresAt: me.token.expires_at }
   }
   // Servers before the auth contract return the bare token from /me.
   const legacy = me as Token
@@ -81,6 +95,7 @@ export async function identify(client: Client, token: string, expiresAt: string 
     kind: 'token',
     name: legacy.name,
     memberships: orgs.map((org) => ({ org, role: admin ? 'admin' : 'member' })),
+    actsIn: orgs.map((org) => org.slug),
     expiresAt: legacy.expires_at,
   }
 }

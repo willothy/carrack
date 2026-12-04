@@ -55,7 +55,9 @@ export type Token = {
   created_by: string | null
   last_used_at: string | null
   revoked_at: string | null
-  /** Set on tokens bound to a user (phase 3). */
+  /** `exchange` tokens come from trusted publishing. */
+  kind?: 'api' | 'exchange'
+  /** Set on tokens bound to a user; they never exceed that user's access. */
   user_id?: string | null
 }
 
@@ -65,6 +67,8 @@ export type NewToken = {
   grants: Grant[]
   allowed_cidrs: string[]
   expires_at: string | null
+  /** Only org admins signed in as a user may pass false, for a token the org owns. */
+  user_bound?: boolean
 }
 
 export type AuditEvent = {
@@ -85,16 +89,17 @@ export type AuditEvent = {
 export type ChainVerification = { events: number; head: string; broken_at: number | null }
 
 export type Role = 'admin' | 'member'
-export type User = { id: string; email: string; name: string | null }
+export type User = { id: string; email: string; name: string | null; created_at?: string; last_login_at?: string | null }
 export type Membership = { org: Org; role: Role }
 
 /** `GET /api/v1/me` per the auth contract; older servers return the bare token. */
 export type Me =
   | { kind: 'token'; token: Token; user: User | null; memberships: Membership[] }
-  | { kind: 'user'; user: User; memberships: Membership[] }
+  | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string; expires_at: string } }
 
-export type Member = { user: User; role: Role }
-export type Team = { slug: string; name: string; idp_group: string | null; grants: Grant[]; members?: User[] }
+export type Member = { user: User; role: Role; created_at?: string }
+export type TeamMember = User & { source?: 'manual' | 'idp' }
+export type Team = { slug: string; name: string; idp_group: string | null; grants: Grant[]; members?: TeamMember[] }
 export type NewTeam = { slug: string; name: string; idp_group?: string | null; grants: Grant[] }
 
 export type SsoConfig = {
@@ -106,7 +111,8 @@ export type SsoConfig = {
   default_role: Role
   redirect_uri: string
 }
-export type SsoInput = Omit<SsoConfig, 'redirect_uri'> & { client_secret: string }
+/** `client_secret` may be omitted when the issuer and client ID are unchanged. */
+export type SsoInput = Omit<SsoConfig, 'redirect_uri'> & { client_secret?: string }
 
 export type TrustPolicy = {
   id: string
@@ -243,12 +249,22 @@ export function createClient(apiUrl: string, options: Options = {}) {
 
 export type Client = ReturnType<typeof createClient>
 
-/** The contract does not pin the member row's shape; accept a nested user or flat fields. */
+/** The callback's `error` codes from the server, in words. */
+export const signInErrors: Record<string, string> = {
+  invalid_request: 'The sign-in request was malformed. Start again from the sign-in page.',
+  sso_not_configured: 'Single sign-on is not set up for this organization.',
+  temporarily_unavailable: 'The identity provider could not be reached. Try again in a moment.',
+  access_denied: 'The identity provider refused the sign-in, or your account is not allowed in this organization.',
+  server_error: 'The Gantry server failed to complete the sign-in.',
+}
+
+/** Member rows are `{ user, role, created_at }`; early drafts of the contract sent flat fields. */
 function normalizeMember(row: unknown): Member {
   const m = row as Partial<Member> & { user_id?: string; id?: string; email?: string; name?: string | null }
   return {
     user: m.user ?? { id: m.user_id ?? m.id ?? '', email: m.email ?? '', name: m.name ?? null },
     role: m.role === 'admin' ? 'admin' : 'member',
+    created_at: m.created_at,
   }
 }
 
