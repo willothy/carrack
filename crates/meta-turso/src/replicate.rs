@@ -185,8 +185,20 @@ impl Lease {
             match bucket.store.put_opts(&path, PutPayload::from(body), options).await {
                 Ok(result) => {
                     let version = UpdateVersion { e_tag: result.e_tag, version: result.version };
-                    tracing::info!(holder, "acquired metadata lease");
-                    return Ok(Some(Self { bucket, holder, ttl, version }));
+                    let mut lease = Self { bucket: bucket.clone(), holder: holder.clone(), ttl, version };
+                    let probe = PutOptions { mode: PutMode::Update(lease.version.clone()), ..Default::default() };
+                    match lease.bucket.store.put_opts(&path, lease.body(expires_at), probe).await {
+                        Ok(result) => lease.version = UpdateVersion { e_tag: result.e_tag, version: result.version },
+                        Err(object_store::Error::NotImplemented { .. } | object_store::Error::NotSupported { .. }) => {
+                            tracing::warn!("object store cannot renew leases; running without a metadata lease");
+                            lease.bucket.delete_if_exists(&path).await?;
+                            return Ok(None);
+                        }
+                        Err(object_store::Error::Precondition { .. }) => continue,
+                        Err(err) => return Err(err.into()),
+                    }
+                    tracing::info!(holder = lease.holder, "acquired metadata lease");
+                    return Ok(Some(lease));
                 }
                 Err(object_store::Error::AlreadyExists { .. } | object_store::Error::Precondition { .. }) => continue,
                 Err(object_store::Error::NotImplemented { .. } | object_store::Error::NotSupported { .. }) => {
