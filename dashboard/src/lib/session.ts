@@ -15,6 +15,8 @@ export type Credential = {
   /** Orgs this credential can act in. An SSO session acts only in the org whose SSO issued it. */
   actsIn: string[]
   expiresAt: string | null
+  /** Instance administrator tokens run garbage collection. */
+  instanceAdmin?: boolean
 }
 
 const empty: Credential[] = []
@@ -84,7 +86,15 @@ export async function identify(client: Client, token: string, expiresAt: string 
     }
   }
   if ('memberships' in me) {
-    return { token, kind: 'token', name: me.token.name, memberships: me.memberships, actsIn: slugs(me.memberships), expiresAt: me.token.expires_at }
+    return {
+      token,
+      kind: 'token',
+      name: me.token.name,
+      memberships: me.memberships,
+      actsIn: slugs(me.memberships),
+      expiresAt: me.token.expires_at,
+      instanceAdmin: me.token.instance_admin,
+    }
   }
   // Servers before the auth contract return the bare token from /me.
   const legacy = me as Token
@@ -97,6 +107,7 @@ export async function identify(client: Client, token: string, expiresAt: string 
     memberships: orgs.map((org) => ({ org, role: admin ? 'admin' : 'member' })),
     actsIn: orgs.map((org) => org.slug),
     expiresAt: legacy.expires_at,
+    instanceAdmin: legacy.instance_admin,
   }
 }
 

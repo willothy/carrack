@@ -12,7 +12,8 @@ use gantry_core::{
         UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, new_id},
+    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
+    search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     upstream::UpstreamEntry,
 };
 use serde_json::Value;
@@ -25,8 +26,11 @@ use sqlx::{
 
 use crate::rows::{self, db_err};
 
-const MIGRATIONS: &[(i64, &str)] =
-    &[(1, include_str!("../migrations/0001_init.sql")), (2, include_str!("../migrations/0002_upstreams.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_search.sql")),
+    (3, include_str!("../migrations/0003_upstreams.sql")),
+];
 
 pub struct PostgresMeta {
     pool: PgPool,
@@ -51,8 +55,8 @@ async fn insert_audit(conn: &mut PgConnection, record: &AuditRecord) -> Result<(
     let at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).expect("now is a valid timestamp");
     let hash = chain_hash(&prev, &id, at, record);
     sqlx::query(
-        "INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        "INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash, \
+         actor_id, actor_name) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     )
     .bind(&id)
     .bind(at)
@@ -66,6 +70,8 @@ async fn insert_audit(conn: &mut PgConnection, record: &AuditRecord) -> Result<(
     .bind(&record.user_agent)
     .bind(&prev)
     .bind(&hash)
+    .bind(&record.actor.id)
+    .bind(&record.actor.name)
     .execute(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -78,12 +84,14 @@ async fn insert_audit(conn: &mut PgConnection, record: &AuditRecord) -> Result<(
     Ok(())
 }
 
-/// Creates the package if needed. The upsert locks the package row, so
-/// concurrent publishes to one package run one after another.
+/// Creates the package if needed, with its folded name and name grams. The
+/// upsert locks the package row, so concurrent publishes to one package run
+/// one after another.
 async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &str) -> Result<Package> {
     let now = Utc::now();
+    let folded = fold_name(name);
     let sql = concat!(
-        "INSERT INTO packages (id, registry_id, name, created_at, updated_at) VALUES ($1, $2, $3, $4, $4) \
+        "INSERT INTO packages (id, registry_id, name, folded_name, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5) \
          ON CONFLICT (registry_id, name) DO UPDATE SET updated_at = excluded.updated_at RETURNING ",
         package_cols!()
     );
@@ -91,11 +99,27 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
         .bind(new_id())
         .bind(registry_id)
         .bind(name)
+        .bind(&folded)
         .bind(now)
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
-    rows::package(row)
+    let package = rows::package(row)?;
+    // Only a new package has never been updated; repeating this for one
+    // created within the same instant inserts nothing.
+    if package.created_at == package.updated_at {
+        sqlx::query(
+            "INSERT INTO package_grams (gram, registry_id, package_id) SELECT unnest($1::text[]), $2, $3 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(name_grams(&folded))
+        .bind(registry_id)
+        .bind(&package.id)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(package)
 }
 
 async fn version_in(conn: &mut PgConnection, package_id: &str, version: &str) -> Result<Option<Version>> {
@@ -311,12 +335,11 @@ impl MetaStore for PostgresMeta {
         let sql = concat!(
             "SELECT ",
             package_cols!(),
-            " FROM packages WHERE registry_id = $1 \
-             AND replace(lower(name), '-', '_') = replace(lower($2), '-', '_')"
+            " FROM packages WHERE registry_id = $1 AND folded_name = $2 ORDER BY name LIMIT 1"
         );
         sqlx::query_as(sql)
             .bind(registry_id)
-            .bind(name)
+            .bind(fold_name(name))
             .fetch_optional(&self.pool)
             .await
             .map_err(db_err)?
@@ -340,6 +363,93 @@ impl MetaStore for PostgresMeta {
             .into_iter()
             .map(rows::package)
             .collect()
+    }
+
+    async fn search_packages(
+        &self,
+        registry_ids: &[String],
+        text: &str,
+        after: Option<&PackageCursor>,
+        limit: usize,
+    ) -> Result<Vec<Package>> {
+        let folded = fold_name(text);
+        if folded.is_empty() || registry_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = QueryBuilder::<Postgres>::new(
+            "SELECT DISTINCT p.id, p.registry_id, p.name, p.created_at, p.updated_at \
+             FROM package_grams g JOIN packages p ON p.id = g.package_id WHERE ",
+        );
+        match GramLookup::new(&folded) {
+            GramLookup::Trigrams(grams) => {
+                // Drive the lookup from the trigram with the fewest packages,
+                // counting each at most up to a bound.
+                let mut best = (i64::MAX, String::new());
+                for gram in grams {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM (SELECT 1 FROM package_grams \
+                         WHERE gram = $1 AND registry_id = ANY($2) LIMIT 1000) AS matches",
+                    )
+                    .bind(&gram)
+                    .bind(registry_ids)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(db_err)?;
+                    if count < best.0 {
+                        best = (count, gram);
+                    }
+                }
+                sql.push("g.gram = ").push_bind(best.1);
+            }
+            GramLookup::Prefix(start, end) => {
+                sql.push("g.gram >= ").push_bind(start);
+                if let Some(end) = end {
+                    sql.push(" AND g.gram < ").push_bind(end);
+                }
+            }
+        }
+        sql.push(" AND g.registry_id = ANY(").push_bind(registry_ids).push(")");
+        sql.push(" AND strpos(p.folded_name, ").push_bind(folded).push(") > 0");
+        if let Some(after) = after {
+            sql.push(" AND (p.name > ").push_bind(&after.name);
+            sql.push(" OR (p.name = ").push_bind(&after.name).push(" AND p.id > ").push_bind(&after.id).push("))");
+        }
+        sql.push(" ORDER BY p.name, p.id LIMIT ").push_bind(limit as i64);
+        sql.build_query_as().fetch_all(&self.pool).await.map_err(db_err)?.into_iter().map(rows::package).collect()
+    }
+
+    async fn latest_versions(&self, package_ids: &[String]) -> Result<Vec<Version>> {
+        let sql = concat!(
+            "SELECT ",
+            version_cols!(),
+            " FROM versions v WHERE v.package_id = ANY($1) AND v.id = (SELECT l.id FROM versions l \
+             WHERE l.package_id = v.package_id ORDER BY l.created_at DESC, l.id DESC LIMIT 1)"
+        );
+        sqlx::query_as(sql)
+            .bind(package_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(rows::version)
+            .collect()
+    }
+
+    async fn version_blobs(&self, package_id: &str) -> Result<Vec<VersionBlob>> {
+        sqlx::query_as(
+            "SELECT r.version_id, r.kind, r.digest, b.size, pb.media_type FROM versions v \
+             JOIN version_refs r ON r.version_id = v.id \
+             LEFT JOIN blobs b ON b.digest = r.digest \
+             LEFT JOIN package_blobs pb ON pb.package_id = v.package_id AND pb.digest = r.digest \
+             WHERE v.package_id = $1",
+        )
+        .bind(package_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(rows::version_blob)
+        .collect()
     }
 
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
@@ -731,6 +841,22 @@ impl MetaStore for PostgresMeta {
         }
         if let Some(action) = &query.action {
             sql.push(" AND action = ").push_bind(action);
+        }
+        for (column, prefix) in [("action", &query.action_prefix), ("target", &query.target_prefix)] {
+            let Some(prefix) = prefix.as_deref().filter(|p| !p.is_empty()) else { continue };
+            sql.push(format!(" AND {column} >= ")).push_bind(prefix.to_owned());
+            if let Some(end) = prefix_end(prefix) {
+                sql.push(format!(" AND {column} < ")).push_bind(end);
+            }
+        }
+        if let Some(actor) = &query.actor {
+            sql.push(" AND (actor_id = ").push_bind(actor).push(" OR actor_name = ").push_bind(actor).push(")");
+        }
+        if let Some(since) = query.since {
+            sql.push(" AND at >= ").push_bind(since);
+        }
+        if let Some(until) = query.until {
+            sql.push(" AND at < ").push_bind(until);
         }
         sql.push(if query.ascending { " ORDER BY seq ASC LIMIT " } else { " ORDER BY seq DESC LIMIT " });
         sql.push_bind(query.limit as i64);

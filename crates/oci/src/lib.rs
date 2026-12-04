@@ -8,6 +8,7 @@
 
 mod auth;
 mod blobs;
+pub mod contents;
 mod error;
 mod manifests;
 mod names;

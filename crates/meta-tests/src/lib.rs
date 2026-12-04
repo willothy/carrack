@@ -14,12 +14,13 @@ mod gc;
 mod identity;
 mod orgs;
 mod packages;
+mod search;
 mod sso;
 mod support;
 mod tokens;
 mod upstream;
 
-pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, sso::*, tokens::*, upstream::*};
+pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*};
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
@@ -61,6 +62,11 @@ macro_rules! suite {
             claims_race_touches,
             conditional_deletes_race_tags,
             leases_have_one_holder,
+            package_search_matches_folded_substrings,
+            package_search_pages_and_scopes,
+            latest_versions_are_the_newest,
+            version_blobs_carry_sizes_and_media_types,
+            audit_filters_by_actor_target_and_time,
             upstream_registries_round_trip,
             upstream_entries_replace_and_cascade,
             upstream_entries_keep_their_blobs,

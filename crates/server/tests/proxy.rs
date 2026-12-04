@@ -430,6 +430,22 @@ async fn npm_pull_through() {
     cached.sort();
     assert_eq!(cached, ["acme/npmjs/@types/node@1.0.0", "acme/npmjs/left-pad@0.9.0", "acme/npmjs/left-pad@1.0.0"]);
 
+    // Cached packages are listed and searchable like any others; a cache's
+    // latest version is the one it cached most recently.
+    let found = server.api(Method::GET, "/api/v1/orgs/acme/packages?q=LEFT_pad", json!(null)).await;
+    let found = &found["packages"];
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!((found[0]["name"].as_str(), found[0]["registry"].as_str()), (Some("left-pad"), Some("npmjs")));
+    assert_eq!(found[0]["latest_version"], json!("0.9.0"), "{found}");
+    let listed = server.api(Method::GET, "/api/v1/orgs/acme/registries/npmjs/packages", json!(null)).await;
+    let names: Vec<_> = listed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["name"].clone(), p["latest_version"].clone()))
+        .collect();
+    assert_eq!(names, [(json!("@types/node"), json!("1.0.0")), (json!("left-pad"), json!("0.9.0"))]);
+
     // Cached versions are ordinary versions in the management API.
     let versions =
         server.api(Method::GET, "/api/v1/orgs/acme/registries/npmjs/packages/left-pad/versions", json!(null)).await;

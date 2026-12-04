@@ -613,6 +613,37 @@ async fn npm_keep_latest_max_age_globs_and_schedule() {
     server.put_policy("js", json!({ "keep_latest": 1, "packages": "other-*" })).await;
     assert_eq!(server.retention("js", false).await["run"]["stats"]["versions_deleted"], 0, "the glob matches nothing");
 
+    // A preview plans an unsaved policy and changes nothing.
+    let runs = server.api(Method::GET, "/api/v1/gc/runs", None).await;
+    let preview_path = "/api/v1/orgs/acme/registries/js/retention/preview";
+    let preview = server.api(Method::POST, preview_path, Some(json!({ "keep_latest": 2 }))).await;
+    let planned: Vec<_> = preview["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["package"].as_str().unwrap(), v["version"].as_str().unwrap(), v["rule"].as_str().unwrap()))
+        .collect();
+    assert_eq!(planned, [("hello", "1.0.0", "keep_latest"), ("hello", "1.1.0", "keep_latest")]);
+    assert_eq!((preview["total"].clone(), preview["packages"].clone()), (json!(2), json!(1)));
+    assert!(preview["versions"][0]["created_at"].is_string() && preview["versions"][0]["size"].as_i64() > Some(0));
+    assert_eq!(server.api(Method::GET, "/api/v1/gc/runs", None).await, runs, "a preview records no run");
+    assert_eq!(versions().await.len(), 5);
+    let (status, _) =
+        server.request(Method::POST, preview_path, &server.admin, Some(json!({ "untagged_max_age": "1d" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reader = server
+        .api(
+            Method::POST,
+            "/api/v1/orgs/acme/tokens",
+            Some(json!({ "name": "r", "grants": [{ "registries": "js", "actions": ["read"] }] })),
+        )
+        .await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = server.request(Method::POST, preview_path, &reader, Some(json!({ "keep_latest": 2 }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
     server.put_policy("js", json!({ "keep_latest": 2 })).await;
     let report = server.retention("js", false).await;
     let deleted: Vec<_> = report["versions"]

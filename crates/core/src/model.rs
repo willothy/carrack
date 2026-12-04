@@ -1,4 +1,8 @@
-use std::{fmt, str::FromStr};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    str::FromStr,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -207,6 +211,59 @@ impl RefKind {
     }
 }
 
+/// One reference of a version with what is stored for it: the blob's size
+/// when it has a row, and the media type the package linked it with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionBlob {
+    pub version_id: String,
+    pub kind: RefKind,
+    pub digest: Digest,
+    pub size: Option<i64>,
+    pub media_type: Option<String>,
+}
+
+/// The bytes each version of a package takes in storage, by version id: its
+/// own artifact, the blobs it references, and the versions it aggregates (an
+/// image index's manifests, recursively), counting each digest once. A
+/// referrer's subject is not part of it.
+pub fn total_sizes(versions: &[Version], refs: &[VersionBlob]) -> HashMap<String, i64> {
+    let by_digest: HashMap<&str, &Version> =
+        versions.iter().filter_map(|v| v.digest.as_ref().map(|d| (d.as_str(), v))).collect();
+    let mut refs_of: HashMap<&str, Vec<&VersionBlob>> = HashMap::new();
+    for r in refs {
+        refs_of.entry(r.version_id.as_str()).or_default().push(r);
+    }
+    let mut totals = HashMap::new();
+    for version in versions {
+        let mut sizes: HashMap<&str, i64> = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![version];
+        let mut undigested = 0;
+        while let Some(v) = stack.pop() {
+            if !seen.insert(v.id.as_str()) {
+                continue;
+            }
+            match &v.digest {
+                Some(digest) => {
+                    sizes.insert(digest.as_str(), v.size);
+                }
+                None => undigested += v.size,
+            }
+            for r in refs_of.get(v.id.as_str()).into_iter().flatten() {
+                match (r.kind, by_digest.get(r.digest.as_str())) {
+                    (RefKind::Manifest, Some(child)) => stack.push(child),
+                    (RefKind::Subject, _) => {}
+                    _ => {
+                        sizes.entry(r.digest.as_str()).or_insert(r.size.unwrap_or(0));
+                    }
+                }
+            }
+        }
+        totals.insert(version.id.clone(), undigested + sizes.values().sum::<i64>());
+    }
+    totals
+}
+
 #[derive(Clone, Debug)]
 pub struct VersionRef {
     pub kind: RefKind,
@@ -233,4 +290,54 @@ pub struct Published {
     pub version: Version,
     /// False when an identical version already existed and only tags moved.
     pub created: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(id: &str, digest: &[u8], size: i64) -> Version {
+        Version {
+            id: id.into(),
+            package_id: "p".into(),
+            version: id.into(),
+            digest: Some(Digest::sha256(digest)),
+            size,
+            metadata: Value::Null,
+            yanked: false,
+            created_at: Utc::now(),
+            created_by: None,
+        }
+    }
+
+    fn blob(version_id: &str, kind: RefKind, digest: &[u8], size: Option<i64>) -> VersionBlob {
+        VersionBlob { version_id: version_id.into(), kind, digest: Digest::sha256(digest), size, media_type: None }
+    }
+
+    #[test]
+    fn total_sizes_count_each_digest_once() {
+        let versions = [
+            version("amd64", b"amd64", 10),
+            version("arm64", b"arm64", 20),
+            version("index", b"index", 5),
+            version("sig", b"sig", 3),
+        ];
+        let refs = [
+            blob("amd64", RefKind::Blob, b"config-a", Some(100)),
+            blob("amd64", RefKind::Blob, b"base", Some(1000)),
+            blob("arm64", RefKind::Blob, b"config-b", Some(200)),
+            blob("arm64", RefKind::Blob, b"base", Some(1000)),
+            blob("arm64", RefKind::Blob, b"missing", None),
+            blob("index", RefKind::Manifest, b"amd64", Some(10)),
+            blob("index", RefKind::Manifest, b"arm64", Some(20)),
+            blob("index", RefKind::Manifest, b"gone", Some(7)),
+            blob("sig", RefKind::Subject, b"index", Some(5)),
+            blob("sig", RefKind::Blob, b"sig-layer", Some(30)),
+        ];
+        let totals = total_sizes(&versions, &refs);
+        assert_eq!(totals["amd64"], 10 + 100 + 1000);
+        assert_eq!(totals["arm64"], 20 + 200 + 1000);
+        assert_eq!(totals["index"], 5 + 10 + 100 + 20 + 200 + 1000 + 7);
+        assert_eq!(totals["sig"], 3 + 30);
+    }
 }

@@ -7,8 +7,8 @@ Status: OCI is implemented and passes the OCI distribution-spec conformance suit
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, optionally
 synced to Turso Cloud, or in Postgres for several replicas. Any registry can instead be a pull-through cache of
-Docker Hub (or another OCI registry), npmjs, or crates.io. The dashboard is next; see
-[docs/architecture.md](docs/architecture.md).
+Docker Hub (or another OCI registry), npmjs, or crates.io. A web dashboard lives in `dashboard/`; see
+[docs/architecture.md](docs/architecture.md) for the design.
 
 ## Run it
 
@@ -172,6 +172,10 @@ curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/
 curl -X POST 'https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/run?dry_run=true' \
   -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
 
+# What would a policy delete, before saving it? Reads only: no run, no lease, no audit event.
+curl -X POST https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/preview \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d '{"keep_latest": 3}'
+
 # Run retention and the sweep now (instance administrators), and see past runs.
 curl -X POST https://registry.example.com/api/v1/gc -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
 curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
@@ -180,6 +184,23 @@ curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANT
 Policy fields: `keep_latest` (newest N per package), `max_age` (keep versions younger than this), and for OCI
 `untagged_max_age`; a version goes when no configured rule keeps it. `packages` limits the policy to matching
 names, and `"enabled": false` keeps scheduled runs from applying it. Durations are `30m`, `24h`, `7d`, or `2w`.
+
+### Search, sizes, and the audit log
+
+```sh
+# Packages whose names contain "api" (ignoring case, and - versus _), across every registry you can read,
+# or in one registry. Listings carry each package's latest version and when it was published.
+curl 'https://registry.example.com/api/v1/orgs/acme/packages?q=api' -H "Authorization: Bearer $TOKEN"
+curl 'https://registry.example.com/api/v1/orgs/acme/registries/containers/packages?q=api' -H "Authorization: Bearer $TOKEN"
+
+# An image's total size, config and layers (digest, size, media type), or an index's platforms.
+curl https://registry.example.com/api/v1/orgs/acme/registries/containers/packages/api/versions/sha256:... \
+  -H "Authorization: Bearer $TOKEN"
+
+# Token events by one actor in the last day, under one registry.
+curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&actor=ada@acme.dev&target_prefix=acme/containers/&since=$(date -u -v-1d +%FT%TZ)" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 ## Configuration
 
@@ -249,7 +270,8 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members and teams,
-single sign-on, and trust policies. It is one build that runs on Vercel, as a Node server, or as a container, and it
+single sign-on, and trust policies, with package search (press ⌘K), OCI image sizes and layers, retention policies
+with a live preview of what they delete, and garbage collection runs for instance administrators. It is one build that runs on Vercel, as a Node server, or as a container, and it
 works against any Gantry server: the browser calls the Gantry API directly with the signed-in token, so a server on a
 private network works as long as the user's browser can reach it. People sign in with an API token or, when the org
 has it configured, single sign-on. The token is kept in memory and in the tab's `sessionStorage` only, and every page
@@ -283,5 +305,10 @@ cargo build -p gantry-server
 cd dashboard
 scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
 GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
-pnpm test                                                # Playwright smoke test; starts both if they are not running
+pnpm test                                                # Playwright tests; starts both if they are not running
+SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts  # the newer screens in light and dark
 ```
+
+The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_PORT`, `GANTRY_DEV_DEX_PORT`,
+`GANTRY_DEV_DEX_CONTAINER`, and `GANTRY_DEV_DASHBOARDS`; point the tests at a running dashboard with
+`PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly).

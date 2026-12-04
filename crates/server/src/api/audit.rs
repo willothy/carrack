@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
+use chrono::{DateTime, Utc};
 use gantry_core::{
     Error,
     audit::{AuditEvent, AuditQuery, ChainVerification, GENESIS_HASH, verify_events},
@@ -22,15 +23,31 @@ pub(super) fn routes() -> Router<ApiState> {
 struct AuditParams {
     before: Option<i64>,
     action: Option<String>,
+    /// Actions starting with this, such as `token.`.
+    action_prefix: Option<String>,
+    /// An actor id (user, token, or workload subject) or name (email, token
+    /// name, or issuer).
+    actor: Option<String>,
+    /// Targets starting with this, such as `acme/containers/`.
+    target_prefix: Option<String>,
+    /// RFC 3339 times: events at or after `since` and before `until`.
+    since: Option<DateTime<Utc>>,
+    until: Option<DateTime<Utc>>,
     limit: Option<usize>,
 }
 
 impl AuditParams {
     fn query(self, org_id: Option<String>) -> AuditQuery {
+        let nonempty = |value: Option<String>| value.filter(|v| !v.is_empty());
         AuditQuery {
             org_id,
             before: self.before,
-            action: self.action,
+            action: nonempty(self.action),
+            action_prefix: nonempty(self.action_prefix),
+            actor: nonempty(self.actor),
+            target_prefix: nonempty(self.target_prefix),
+            since: self.since,
+            until: self.until,
             limit: self.limit.unwrap_or(100).clamp(1, 1000),
             ..Default::default()
         }

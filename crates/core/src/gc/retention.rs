@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::{RetentionPolicy, RetentionVersion, run::Run};
 use crate::{
-    Result,
+    Gantry, Result,
     audit::{Actor, AuditRecord},
     auth::glob_match,
     model::{Org, RefKind, Registry, RegistryFormat},
@@ -131,6 +131,65 @@ pub fn plan(
             rule: rules[i].unwrap_or(Rule::Dependent),
         })
         .collect()
+}
+
+/// A version a policy would delete, as a preview shows it.
+#[derive(Clone, Debug, Serialize)]
+pub struct PreviewVersion {
+    pub package: String,
+    pub version: String,
+    pub rule: Rule,
+    pub created_at: DateTime<Utc>,
+    pub size: i64,
+}
+
+/// What a policy would delete in a registry right now.
+#[derive(Clone, Debug, Serialize)]
+pub struct RetentionPreview {
+    /// The first \`limit\` versions, by package name.
+    pub versions: Vec<PreviewVersion>,
+    /// How many versions the policy would delete in all.
+    pub total: u64,
+    /// Packages the policy's \`packages\` glob matched.
+    pub packages: u64,
+}
+
+/// Plans \`policy\` against a registry without deleting or recording anything
+/// and without the lease, so an unsaved policy can be checked. A run
+/// deciding later may differ as versions are pushed and tags move.
+pub async fn preview(
+    gantry: &Gantry,
+    registry: &Registry,
+    policy: &RetentionPolicy,
+    limit: usize,
+) -> Result<RetentionPreview> {
+    let pattern = policy.packages.as_deref().unwrap_or("*");
+    let now = Utc::now();
+    let mut preview = RetentionPreview { versions: Vec::new(), total: 0, packages: 0 };
+    let mut after: Option<String> = None;
+    loop {
+        let packages = gantry.meta.list_packages(&registry.id, after.as_deref(), 100).await?;
+        let Some(last) = packages.last() else { break };
+        after = Some(last.name.clone());
+        for package in packages.iter().filter(|p| glob_match(pattern, &p.name)) {
+            preview.packages += 1;
+            let versions = gantry.meta.retention_versions(&package.id).await?;
+            let planned = plan(policy, registry.format, &versions, now);
+            preview.total += planned.len() as u64;
+            let room = limit.saturating_sub(preview.versions.len());
+            for planned in planned.into_iter().take(room) {
+                let version = versions.iter().find(|v| v.version.id == planned.version_id).map(|v| &v.version);
+                preview.versions.push(PreviewVersion {
+                    package: package.name.clone(),
+                    version: planned.version,
+                    rule: planned.rule,
+                    created_at: version.map_or(now, |v| v.created_at),
+                    size: version.map_or(0, |v| v.size),
+                });
+            }
+        }
+    }
+    Ok(preview)
 }
 
 impl Run<'_> {

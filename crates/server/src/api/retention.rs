@@ -7,7 +7,7 @@ use axum::{
 };
 use gantry_core::{
     Ctx, Error,
-    gc::{GcReport, GcTrigger, RetentionPolicy, RunRequest, Scope},
+    gc::{self, GcReport, GcTrigger, RetentionPolicy, RetentionPreview, RunRequest, Scope},
     model::{Org, Registry},
 };
 use serde_json::json;
@@ -18,6 +18,7 @@ pub(super) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/api/v1/orgs/{org}/registries/{registry}/retention", get(show).put(put))
         .route("/api/v1/orgs/{org}/registries/{registry}/retention/run", post(run))
+        .route("/api/v1/orgs/{org}/registries/{registry}/retention/preview", post(preview))
 }
 
 /// Resolves a registry in an org the caller administers.
@@ -76,4 +77,17 @@ async fn run(
         dry_run: params.dry_run,
     };
     Ok(Json(state.collector.run(request).await?))
+}
+
+/// What a policy, saved or not, would delete now. Reads only: nothing is
+/// deleted, recorded, or audited, and no lease is taken.
+async fn preview(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path((org, registry)): Path<(String, String)>,
+    Json(policy): Json<RetentionPolicy>,
+) -> Result<Json<RetentionPreview>, ApiError> {
+    let (_, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
+    policy.validate(registry.format)?;
+    Ok(Json(gc::preview(&state.gantry, &registry, &policy, 500).await?))
 }

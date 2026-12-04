@@ -379,7 +379,7 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 - `config.json` sets `auth-required` for private registries, so cargo sends its token (the bare
   `Authorization` header) on index and download requests; anonymous requests get 401.
 - There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
-- Search matches substrings of crate names.
+- Search matches substrings of crate names through the name index (see "Listings, search, and sizes").
 
 ## Pull-through caches
 
@@ -440,6 +440,8 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
   would spend Docker Hub's pull limit, so a cached index refers (`manifest` refs) only to the platform
   manifests already cached. Retention therefore judges later-cached platform manifests as roots; a pruned one is
   fetched again on its next pull.
+- **Listings and search** include cached packages like any others; a cache's `latest_version` is the version it
+  cached most recently.
 - **Retention** applies to caches as to any registry. Cached npm and cargo versions carry no dist-tags, so
   `keep_latest` and `max_age` decide; a deleted version is fetched again the next time it is asked for.
 
@@ -474,18 +476,72 @@ it (and `/auth`) cross-origin.
 
 - `GET /me`, `GET|POST /orgs`, `GET /orgs/{org}`
 - `GET|POST /orgs/{org}/registries` (`upstream` makes a pull-through cache), `GET|DELETE /orgs/{org}/registries/{registry}`
-- `GET /orgs/{org}/registries/{registry}/packages`, then `/{package}` (URL-encode slashes), `/versions`,
-  `/versions/{version}`, `/tags`
+- `GET /orgs/{org}/registries/{registry}/packages` (`?q=` to search), then `/{package}` (URL-encode slashes),
+  `/versions`, `/versions/{version}`, `/tags`
+- `GET /orgs/{org}/packages?q=`: search across every registry of the org the caller can read
 - `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
 - `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
 - `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
   `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
 - `GET|PUT|DELETE /orgs/{org}/sso`
 - `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
-- `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`
+- `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`; filters below
 - `GET|PUT /orgs/{org}/registries/{registry}/retention`, `POST /orgs/{org}/registries/{registry}/retention/run`
-  (org administrators; `?dry_run=true` reports without deleting)
+  (org administrators; `?dry_run=true` reports without deleting), and `POST .../retention/preview` with a policy
+  in the body, saved or not, which plans it without deleting, recording, or taking the lease
 - `POST /gc` (`?dry_run=true`) and `GET /gc/runs` (instance administrators); 409 while another run holds the lease
+
+### Listings, search, and sizes
+
+Every response shape only gains fields:
+
+- Package listings and search results add `registry` (slug), `format`, `latest_version`, and
+  `latest_published_at`: the most recently published version (`MetaStore::latest_versions`, one indexed lookup per
+  package).
+- Versions add `total_size`: the bytes the version takes in storage, counting its own artifact, the blobs its refs
+  name, and for an OCI index every manifest it lists with their blobs, each digest once (`model::total_sizes` over
+  `MetaStore::version_blobs`, which joins refs to blob sizes and link media types). A layer two platforms share
+  counts once in the index's total and once in each platform's.
+- An OCI version (`/versions/{digest}`) adds `blobs`, the config and layers in manifest order (`digest`, `role`,
+  `media_type`, `size`, `stored`, `annotations`), and `manifests`, an index's entries (`digest`, `media_type`,
+  `platform`, `size`, `total_size`). `gantry_oci::contents` reads the manifest from the bucket for media types and
+  platforms and takes sizes from the metadata store; a layer Gantry does not hold (`urls`, non-distributable) has
+  `stored: false` and its declared size.
+
+Search matches substrings of the **folded name**: ASCII lowercase with `-` and `_` treated alike, which is also
+how cargo matches crate names (`package_by_folded_name`). Each package row stores `folded_name` (indexed with its
+registry), and `package_grams` holds one row per position of the folded name: the three characters starting
+there, padded with `$` (no package name contains it). Both are written when a package is created and backfilled by
+the migration.
+
+- A query of three or more characters drives the lookup from one of its trigrams: the store counts, up to 1000,
+  the packages holding each trigram in the searched registries and uses the rarest. A query of one or two
+  characters takes the grams it prefixes (`[q, q+1)`, an index range).
+- Each candidate is then checked for the query in its folded name, and results come back by name, then id. Pages
+  continue after a `(name, id)` cursor, which the API passes as `after=<id>:<name>`.
+- The cost follows the packages that share a gram with the query, not the registry size. `cargo search` uses the
+  same index, and still counts every match for its `total`.
+
+Authorization filters results the way listings do: the org-wide search covers only registries the caller can
+read, and drops packages a grant's package glob excludes.
+
+### Audit filters
+
+`GET /orgs/{org}/audit` (and `/audit`) take, besides `before`, `limit`, and the exact `action`:
+
+| Parameter | Matches |
+| --- | --- |
+| `action_prefix` | Actions starting with it, such as `token.` |
+| `actor` | The actor's id (a user, token, or workload subject) or name (an email, token name, or issuer) |
+| `target_prefix` | Targets starting with it, such as `acme/containers/` |
+| `since`, `until` | RFC 3339 times; events at or after `since` and before `until` |
+
+Events store `actor_id` and `actor_name` beside the hashed actor JSON (backfilled by the migration; the hash is
+unchanged). Prefixes are byte-order ranges (`[p, p+1)`), so they use indexes on `(chain, action, seq)` and
+`(chain, target)`; Postgres compares `action` and `target` in the `"C"` collation for that. Actor and time filters
+use `(chain, actor_id, seq)`, `(chain, actor_name, seq)`, and `(chain, at)`. Turso's planner prefers an index that yields `seq`
+order over one that narrows a range, so on Turso an actor filter runs as two ordered scans (by id and by name)
+merged with `UNION`, and a prefix filter names its index (`INDEXED BY`); Postgres plans these from statistics.
 
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
 `GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).

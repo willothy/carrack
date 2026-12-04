@@ -1,6 +1,7 @@
+use chrono::Utc;
 use gantry_core::{
     Digest,
-    audit::{AuditQuery, GENESIS_HASH, verify_events},
+    audit::{Actor, ActorKind, AuditQuery, AuditRecord, GENESIS_HASH, verify_events},
     identity::Role,
     meta::MetaStore,
 };
@@ -52,6 +53,7 @@ pub async fn audit_pages_and_filters(meta: &dyn MetaStore) {
         action: action.map(str::to_owned),
         limit: 4,
         ascending,
+        ..Default::default()
     };
     let newest = meta.list_audit(&query(None, None, false, None)).await.unwrap();
     assert_eq!(
@@ -122,4 +124,61 @@ pub async fn unchanged_writes_are_not_audited(meta: &dyn MetaStore) {
     meta.set_membership(&org.id, &u.id, Role::Member, &a()).await.unwrap();
     meta.update_user(&u, Some(&audit(Some(&org.id), "user.update"))).await.unwrap();
     assert_eq!(actions(&events(meta, Some(&org.id)).await[before.len()..]), ["noop", "user.update"]);
+}
+
+pub async fn audit_filters_by_actor_target_and_time(meta: &dyn MetaStore) {
+    let acme = org(meta, "acme").await;
+    let ada = Actor { kind: ActorKind::User, id: Some("u1".into()), name: Some("ada@acme.dev".into()), token: None };
+    let ci = Actor { kind: ActorKind::Token, id: Some("t1".into()), name: Some("ci".into()), token: None };
+    let record = |actor: &Actor, action: &str, target: &str| AuditRecord {
+        actor: actor.clone(),
+        target: target.to_owned(),
+        ..audit(Some(&acme.id), action)
+    };
+    let first = [
+        record(&ada, "token.create", "acme/tokens/t2"),
+        record(&ci, "version.publish", "acme/containers/app@1"),
+        record(&ci, "version.publish", "acme/charts/app@1"),
+    ];
+    for r in &first {
+        meta.record_audit(r).await.unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let middle = Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    for r in [record(&ada, "token.revoke", "acme/tokens/t2"), record(&ci, "tokens.x", "acme/containers0")] {
+        meta.record_audit(&r).await.unwrap();
+    }
+    let all = events(meta, Some(&acme.id)).await;
+    let query = AuditQuery { org_id: Some(acme.id.clone()), limit: 100, ascending: true, ..Default::default() };
+    let find = |query: AuditQuery| async move {
+        meta.list_audit(&query).await.unwrap().into_iter().map(|e| e.seq).collect::<Vec<_>>()
+    };
+    let seqs = |indexes: &[usize]| indexes.iter().map(|&i| all[i].seq).collect::<Vec<_>>();
+
+    assert_eq!(find(AuditQuery { actor: Some("u1".into()), ..query.clone() }).await, seqs(&[0, 3]));
+    assert_eq!(find(AuditQuery { actor: Some("ada@acme.dev".into()), ..query.clone() }).await, seqs(&[0, 3]));
+    assert_eq!(find(AuditQuery { actor: Some("ci".into()), ..query.clone() }).await, seqs(&[1, 2, 4]));
+    assert!(find(AuditQuery { actor: Some("ada".into()), ..query.clone() }).await.is_empty());
+    assert_eq!(find(AuditQuery { action_prefix: Some("token.".into()), ..query.clone() }).await, seqs(&[0, 3]));
+    assert_eq!(find(AuditQuery { action_prefix: Some("token".into()), ..query.clone() }).await, seqs(&[0, 3, 4]));
+    assert_eq!(find(AuditQuery { target_prefix: Some("acme/containers/".into()), ..query.clone() }).await, seqs(&[1]));
+    assert_eq!(find(AuditQuery { target_prefix: Some("acme/c".into()), ..query.clone() }).await, seqs(&[1, 2, 4]));
+    assert!(find(AuditQuery { target_prefix: Some("acme/%".into()), ..query.clone() }).await.is_empty());
+    assert_eq!(find(AuditQuery { since: Some(middle), ..query.clone() }).await, seqs(&[3, 4]));
+    assert_eq!(find(AuditQuery { until: Some(middle), ..query.clone() }).await, seqs(&[0, 1, 2]));
+    assert_eq!(
+        find(AuditQuery {
+            actor: Some("ci".into()),
+            action_prefix: Some("version.".into()),
+            target_prefix: Some("acme/charts/".into()),
+            until: Some(middle),
+            ..query.clone()
+        })
+        .await,
+        seqs(&[2])
+    );
+    let newest_first = AuditQuery { actor: Some("ci".into()), ascending: false, limit: 2, ..query.clone() };
+    assert_eq!(find(newest_first.clone()).await, seqs(&[4, 2]));
+    assert_eq!(find(AuditQuery { before: Some(all[2].seq), ..newest_first }).await, seqs(&[1]));
 }
