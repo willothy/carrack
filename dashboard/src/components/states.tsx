@@ -56,7 +56,7 @@ export function ErrorState({ error, retry }: { error: unknown; retry?: () => voi
       <AlertIcon size={16} className="mt-0.5 shrink-0 text-danger" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="text-[13px] font-medium text-fg">
-          {error instanceof ApiError && error.status === 403 ? 'You do not have access to this' : 'Could not load this'}
+          {error instanceof ApiError && error.status === 403 ? 'You do not have access to this' : error instanceof ApiError && error.status === 404 ? 'Not found' : 'Could not load this'}
         </p>
         <p className="text-[13px] break-words text-muted">{errorMessage(error)}</p>
       </div>

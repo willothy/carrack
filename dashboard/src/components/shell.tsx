@@ -59,7 +59,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
               </Link>
             ))}
         </nav>
-        <div className="mt-auto flex flex-col gap-3">
+        <div className="mt-auto flex items-center gap-3 md:flex-col md:items-stretch">
           <ThemeSwitch />
           <Identity onSignOut={onSignOut} />
         </div>
@@ -166,7 +166,7 @@ function Identity({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const { apiUrl } = useTarget()
   const navigate = useNavigate()
   return (
-    <div className="flex items-center gap-2 border-t border-line pt-3">
+    <div className="flex flex-1 items-center gap-2 md:border-t md:border-line md:pt-3">
       <div className="flex min-w-0 flex-1 flex-col leading-tight">
         <span className="truncate text-[13px] font-medium">{credential.name}</span>
         <span className="truncate text-xs text-muted">{credential.kind === 'user' ? 'Single sign-on' : 'API token'}</span>

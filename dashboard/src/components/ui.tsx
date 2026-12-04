@@ -135,7 +135,7 @@ export function Th({ children, className }: { children?: ReactNode; className?: 
 
 export function Td({ children, className, colSpan }: { children?: ReactNode; className?: string; colSpan?: number }) {
   return (
-    <td colSpan={colSpan} className={cx('h-11 border-b border-line px-3 align-middle first:pl-4 last:pr-4 [tr:last-child>&]:border-b-0', className)}>
+    <td colSpan={colSpan} className={cx('h-11 whitespace-nowrap border-b border-line px-3 align-middle first:pl-4 last:pr-4 [tr:last-child>&]:border-b-0', className)}>
       {children}
     </td>
   )
