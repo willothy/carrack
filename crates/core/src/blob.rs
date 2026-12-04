@@ -118,8 +118,10 @@ impl BlobStore {
     }
 
     /// Stores a small in-memory blob such as a manifest and returns its digest.
-    pub async fn put_bytes(&self, data: Bytes) -> Result<Digest> {
-        let digest = Digest::sha256(&data);
+    pub async fn put_bytes(&self, data: Bytes, algorithm: Algorithm) -> Result<Digest> {
+        let mut hasher = Hasher::new(algorithm);
+        hasher.update(&data);
+        let digest = hasher.finish();
         let path = self.blob_path(&digest);
         if self.bucket.size(&path).await?.is_none() {
             let options = PutOptions { mode: PutMode::Create, ..Default::default() };
