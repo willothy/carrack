@@ -1,0 +1,372 @@
+//! Row shapes for each query, as tuples sqlx decodes, and their conversions
+//! into the model. Each `*_cols!` lists the columns its tuple expects, in order.
+
+use chrono::{DateTime, Utc};
+use gantry_core::{
+    Error, Result,
+    audit::{Actor, AuditEvent},
+    auth::{Grant, Token},
+    identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User},
+    model::{BlobLink, Org, Package, Registry, Tag, Upload, Version},
+};
+use ipnet::IpNet;
+use serde_json::Value;
+use sqlx::types::Json;
+
+type Ts = DateTime<Utc>;
+
+pub fn db_err(err: sqlx::Error) -> Error {
+    match &err {
+        sqlx::Error::Database(e) if e.is_unique_violation() => Error::Conflict(e.to_string()),
+        _ => Error::Database(err.to_string()),
+    }
+}
+
+macro_rules! org_cols {
+    () => {
+        "id, slug, name, created_at"
+    };
+}
+pub type OrgRow = (String, String, String, Ts);
+
+pub fn org((id, slug, name, created_at): OrgRow) -> Result<Org> {
+    Ok(Org { id, slug, name, created_at })
+}
+
+macro_rules! registry_cols {
+    () => {
+        "id, org_id, slug, format, visibility, description, created_at"
+    };
+}
+pub type RegistryRow = (String, String, String, String, String, Option<String>, Ts);
+
+pub fn registry((id, org_id, slug, format, visibility, description, created_at): RegistryRow) -> Result<Registry> {
+    Ok(Registry { id, org_id, slug, format: format.parse()?, visibility: visibility.parse()?, description, created_at })
+}
+
+macro_rules! package_cols {
+    () => {
+        "id, registry_id, name, created_at, updated_at"
+    };
+}
+pub type PackageRow = (String, String, String, Ts, Ts);
+
+pub fn package((id, registry_id, name, created_at, updated_at): PackageRow) -> Result<Package> {
+    Ok(Package { id, registry_id, name, created_at, updated_at })
+}
+
+macro_rules! version_cols {
+    () => {
+        "v.id, v.package_id, v.version, v.digest, v.size, v.metadata, v.yanked, v.created_at, v.created_by"
+    };
+}
+pub type VersionRow = (String, String, String, Option<String>, i64, Json<Value>, bool, Ts, Option<String>);
+
+pub fn version(
+    (id, package_id, version, digest, size, metadata, yanked, created_at, created_by): VersionRow,
+) -> Result<Version> {
+    Ok(Version {
+        id,
+        package_id,
+        version,
+        digest: digest.map(|d| d.parse()).transpose()?,
+        size,
+        metadata: metadata.0,
+        yanked,
+        created_at,
+        created_by,
+    })
+}
+
+macro_rules! tag_cols {
+    () => {
+        "t.name, t.version_id, v.version, t.updated_at"
+    };
+}
+pub type TagRow = (String, String, String, Ts);
+
+pub fn tag((name, version_id, version, updated_at): TagRow) -> Result<Tag> {
+    Ok(Tag { name, version_id, version, updated_at })
+}
+
+pub type BlobLinkRow = (String, i64, Option<String>);
+
+pub fn blob_link((digest, size, media_type): BlobLinkRow) -> Result<BlobLink> {
+    Ok(BlobLink { digest: digest.parse()?, size, media_type })
+}
+
+macro_rules! upload_cols {
+    () => {
+        "id, registry_id, package_name, size, parts, created_at"
+    };
+}
+pub type UploadRow = (String, String, String, i64, i64, Ts);
+
+pub fn upload((id, registry_id, package_name, size, parts, created_at): UploadRow) -> Result<Upload> {
+    Ok(Upload { id, registry_id, package_name, size, parts, created_at })
+}
+
+macro_rules! token_cols {
+    () => {
+        "id, kind, org_id, user_id, name, description, grants, instance_admin, allowed_cidrs, \
+     expires_at, created_at, created_by, last_used_at, revoked_at, secret_hash"
+    };
+}
+pub type TokenRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Json<Vec<Grant>>,
+    bool,
+    Json<Vec<IpNet>>,
+    Option<Ts>,
+    Ts,
+    Option<String>,
+    Option<Ts>,
+    Option<Ts>,
+    String,
+);
+
+pub fn token(
+    (
+        id,
+        kind,
+        org_id,
+        user_id,
+        name,
+        description,
+        grants,
+        instance_admin,
+        allowed_cidrs,
+        expires_at,
+        created_at,
+        created_by,
+        last_used_at,
+        revoked_at,
+        secret_hash,
+    ): TokenRow,
+) -> Result<(Token, String)> {
+    let token = Token {
+        id,
+        kind: kind.parse()?,
+        org_id,
+        user_id,
+        name,
+        description,
+        grants: grants.0,
+        instance_admin,
+        allowed_cidrs: allowed_cidrs.0,
+        expires_at,
+        created_at,
+        created_by,
+        last_used_at,
+        revoked_at,
+    };
+    Ok((token, secret_hash))
+}
+
+macro_rules! audit_cols {
+    () => {
+        "seq, id, at, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash"
+    };
+}
+pub type AuditRow = (
+    i64,
+    String,
+    Ts,
+    Option<String>,
+    Json<Actor>,
+    String,
+    String,
+    Json<Value>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
+pub fn audit_event(
+    (seq, id, at, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash): AuditRow,
+) -> Result<AuditEvent> {
+    Ok(AuditEvent {
+        seq,
+        id,
+        at,
+        org_id,
+        actor: actor.0,
+        action,
+        target,
+        details: details.0,
+        ip,
+        user_agent,
+        prev_hash,
+        hash,
+    })
+}
+
+macro_rules! user_cols {
+    () => {
+        "u.id, u.email, u.name, u.created_at, u.last_login_at"
+    };
+}
+pub type UserRow = (String, String, Option<String>, Ts, Option<Ts>);
+
+pub fn user((id, email, name, created_at, last_login_at): UserRow) -> Result<User> {
+    Ok(User { id, email, name, created_at, last_login_at })
+}
+
+macro_rules! membership_cols {
+    () => {
+        "m.org_id, m.user_id, m.role, m.created_at"
+    };
+}
+pub type MembershipRow = (String, String, String, Ts);
+
+pub fn membership((org_id, user_id, role, created_at): MembershipRow) -> Result<Membership> {
+    Ok(Membership { org_id, user_id, role: role.parse()?, created_at })
+}
+
+/// `membership_cols!` followed by `user_cols!`.
+pub type MemberRow = (String, String, String, Ts, String, String, Option<String>, Ts, Option<Ts>);
+
+pub fn member(
+    (org_id, user_id, role, created_at, id, email, name, user_created_at, last_login_at): MemberRow,
+) -> Result<(Membership, User)> {
+    Ok((
+        membership((org_id, user_id, role, created_at))?,
+        User { id, email, name, created_at: user_created_at, last_login_at },
+    ))
+}
+
+macro_rules! team_cols {
+    () => {
+        "t.id, t.org_id, t.slug, t.name, t.idp_group, t.grants, t.created_at, t.updated_at"
+    };
+}
+pub type TeamRow = (String, String, String, String, Option<String>, Json<Vec<Grant>>, Ts, Ts);
+
+pub fn team((id, org_id, slug, name, idp_group, grants, created_at, updated_at): TeamRow) -> Result<Team> {
+    Ok(Team { id, org_id, slug, name, idp_group, grants: grants.0, created_at, updated_at })
+}
+
+/// `team_cols!` followed by the membership's source.
+pub type UserTeamRow = (String, String, String, String, Option<String>, Json<Vec<Grant>>, Ts, Ts, String);
+
+pub fn user_team(
+    (id, org_id, slug, name, idp_group, grants, created_at, updated_at, source): UserTeamRow,
+) -> Result<(Team, TeamSource)> {
+    Ok((team((id, org_id, slug, name, idp_group, grants, created_at, updated_at))?, source.parse()?))
+}
+
+/// `tm.team_id, tm.source, tm.created_at` followed by `user_cols!`.
+pub type TeamMemberRow = (String, String, Ts, String, String, Option<String>, Ts, Option<Ts>);
+
+pub fn team_member(
+    (team_id, source, created_at, id, email, name, user_created_at, last_login_at): TeamMemberRow,
+) -> Result<TeamMember> {
+    Ok(TeamMember {
+        team_id,
+        source: source.parse()?,
+        created_at,
+        user: User { id, email, name, created_at: user_created_at, last_login_at },
+    })
+}
+
+macro_rules! sso_connection_cols {
+    () => {
+        "org_id, issuer, client_id, client_secret, scopes, groups_claim, \
+     allowed_domains, default_role, created_at, updated_at"
+    };
+}
+pub type SsoConnectionRow =
+    (String, String, String, Vec<u8>, Json<Vec<String>>, Option<String>, Json<Vec<String>>, String, Ts, Ts);
+
+pub fn sso_connection(
+    (
+        org_id,
+        issuer,
+        client_id,
+        client_secret,
+        scopes,
+        groups_claim,
+        allowed_domains,
+        default_role,
+        created_at,
+        updated_at,
+    ): SsoConnectionRow,
+) -> Result<SsoConnection> {
+    Ok(SsoConnection {
+        org_id,
+        issuer,
+        client_id,
+        client_secret,
+        scopes: scopes.0,
+        groups_claim,
+        allowed_domains: allowed_domains.0,
+        default_role: default_role.parse()?,
+        created_at,
+        updated_at,
+    })
+}
+
+macro_rules! sso_state_cols {
+    () => {
+        "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at"
+    };
+}
+pub type SsoStateRow = (String, String, String, String, String, String, String, Ts);
+
+pub fn sso_state(
+    (id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at): SsoStateRow,
+) -> Result<SsoState> {
+    Ok(SsoState { id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at })
+}
+
+macro_rules! sso_code_cols {
+    () => {
+        "id, org_id, user_id, code_challenge, expires_at"
+    };
+}
+pub type SsoCodeRow = (String, String, String, String, Ts);
+
+pub fn sso_code((id, org_id, user_id, code_challenge, expires_at): SsoCodeRow) -> Result<SsoCode> {
+    Ok(SsoCode { id, org_id, user_id, code_challenge, expires_at })
+}
+
+macro_rules! trust_policy_cols {
+    () => {
+        "id, org_id, name, issuer, audience, claims, grants, ttl_seconds, created_at, created_by"
+    };
+}
+pub type TrustPolicyRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Json<std::collections::BTreeMap<String, String>>,
+    Json<Vec<Grant>>,
+    i64,
+    Ts,
+    Option<String>,
+);
+
+pub fn trust_policy(
+    (id, org_id, name, issuer, audience, claims, grants, ttl_seconds, created_at, created_by): TrustPolicyRow,
+) -> Result<TrustPolicy> {
+    Ok(TrustPolicy {
+        id,
+        org_id,
+        name,
+        issuer,
+        audience,
+        claims: claims.0,
+        grants: grants.0,
+        ttl_seconds,
+        created_at,
+        created_by,
+    })
+}
