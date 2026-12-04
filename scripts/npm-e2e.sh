@@ -97,6 +97,10 @@ test "$(as reader view gantry-hello versions --json | node -pe '[].concat(JSON.p
 test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $reader" "$base/npm/acme/js/gantry-hello/-/gantry-hello-1.1.0.tgz")" = 404
 as reader view gantry-hello dist-tags --json
 
+step "a scope mapping sends only @acme to gantry"
+printf '@acme:registry=%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$base" "$port" "$reader" >"$work/scoped.npmrc"
+test "$(as scoped view @acme/greet version)" = 1.0.0
+
 step "unpublish a whole package"
 as writer unpublish @acme/greet --force
 expect_fail "E404" as reader view @acme/greet
