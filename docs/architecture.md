@@ -90,7 +90,8 @@ A run does, under the lease:
 
 Then it records one instance-level `gc.sweep` audit event with the counts, and the run itself (start, end,
 status, counts, bytes freed, errors) in `gc_runs`. A dry run does the same reads and reports what it would
-delete; it writes only its run record. A step that fails is recorded and the run goes on; the run is then
+delete; it writes only its run record. Because it deletes nothing, a dry run's blob counts leave out the
+blobs that the versions its retention step reports would free. A step that fails is recorded and the run goes on; the run is then
 marked failed.
 
 ### The claim protocol and its races
