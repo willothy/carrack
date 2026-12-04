@@ -172,7 +172,7 @@ struct Harness {
     admin: String,
     http: Client,
     idp: Idp,
-    _meta: Box<dyn std::any::Any + Send>,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start() -> Harness {

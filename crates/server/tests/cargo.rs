@@ -17,7 +17,7 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    _meta: Box<dyn std::any::Any + Send>,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start() -> Server {

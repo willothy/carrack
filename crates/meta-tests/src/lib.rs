@@ -10,6 +10,7 @@
 
 mod audit;
 pub mod fixtures;
+mod gc;
 mod identity;
 mod orgs;
 mod packages;
@@ -17,7 +18,7 @@ mod sso;
 mod support;
 mod tokens;
 
-pub use self::{audit::*, identity::*, orgs::*, packages::*, sso::*, tokens::*};
+pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, sso::*, tokens::*};
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
@@ -48,6 +49,17 @@ macro_rules! suite {
             sso_states_and_codes_are_single_use,
             concurrent_takes_redeem_once,
             trust_policies_are_scoped_to_their_org,
+            blob_claims_follow_references_and_grace,
+            orphan_claims_and_touched_links,
+            unreferenced_blobs_page_by_digest,
+            stale_uploads_page_by_id,
+            conditional_version_deletes,
+            leases_runs_and_policies,
+            claims_race_links,
+            claims_race_publishes,
+            claims_race_touches,
+            conditional_deletes_race_tags,
+            leases_have_one_holder,
         );
     };
     (@cases $open:path; $($case:ident),* $(,)?) => {

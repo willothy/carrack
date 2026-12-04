@@ -52,19 +52,27 @@ impl Schema {
         Self { url: url.to_owned(), name }
     }
 
-    /// The server URL with this schema first on the search path.
+    /// The server URL with this schema first on the search path, and its
+    /// name as the connections' application name.
     pub fn url(&self) -> String {
         let separator = if self.url.contains('?') { '&' } else { '?' };
-        format!("{}{separator}options=-c%20search_path%3D{}", self.url, self.name)
+        format!("{}{separator}options=-c%20search_path%3D{name}&application_name={name}", self.url, name = self.name)
     }
 }
 
+/// Drops the schema from a thread of its own: the test's runtime is blocked
+/// in this drop, so the store's pool cannot roll back or close connections a
+/// failed test left in a transaction. They are terminated first instead.
 impl Drop for Schema {
     fn drop(&mut self) {
         let (url, name) = (self.url.clone(), self.name.clone());
         let dropped = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let mut conn = PgConnection::connect(&url).await?;
+                sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1")
+                    .bind(&name)
+                    .execute(&mut conn)
+                    .await?;
                 sqlx::raw_sql(AssertSqlSafe(format!("DROP SCHEMA {name} CASCADE"))).execute(&mut conn).await?;
                 Ok::<_, sqlx::Error>(())
             })
@@ -88,7 +96,7 @@ pub async fn postgres() -> Option<(Schema, PostgresMeta)> {
 
 /// Postgres when `GANTRY_TEST_POSTGRES_URL` is set, Turso otherwise. Keep the
 /// guard alive as long as the store.
-pub async fn from_env() -> (Box<dyn Any + Send>, Arc<dyn MetaStore>) {
+pub async fn from_env() -> (Box<dyn Any + Send + Sync>, Arc<dyn MetaStore>) {
     if std::env::var_os(POSTGRES_URL).is_some() {
         let (schema, meta) = postgres().await.unwrap();
         (Box::new(schema), Arc::new(meta))

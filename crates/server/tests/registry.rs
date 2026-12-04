@@ -18,7 +18,7 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    _meta: Box<dyn std::any::Any + Send>,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 fn digest(data: &[u8]) -> String {
