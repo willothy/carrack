@@ -33,6 +33,7 @@ flowchart LR
 | `gantry-oci` | OCI Distribution v1.1 |
 | `gantry-npm` | The npm registry protocol |
 | `gantry-cargo` | Cargo sparse registry and web API |
+| `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
 | `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, and `/auth` sign-in |
 
@@ -441,6 +442,31 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
   fetched again on its next pull.
 - **Retention** applies to caches as to any registry. Cached npm and cargo versions carry no dist-tags, so
   `keep_latest` and `max_age` decide; a deleted version is fetched again the next time it is asked for.
+
+## Outbound requests
+
+Org administrators choose URLs Gantry fetches: pull-through cache upstreams, SSO issuers, and trust policy
+issuers, plus what those name (key sets, token endpoints, Docker token realms, redirect targets). Without a guard
+an administrator could make Gantry fetch cloud metadata (`169.254.169.254`), its own loopback services, or the
+private network and read the answer back through the cache or an error message. Every such request goes through
+`gantry_outbound::Client`, built from one `Policy`:
+
+- **Addresses.** Only globally routable addresses are reachable: no loopback, private (`10/8`, `172.16/12`,
+  `192.168/16`, `fc00::/7`), link-local (`169.254/16`, `fe80::/10`), CGNAT (`100.64/10`), multicast,
+  unspecified, documentation, benchmarking, or reserved ranges, and IPv6 only in global unicast (`2000::/3`) less
+  its special ranges. IPv4 addresses written as IPv6 (mapped, compatible, NAT64, 6to4) are judged as the IPv4
+  address they carry. `GANTRY_OUTBOUND_ALLOW_CIDRS` adds ranges for self-hosters with internal upstreams or IdPs.
+- **At connect time.** The client's DNS resolver refuses a hostname if any address it resolves to is refused,
+  so a name that changes after it was saved (DNS rebinding) and names reached by redirects are covered. Literal
+  IP hosts skip resolvers, so requests and redirects to them are checked before they are sent.
+- **Redirects.** At most five, never from `https` to `http`. OIDC requests follow none.
+- **On save.** Creating a registry with an upstream, configuring SSO (the issuer, its `jwks_uri`, and its
+  `token_endpoint`), and creating a trust policy resolve the URL and refuse it with 400 if it is not allowed, so
+  the mistake shows up then rather than at the first pull or sign-in.
+
+A refused request is an upstream failure (502, or stale content for caches) and names the address and the
+setting
+that would allow it.
 
 ## Management API
 

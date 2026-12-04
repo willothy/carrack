@@ -113,6 +113,10 @@ dashboard lists it, each newly cached version is audited (`version.cache`, actor
 policies prune it. Upstream passwords need `GANTRY_ENCRYPTION_KEY` and are never returned. Publishing to a cache is
 refused.
 
+Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry refuses loopback, private, link-local
+(cloud metadata), and other special ranges when the URL is saved and again on every connection and redirect. To
+proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10.20.0.0/16`.
+
 ### SSO, teams, and trusted publishing
 
 Set `GANTRY_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `GANTRY_DASHBOARD_ORIGINS`, register
@@ -193,6 +197,7 @@ names, and `"enabled": false` keeps scheduled runs from applying it. Durations a
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
 | `GANTRY_DASHBOARD_ORIGINS` | | Comma-separated dashboard origins allowed by CORS on `/api` and `/auth` and as SSO redirect URIs |
 | `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets and upstream passwords; required to configure SSO or a pull-through cache with credentials |
+| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Comma-separated CIDRs that upstreams and OIDC issuers may reach besides public addresses, such as an internal Artifactory or Keycloak (`10.0.0.0/8,fd00::/8`) |
 | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |
 | `GANTRY_LOG_JSON` | `false` | JSON logs |
 | `GANTRY_GC_INTERVAL` | `1h` | How often retention and garbage collection run; `0` disables the schedule |
