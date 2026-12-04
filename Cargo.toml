@@ -15,6 +15,7 @@ gantry-core = { path = "crates/core" }
 gantry-meta-turso = { path = "crates/meta-turso" }
 gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
+gantry-oidc = { path = "crates/oidc" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -27,6 +28,7 @@ futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
 percent-encoding = "2"
 rand = "0.9"
