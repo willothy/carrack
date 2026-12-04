@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
+    extract::Request,
     http::{HeaderValue, Method, header},
     routing::get,
 };
@@ -56,5 +57,8 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     for format in formats {
         router = router.merge(format.router(gantry.clone()));
     }
-    router.layer(TraceLayer::new_for_http())
+    // Spans name the path only: SSO callbacks carry one-time codes in the query.
+    router.layer(TraceLayer::new_for_http().make_span_with(
+        |request: &Request| tracing::debug_span!("request", method = %request.method(), path = request.uri().path()),
+    ))
 }
