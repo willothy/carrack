@@ -23,9 +23,10 @@ flowchart LR
 | `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
 | `gantry-meta-turso` | `MetaStore` on embedded Turso |
 | `gantry-oci` | OCI Distribution v1.1 |
+| `gantry-cargo` | Cargo sparse registry and web API |
 | `gantry-server` | The `gantry` binary, configuration, and the `/api/v1` management API |
 
-New formats (`gantry-npm`, `gantry-cargo`) are crates implementing `Format`, registered in `gantry_server::app`.
+Formats are crates implementing `Format`, registered in `gantry_server::app`.
 
 ## Package model
 
@@ -83,6 +84,23 @@ chain, readable by instance administrators at `/api/v1/audit`.
 A repository `<org>/<registry>/<name>` is package `<name>` in an `oci` registry. Manifests are versions
 keyed by digest and stored as blobs; tags are tags; layers are blobs linked to the package. Cross-repository
 mounts link an existing blob without copying it. `/v2/token` implements the Docker bearer handshake.
+
+## Cargo mapping
+
+A `cargo` registry `<org>/<registry>` is served at `/cargo/<org>/<registry>/`: the sparse index under
+`index/` and cargo's web API under `api/v1/crates`. A crate is a package and each published version a version:
+`digest` is the `.crate` blob (also its index `cksum`) and `metadata` is the version's index line, translated
+from cargo's publish metadata at publish time (renamed dependencies, `features2` and `v: 2` for `dep:` and
+`?/` features). Index files are built from the versions on request, adding each version's yank state.
+
+- Crate names match ignoring case and treating `-` and `_` alike, as on crates.io; the package keeps the
+  name it was first published under, and publishing a differently spelled name is refused.
+- Versions are immutable: republishing one, even with different build metadata, is refused. Yanking and
+  unyanking need `write`; yanked versions stay downloadable for existing lockfiles.
+- `config.json` sets `auth-required` for private registries, so cargo sends its token (the bare
+  `Authorization` header) on index and download requests; anonymous requests get 401.
+- There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
+- Search matches substrings of crate names.
 
 ## Management API
 
