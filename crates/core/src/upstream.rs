@@ -265,6 +265,7 @@ where
     let status = response.status();
     let now = Utc::now();
     if let (StatusCode::NOT_MODIFIED, Some(previous)) = (status, previous.as_ref()) {
+        tracing::info!(registry = registry_id, key, "revalidated a document with the upstream");
         let entry = UpstreamEntry { fetched_at: now, ..previous.clone() };
         gantry.meta.put_upstream_entry(&entry).await?;
         let body = gantry.blobs.read(&entry.digest).await?;
@@ -276,6 +277,7 @@ where
     if !status.is_success() {
         return Err(Error::upstream(format!("{url} answered {status}")));
     }
+    tracing::info!(registry = registry_id, key, %status, "fetched a document from the upstream");
     let etag = response.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", without_url(err))))?;
     let digest = gantry.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
@@ -330,7 +332,7 @@ where
 {
     let (chunks, receiver) = tokio::sync::mpsc::channel::<Result<Bytes>>(8);
     let (opened, on_open) = tokio::sync::oneshot::channel::<Result<Option<u64>>>();
-    let gantry_ = gantry.clone();
+    let (gantry_, flight_key) = (gantry.clone(), key.clone());
     let (leader, flight) = gantry.upstream.single_flight(key, move || async move {
         let source = match open().await {
             Ok(source) => source,
@@ -370,6 +372,7 @@ where
                 }
                 Ok(written) => written,
             };
+            tracing::info!(key = flight_key, %digest, size, "cached content from the upstream");
             record(digest, size).await
         }
         .await;

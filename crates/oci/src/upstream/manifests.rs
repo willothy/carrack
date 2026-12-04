@@ -104,6 +104,7 @@ impl Remote {
         if !status.is_success() {
             return Err(Error::upstream(format!("{}:{tag}: the upstream answered {status}", self.repository)));
         }
+        tracing::info!(repository = self.full, tag, "revalidated a tag with the upstream");
         let digest = response
             .headers()
             .get("docker-content-digest")
@@ -209,6 +210,7 @@ impl Remote {
                 self.repository
             )));
         }
+        tracing::info!(repository = self.full, upstream = self.repository, %digest, "fetched a manifest from the upstream");
         let doc: Value = serde_json::from_slice(&bytes)
             .map_err(|err| Error::upstream(format!("{}:{reference} is not JSON: {err}", self.repository)))?;
         let media_type = doc
