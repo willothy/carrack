@@ -13,7 +13,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
@@ -265,11 +265,11 @@ function CreateToken() {
                 </FieldDescription>
               </Field>
             )}
-            <Field>
-              <FieldLabel>Grants</FieldLabel>
+            <FieldSet>
+              <FieldLegend variant="label">Grants</FieldLegend>
               <GrantsEditor value={grants} onChange={setGrants} registries={registries.data?.map((r) => r.slug)} />
               {submitted && grantProblem && <FieldError>{grantProblem}</FieldError>}
-            </Field>
+            </FieldSet>
             <Field data-invalid={(submitted && !!dateProblem) || undefined}>
               <FieldLabel>Expiration</FieldLabel>
               <div className="flex flex-wrap items-center gap-2">
@@ -316,7 +316,7 @@ function RevokeToken({ token }: { token: Token }) {
     mutationFn: () => scope.client.revokeToken(scope.org.slug, token.id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queries.tokens(scope).queryKey })
-      toast(`Revoked ${token.name}`)
+      toast.success(`Revoked ${token.name}`)
       setOpen(false)
     },
   })

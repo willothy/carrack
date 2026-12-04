@@ -11,7 +11,7 @@ import { RelativeTime } from '@/components/time'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -140,7 +140,7 @@ function RemoveMember({ member }: { member: Member }) {
     mutationFn: () => scope.client.removeMember(scope.org.slug, member.user.id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queries.members(scope).queryKey })
-      toast(`Removed ${member.user.email}`)
+      toast.success(`Removed ${member.user.email}`)
       setOpen(false)
     },
   })
@@ -263,7 +263,7 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
     },
     onSuccess: async () => {
       await invalidate()
-      toast(team ? `Saved ${name}` : `Created ${name}`)
+      toast.success(team ? `Saved ${name}` : `Created ${name}`)
       onClose()
     },
   })
@@ -271,7 +271,7 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
     mutationFn: () => scope.client.deleteTeam(scope.org.slug, team!.slug),
     onSuccess: async () => {
       await invalidate()
-      toast(`Deleted ${team?.name}`)
+      toast.success(`Deleted ${team?.name}`)
       onClose()
     },
   })
@@ -320,10 +320,10 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
               <FieldDescription>Optional. People in this group join the team at every sign-in, and leave it when they drop out of the group.</FieldDescription>
             </Field>
           </div>
-          <Field>
-            <FieldLabel>Grants</FieldLabel>
+          <FieldSet>
+            <FieldLegend variant="label">Grants</FieldLegend>
             <GrantsEditor value={grants} onChange={setGrants} registries={registries.data?.map((r) => r.slug)} />
-          </Field>
+          </FieldSet>
         </fieldset>
         {team && (
           <Field>

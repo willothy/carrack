@@ -82,7 +82,7 @@ function SsoForm({ config }: { config: SsoConfig | null }) {
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queries.sso(scope).queryKey })
-      toast(config ? 'Saved single sign-on' : 'Enabled single sign-on')
+      toast.success(config ? 'Saved single sign-on' : 'Enabled single sign-on')
     },
   })
   const disable = useMutation({
@@ -91,7 +91,7 @@ function SsoForm({ config }: { config: SsoConfig | null }) {
       setConfirmDisable(false)
       queryClient.removeQueries({ queryKey: queries.sso(scope).queryKey })
       await queryClient.invalidateQueries({ queryKey: queries.sso(scope).queryKey })
-      toast('Disabled single sign-on')
+      toast.success('Disabled single sign-on')
     },
   })
 

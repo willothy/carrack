@@ -10,7 +10,7 @@ import { GrantsEditor, grantsError, GrantSummary } from '@/components/grants'
 import { EmptyState, InlineError, PageHeader, QueryFailure, SkeletonRows } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -120,7 +120,7 @@ function DeletePolicy({ policy }: { policy: TrustPolicy }) {
     mutationFn: () => scope.client.deleteTrustPolicy(scope.org.slug, policy.id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queries.trustPolicies(scope).queryKey })
-      toast(`Deleted ${policy.name}`)
+      toast.success(`Deleted ${policy.name}`)
       setOpen(false)
     },
   })
@@ -188,7 +188,7 @@ function PolicyForm({ onClose }: { onClose: () => void }) {
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queries.trustPolicies(scope).queryKey })
-      toast(`Created ${name}`)
+      toast.success(`Created ${name}`)
       onClose()
     },
   })
@@ -286,10 +286,10 @@ function PolicyForm({ onClose }: { onClose: () => void }) {
             Add claim
           </Button>
         </Field>
-        <Field>
-          <FieldLabel>Grants</FieldLabel>
+        <FieldSet>
+          <FieldLegend variant="label">Grants</FieldLegend>
           <GrantsEditor value={grants} onChange={setGrants} registries={registries.data?.map((r) => r.slug)} />
-        </Field>
+        </FieldSet>
         {preset !== 'custom' && (
           <Field>
             <FieldLabel>In the workflow</FieldLabel>

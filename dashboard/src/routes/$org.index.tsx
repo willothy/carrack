@@ -93,7 +93,7 @@ function CreateRegistry() {
     mutationFn: () => scope.client.createRegistry(scope.org.slug, { slug, format, visibility, description: description.trim() || undefined }),
     onSuccess: async (registry) => {
       await queryClient.invalidateQueries({ queryKey: queries.registries(scope).queryKey })
-      toast(`Created ${registry.slug}`)
+      toast.success(`Created ${registry.slug}`)
       setOpen(false)
       navigate({ to: '/$org/registries/$registry', params: { org: scope.org.slug, registry: registry.slug }, search: { tab: 'setup' } })
     },
