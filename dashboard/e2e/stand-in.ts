@@ -25,7 +25,7 @@ const now = () => new Date().toISOString()
 const s256 = (verifier: string) => createHash('sha256').update(verifier).digest('base64url')
 
 type Req = IncomingMessage & { url: string; method: string }
-type Handler = (req: Req, res: ServerResponse, url: URL, body: string) => void | Promise<void>
+type Handler = (req: Req, res: ServerResponse, url: URL, body: string) => unknown
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}) {
   if (body === undefined) {

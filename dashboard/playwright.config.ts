@@ -47,7 +47,8 @@ export default defineConfig({
       ? []
       : [{ command: 'node e2e/stand-in.ts', env: standIn, url: `${cloud}/healthz`, reuseExistingServer: false, timeout: 30_000 }]),
     {
-      command: 'pnpm dev',
+      // Vite allows one dev server per project unless told otherwise.
+      command: 'pnpm dev --bypass-lock',
       env: { PORT: cloudPort, GANTRY_CLOUD_URL: cloud, GANTRY_CLOUD_PRIMARY_HOST: 'app.localhost', GANTRY_CLOUD_TENANT_DOMAIN: 'gantry.localhost' },
       url: `http://localhost:${cloudPort}/favicon.svg`,
       reuseExistingServer: true,
