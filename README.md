@@ -102,7 +102,7 @@ curl -X POST https://registry.example.com/api/v1/orgs/acme/trust-policies \
   -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
   -d '{"name": "release", "issuer": "https://token.actions.githubusercontent.com",
        "audience": "https://registry.example.com",
-       "claims": {"repository": "acme/widgets", "ref": "refs/heads/main"},
+       "claims": {"repository_id": "123456789", "ref": "refs/heads/main"},
        "grants": [{"registries": "js", "actions": ["read", "write"]}]}'
 
 # In the GitHub Actions job (permissions: id-token: write):

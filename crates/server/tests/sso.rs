@@ -633,7 +633,44 @@ async fn trusted_publishing_exchanges_ci_tokens() {
         .api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(policy(json!({ "repository": "*" }))))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a policy must narrow its issuer's workloads");
-    let claims = json!({ "repository": "acme/*", "ref": "refs/heads/main" });
+    let github = |claims: Value| {
+        json!({
+            "name": "release",
+            "issuer": "https://token.actions.githubusercontent.com",
+            "claims": claims,
+            "grants": [{ "registries": "js", "actions": ["write"] }],
+        })
+    };
+    for refused in [
+        json!({ "ref": "refs/heads/main" }),
+        json!({ "repository": "*/*", "ref": "refs/heads/main" }),
+        json!({ "sub": "repo:*" }),
+    ] {
+        let (status, body) =
+            h.api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(github(refused.clone()))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert!(body["error"]["message"].as_str().unwrap().contains("repository_owner_id"), "{body}");
+    }
+    for accepted in
+        [json!({ "repository_id": "123456", "ref": "refs/heads/main" }), json!({ "repository": "acme/widgets" })]
+    {
+        let (status, body) =
+            h.api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(github(accepted.clone()))).await;
+        assert_eq!(status, StatusCode::CREATED, "{accepted}: {body}");
+        let path = format!("/api/v1/orgs/acme/trust-policies/{}", body["id"].as_str().unwrap());
+        assert_eq!(h.api(Method::DELETE, &path, &h.admin, None).await.0, StatusCode::NO_CONTENT);
+    }
+    let (status, _) = h
+        .api(
+            Method::POST,
+            "/api/v1/orgs/acme/trust-policies",
+            &h.admin,
+            Some(policy(json!({ "repository": "acme/*" }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "other issuers must pin sub");
+
+    let claims = json!({ "sub": "repo:acme/*", "repository": "acme/*", "ref": "refs/heads/main" });
     let (status, created) =
         h.api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(policy(claims))).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");

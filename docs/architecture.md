@@ -140,7 +140,17 @@ sequenceDiagram
 
 A **trust policy** says which CI workloads may publish: an issuer, an audience (the public URL unless set), and
 claim globs that must all match (for GitHub Actions, `repository`, `ref`, `workflow_ref`, `environment`; for
-GitLab, `project_path`, `ref`). A policy must narrow at least one claim to something more specific than `*`.
+GitLab, `project_path`, `ref`). A policy must pin whose workloads it trusts, since a shared CI provider signs tokens for
+everyone:
+
+- GitHub Actions (`https://token.actions.githubusercontent.com`, and enterprise issuers under it): one of
+  `repository_owner_id`, `repository_id`, `repository_owner`, `repository`, `job_workflow_ref`, or `sub`, with
+  the owner literal (nothing like `*/*` or `repo:*`). Prefer the numeric ids: names can be re-registered after a
+  rename.
+- GitLab (`https://gitlab.com`): one of `namespace_id`, `project_id`, `namespace_path`, `project_path`, or `sub`
+  (`project_path:…`), with the top-level namespace literal. Prefer the ids.
+- Any other issuer: `sub`, with a pattern that has literal text.
+
 `POST /auth/oidc/exchange {org, token}` reads the token's `iss` only to pick that org's policies for the issuer,
 verifies the token against the issuer's keys and each policy's audience, and mints a short-lived token with the
 first matching policy's grants. The audit event names the workload (subject and issuer) and the claims matched.
