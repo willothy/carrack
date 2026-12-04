@@ -1428,9 +1428,11 @@ name = "gantry-oci"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "gantry-core",
+ "reqwest",
  "serde",
  "serde_json",
  "tracing",
