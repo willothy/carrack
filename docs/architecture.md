@@ -469,5 +469,5 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, 
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
-5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log); then upstream caching
-   proxies, SCIM, SAML, webhooks
+5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log); then
+   upstream caching proxies, SCIM, SAML, webhooks
