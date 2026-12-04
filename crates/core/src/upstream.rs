@@ -351,6 +351,7 @@ where
                 let (tee, held, failed) = (tee.clone(), held_.clone(), failed_.clone());
                 async move {
                     match &chunk {
+                        Ok(bytes) if bytes.is_empty() => {}
                         Ok(bytes) => {
                             let previous = held.lock().expect("held chunk poisoned").replace(bytes.clone());
                             if let Some(previous) = previous {

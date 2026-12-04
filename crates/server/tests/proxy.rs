@@ -521,3 +521,40 @@ async fn cargo_pull_through() {
     assert_eq!(server.get(download, &token, &[]).await.bytes().await.unwrap(), good);
     fake.down(false);
 }
+
+/// The first client receives fetched content as it arrives, but never all of
+/// it before it verifies, even when the upstream's body ends in an empty chunk.
+#[tokio::test]
+async fn unverified_content_never_arrives_whole() {
+    use futures::StreamExt;
+    use gantry_core::{
+        Error,
+        digest::Algorithm,
+        upstream::{Fetched, Source, fetch_blob},
+    };
+
+    let server = start().await;
+    for (key, verifies) in [("good", true), ("bad", false)] {
+        let chunks = [Bytes::from_static(b"first "), Bytes::from_static(b"last"), Bytes::new()];
+        let open = move || async move {
+            let body = futures::stream::iter(chunks.map(Ok::<_, Error>)).boxed();
+            Ok(Source { size: Some(10), body })
+        };
+        let check = move |_: &gantry_core::Digest, _: u64| match verifies {
+            true => Ok(()),
+            false => Err(Error::upstream("does not verify")),
+        };
+        let fetched =
+            fetch_blob(&server.gantry, key.to_owned(), Algorithm::Sha256, open, check, |_, _| async { Ok(()) }).await;
+        let Ok(Fetched::Streaming { body, .. }) = fetched else { panic!("{key}: the first request streams") };
+        let received: Vec<Result<Bytes, Error>> = body.collect().await;
+        let bytes: Vec<u8> = received.iter().filter_map(|c| c.as_ref().ok()).flat_map(|c| c.to_vec()).collect();
+        if verifies {
+            assert_eq!(bytes, b"first last");
+            assert!(received.iter().all(Result::is_ok));
+        } else {
+            assert_eq!(bytes, b"first ", "the last chunk waits for verification");
+            assert!(received.last().unwrap().is_err());
+        }
+    }
+}
