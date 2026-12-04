@@ -1,14 +1,14 @@
-//! Encryption at rest for secrets Gantry must be able to read back, such as
-//! IdP client secrets. AES-256-GCM with a random nonce per value; the org id
-//! is bound in as associated data so a ciphertext cannot be moved to another
-//! org's row.
+//! Encryption at rest for secrets Gantry must be able to read back: IdP client
+//! secrets and upstream registry passwords. AES-256-GCM with a random nonce per
+//! value; the owning row's id (an org for SSO, a registry for upstreams) is
+//! bound in as associated data so a ciphertext cannot be moved to another row.
 
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{Error, Result};
+use crate::{Error, Result};
 
 /// The format of stored values: a version byte, the nonce, the ciphertext.
 const VERSION: u8 = 1;

@@ -1,11 +1,12 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
     audit::{Actor, AuditEvent},
     auth::Token,
-    gc::{BlobCandidate, GcRun, RetentionPolicy},
+    gc::{BlobCandidate, GcRun, Period, RetentionPolicy},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User},
-    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionRef},
+    upstream::UpstreamEntry,
 };
 use turso::{Row, Value};
 
@@ -65,9 +66,22 @@ pub fn org(row: &Row) -> Result<Org> {
     Ok(Org { id: text(row, 0)?, slug: text(row, 1)?, name: text(row, 2)?, created_at: ts(row, 3)? })
 }
 
-pub const REGISTRY_COLS: &str = "id, org_id, slug, format, visibility, description, created_at";
+pub const REGISTRY_COLS: &str = "id, org_id, slug, format, visibility, description, created_at, \
+    upstream_url, upstream_username, upstream_password, upstream_ttl";
 
 pub fn registry(row: &Row) -> Result<Registry> {
+    let upstream = match opt_text(row, 7)? {
+        Some(url) => Some(Upstream {
+            url,
+            username: opt_text(row, 8)?,
+            password: match row.get_value(9).map_err(db_err)? {
+                Value::Null => None,
+                _ => Some(blob(row, 9)?),
+            },
+            ttl: Period(TimeDelta::seconds(int(row, 10)?)),
+        }),
+        None => None,
+    };
     Ok(Registry {
         id: text(row, 0)?,
         org_id: text(row, 1)?,
@@ -76,6 +90,20 @@ pub fn registry(row: &Row) -> Result<Registry> {
         visibility: text(row, 4)?.parse()?,
         description: opt_text(row, 5)?,
         created_at: ts(row, 6)?,
+        upstream,
+    })
+}
+
+pub const UPSTREAM_ENTRY_COLS: &str = "registry_id, key, digest, size, etag, fetched_at";
+
+pub fn upstream_entry(row: &Row) -> Result<UpstreamEntry> {
+    Ok(UpstreamEntry {
+        registry_id: text(row, 0)?,
+        key: text(row, 1)?,
+        digest: text(row, 2)?.parse()?,
+        size: int(row, 3)?,
+        etag: opt_text(row, 4)?,
+        fetched_at: ts(row, 5)?,
     })
 }
 

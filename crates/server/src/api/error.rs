@@ -22,6 +22,7 @@ impl IntoResponse for ApiError {
             Error::Invalid(_) | Error::DigestMismatch { .. } => (StatusCode::BAD_REQUEST, "invalid"),
             Error::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated"),
             Error::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
+            Error::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream"),
             Error::Storage(_) | Error::Database(_) | Error::Internal(_) => {
                 tracing::error!(error = %self.0, "management API request failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal")

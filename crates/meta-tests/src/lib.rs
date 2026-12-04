@@ -17,8 +17,9 @@ mod packages;
 mod sso;
 mod support;
 mod tokens;
+mod upstream;
 
-pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, sso::*, tokens::*};
+pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, sso::*, tokens::*, upstream::*};
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
@@ -60,6 +61,10 @@ macro_rules! suite {
             claims_race_touches,
             conditional_deletes_race_tags,
             leases_have_one_holder,
+            upstream_registries_round_trip,
+            upstream_entries_replace_and_cascade,
+            upstream_entries_keep_their_blobs,
+            claims_race_upstream_entries,
         );
     };
     (@cases $open:path; $($case:ident),* $(,)?) => {

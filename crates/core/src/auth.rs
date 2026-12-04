@@ -452,6 +452,7 @@ mod tests {
             visibility: Visibility::Private,
             description: None,
             created_at: Utc::now(),
+            upstream: None,
         };
         let all = Grant { registries: "*".into(), packages: "*".into(), actions: vec![Action::Admin] };
         let read = Grant { registries: "containers".into(), packages: "*".into(), actions: vec![Action::Read] };

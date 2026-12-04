@@ -1,6 +1,5 @@
 pub mod api;
 mod auth;
-mod encryption;
 
 use std::sync::Arc;
 
@@ -19,7 +18,7 @@ use gantry_oidc::Oidc;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use url::Url;
 
-pub use self::encryption::EncryptionKey;
+pub use gantry_core::encryption::EncryptionKey;
 
 /// Server settings beyond what the formats need.
 #[derive(Default)]

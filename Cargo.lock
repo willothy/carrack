@@ -1335,6 +1335,7 @@ dependencies = [
 name = "gantry-core"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -1346,6 +1347,7 @@ dependencies = [
  "ipnet",
  "object_store",
  "rand 0.9.5",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1457,7 +1459,6 @@ dependencies = [
 name = "gantry-server"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "axum",
  "base64 0.22.1",

@@ -275,6 +275,37 @@ impl BlobStore {
         self.discard_upload(upload_id, parts).await
     }
 
+    /// Streams content of unknown digest into a blob, hashing it with
+    /// `algorithm` as it is written. `check` sees the digest and size before
+    /// the blob is moved into place; when it fails, nothing becomes visible
+    /// and the written parts are deleted. Returns the digest and size.
+    pub async fn write_checked<S, E>(
+        &self,
+        algorithm: Algorithm,
+        body: S,
+        check: impl FnOnce(&Digest, u64) -> Result<()>,
+    ) -> Result<(Digest, u64)>
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Unpin + Send,
+        E: Display,
+    {
+        let upload_id = format!("fetch-{}", crate::model::new_id());
+        self.hashes.lock().expect("hash map poisoned").insert(upload_id.clone(), (Hasher::new(algorithm), 0));
+        let result = async {
+            let size = self.write_part(&upload_id, 0, 0, body).await?;
+            let hasher = self.hashes.lock().expect("hash map poisoned").get(&upload_id).map(|(hasher, _)| hasher.clone());
+            let digest = hasher.ok_or_else(|| Error::internal("the fetch's hash state was lost"))?.finish();
+            check(&digest, size)?;
+            self.finalize(&upload_id, i64::from(size > 0), size, &digest).await?;
+            Ok((digest, size))
+        }
+        .await;
+        if result.is_err() {
+            self.purge_upload(&upload_id).await?;
+        }
+        result
+    }
+
     /// Deletes a blob's object, if it exists.
     pub async fn delete(&self, digest: &Digest) -> Result<()> {
         self.bucket.delete_if_exists(&self.blob_path(digest)).await

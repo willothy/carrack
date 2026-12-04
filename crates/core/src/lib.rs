@@ -10,6 +10,7 @@ pub mod audit;
 pub mod auth;
 pub mod blob;
 pub mod digest;
+pub mod encryption;
 pub mod error;
 pub mod format;
 pub mod gc;
@@ -17,6 +18,7 @@ pub mod identity;
 pub mod meta;
 pub mod model;
 pub mod service;
+pub mod upstream;
 
 pub use digest::Digest;
 pub use error::{Error, Result};
