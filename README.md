@@ -288,18 +288,31 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 
 ## Dashboard
 
-`dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members and teams,
-single sign-on, and trust policies, with package search (press ⌘K), OCI image sizes and layers, retention policies
-with a live preview of what they delete, and garbage collection runs for instance administrators. It is one build that runs on Vercel, as a Node server, or as a container, and it
-works against any Gantry server: the browser calls the Gantry API directly with the signed-in token, so a server on a
-private network works as long as the user's browser can reach it. People sign in with an API token or, when the org
-has it configured, single sign-on. The token is kept in memory and in the tab's `sessionStorage` only, and every page
-is served with a strict nonce-based Content Security Policy whose `connect-src` allows only the Gantry API.
+`dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
+invitations, single sign-on, and trust policies, with package search (press ⌘K), OCI image sizes and layers, retention
+policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
+build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
+calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's
+browser can reach it. The token is kept in memory and in the tab's `sessionStorage` only, and every page is served
+with a strict nonce-based Content Security Policy whose `connect-src` allows only the Gantry server it resolved.
+
+The dashboard runs in one of three shapes (see [docs/architecture.md](docs/architecture.md#dashboard)):
+
+- **Full self-hosted** (`GANTRY_API_URL`): one Gantry server. People sign in with an API token or, when their org
+  has it configured, the org's single sign-on.
+- **Gantry Cloud, hosted** (the host is `GANTRY_CLOUD_PRIMARY_HOST`): the Gantry-run server from Gantry Cloud.
+  People sign in once with Gantry Cloud, pick an org, accept invitations, create orgs, and register self-hosted
+  servers in the Self-host area.
+- **Gantry Cloud, linked** (the host is `<slug>.GANTRY_CLOUD_TENANT_DOMAIN`): a customer's own server that registered
+  with Gantry Cloud, looked up in the cloud's tenant registry (cached for 60 seconds). Unknown hosts get a 404 page.
 
 | Variable | Meaning |
 | --- | --- |
-| `GANTRY_API_URL` | The Gantry server, for a dashboard deployed next to one (`https://registry.example.com`) |
-| `GANTRY_TENANTS` | When `GANTRY_API_URL` is unset: a JSON object of tenant to server URL. The tenant is the first label of the dashboard's host, so `acme.dash.example.com` uses `{"acme": "https://registry.acme.internal"}` |
+| `GANTRY_API_URL` | The Gantry server, for a dashboard deployed next to one (`https://registry.example.com`). Takes precedence over the cloud settings |
+| `GANTRY_CLOUD_URL` | Gantry Cloud (`https://cloud.gantry.dev`), for the hosted and linked shapes |
+| `GANTRY_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.gantry.dev`) |
+| `GANTRY_CLOUD_TENANT_DOMAIN` | The domain under which linked servers get dashboards (`gantry.dev` serves `acme.gantry.dev`) |
+| `GANTRY_SERVER_IMAGE` | The image in the Self-host area's `docker run` command (default `gantry`) |
 | `PORT` | Listen port of the Node server (default 3000) |
 
 The Gantry server must allow the dashboard's origin for CORS and SSO redirects with `GANTRY_DASHBOARD_ORIGINS`.
@@ -311,7 +324,7 @@ pnpm build && GANTRY_API_URL=https://registry.example.com pnpm start   # Node se
 docker build -t gantry-dashboard . && docker run -p 3000:3000 -e GANTRY_API_URL=https://registry.example.com gantry-dashboard
 ```
 
-On Vercel, import the repository with `dashboard` as the root directory and set `GANTRY_API_URL` or `GANTRY_TENANTS`;
+On Vercel, import the repository with `dashboard` as the root directory and set `GANTRY_API_URL` or the `GANTRY_CLOUD_*` variables;
 the build detects Vercel and emits its output format (`pnpm build:vercel` reproduces it locally).
 
 To develop, `scripts/dev-gantry.sh` runs a Gantry on port 5480 and seeds it once with OCI, npm, and cargo packages
@@ -324,10 +337,23 @@ cargo build -p gantry-server
 cd dashboard
 scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
 GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
-pnpm test                                                # Playwright tests; starts both if they are not running
-SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts  # the newer screens in light and dark
+pnpm test                                                # Playwright tests; starts what is not running
+SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts e2e/cloud-screenshots.spec.ts  # light and dark
 ```
 
 The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_PORT`, `GANTRY_DEV_DEX_PORT`,
 `GANTRY_DEV_DEX_CONTAINER`, and `GANTRY_DEV_DASHBOARDS`; point the tests at a running dashboard with
 `PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly).
+
+The `cloud` Playwright project tests the hosted and linked shapes against `e2e/stand-in.ts`, a stand-in for Gantry
+Cloud and two cloud-mode servers built to the contract (ports `STANDIN_CLOUD_PORT`, `STANDIN_HOSTED_PORT`,
+`STANDIN_TENANT_PORT`, default 5581-5583). A second dashboard on `DASHBOARD_CLOUD_PORT` (default 3481) serves
+`app.localhost` as the primary host and `<slug>.gantry.localhost` as linked servers; browsers resolve `*.localhost`
+to this machine. Set `GANTRY_CLOUD_URL` to run the same tests against a real Gantry Cloud.
+
+```sh
+node e2e/stand-in.ts &                                   # sign in as any email; ada@example.com administers the seed orgs
+PORT=3481 GANTRY_CLOUD_URL=http://localhost:5581 GANTRY_CLOUD_PRIMARY_HOST=app.localhost \
+  GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost pnpm dev --bypass-lock   # http://app.localhost:3481
+pnpm test --project cloud
+```

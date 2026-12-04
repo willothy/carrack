@@ -53,6 +53,13 @@ function Picker({ credential }: { credential: Credential }) {
     enabled: credential.kind === 'user',
     retry: false,
   })
+  // Memberships change outside this tab (an admin adds you, another tab creates an org), so reread them here.
+  useQuery({
+    queryKey: ['memberships', target.apiUrl, credential.token],
+    queryFn: () => refreshCredential(target.apiUrl, credential, true),
+    staleTime: 0,
+    retry: false,
+  })
   const pending = invitations.data ?? []
   const memberships = [...credential.memberships].sort((a, b) => (a.org.name || a.org.slug).localeCompare(b.org.name || b.org.slug))
 

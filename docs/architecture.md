@@ -613,11 +613,62 @@ merged with `UNION`, and a prefix filter names its index (`INDEXED BY`); Postgre
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
 `GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
+## Dashboard
+
+The dashboard (`dashboard/`, TanStack Start) is one build that serves all three deployment shapes from
+`handoffs/cloud-contract.md`. It holds no data: the browser calls the resolved Gantry server's API directly with the
+signed-in credential, kept in the tab's `sessionStorage`. Its server side only decides, per request, which Gantry
+server the page talks to (`src/server/target.ts`):
+
+| Shape | Configuration | Host | Server | Sign-in |
+| --- | --- | --- | --- | --- |
+| Full self-hosted | `GANTRY_API_URL` | any | that URL | the org's own SSO, or an API token |
+| Hosted | `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_PRIMARY_HOST` | the primary host | Gantry Cloud's `GET /v1/primary` | Gantry Cloud |
+| Linked self-hosted | plus `GANTRY_CLOUD_TENANT_DOMAIN` | `<slug>.<tenant domain>` | Gantry Cloud's `GET /v1/tenants/{slug}` | Gantry Cloud |
+
+```mermaid
+flowchart TD
+  req[Request] --> api{GANTRY_API_URL?}
+  api -- yes --> self[Full self-hosted]
+  api -- no --> primary{host = primary host?}
+  primary -- yes --> hosted[GET /v1/primary]
+  primary -- no --> tenant{host = slug.tenant domain?}
+  tenant -- yes --> lookup[GET /v1/tenants/slug]
+  tenant -- no --> unknown[404: no workspace here]
+  lookup -- 404 --> unknown
+  hosted --> page[Page with CSP connect-src = self, server, and on the primary host the cloud]
+  lookup --> page
+  self --> page
+```
+
+- Lookups are cached in the dashboard's server for 60 seconds, unknown slugs for 10 (so a newly registered server
+  appears soon), and failures not at all; one in-flight request is shared per key. An unreachable cloud is a 503
+  page, an unknown host a 404 page that links to the primary host.
+- Every page carries a nonce-based CSP. Its `connect-src` is `'self'` and the resolved server's origin, plus
+  Gantry Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
+  `URL` before they reach the header, so a lookup answer cannot inject directives.
+- On a cloud-mode server, sign-in is org-independent: "Sign in with Gantry Cloud" runs PKCE through the server's
+  `GET /auth/login` (no org), the server signs the person in at the cloud, and `POST /auth/token` returns one
+  session that acts in every org they belong to. The org picker (`/orgs`) lists those memberships and the
+  person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
+  server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
+- Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
+  server that answers their endpoints, so they work in full self-host too.
+- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
+  flow (public client `gantry-dashboard`, scope `cloud`, redirect `/cloud/callback`); someone already signed in to
+  the cloud passes through without a prompt. It creates tenants, shows the one-time registration token with a
+  `docker run` command (`GANTRY_PUBLIC_URL`, `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, a generated
+  `GANTRY_ENCRYPTION_KEY`, and the image from `GANTRY_SERVER_IMAGE`), and polls `GET /v1/tenants/{slug}/status`
+  until the server registers and the tenant moves from pending to active.
+- `dashboard/e2e/stand-in.ts` implements the contract's cloud and two cloud-mode servers for the Playwright tests
+  of the hosted and linked shapes; the self-hosted tests run against a real Gantry from `scripts/dev-gantry.sh`.
+
 ## Roadmap
 
 1. Core, Turso metadata, OCI, management API
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
-4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
+4. TanStack Start dashboard, self-hosted or hosted against any Gantry server; on Gantry Cloud, per-request
+   target resolution, cloud sign-in, invitations, and the Self-host area
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo (this phase); then SCIM, SAML, webhooks
