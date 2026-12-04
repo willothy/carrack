@@ -1,0 +1,273 @@
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    extract::ConnectInfo,
+    http::{Extensions, HeaderMap, HeaderValue, header},
+};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use chrono::{DateTime, Utc};
+use ipnet::IpNet;
+use serde_json::Value;
+use url::Url;
+
+use crate::{
+    Error, Result,
+    audit::{Actor, AuditRecord},
+    auth::{
+        Grant, Principal, SESSION_PREFIX, SessionSigner, Token, generate_token, hash_secret, parse_token,
+        secret_matches,
+    },
+    blob::BlobStore,
+    meta::MetaStore,
+    model::{Org, Registry, new_id, validate_slug},
+};
+
+#[derive(Clone, Debug)]
+pub struct GantryConfig {
+    /// The externally reachable base URL, used in auth challenges and links.
+    pub public_url: Url,
+    /// Trust `X-Forwarded-For` for client IPs; enable only behind a proxy.
+    pub trust_proxy_headers: bool,
+}
+
+/// Shared state every format and the management API build on.
+pub struct Gantry {
+    pub meta: Arc<dyn MetaStore>,
+    pub blobs: BlobStore,
+    pub sessions: SessionSigner,
+    pub config: GantryConfig,
+    last_touched: Mutex<HashMap<String, DateTime<Utc>>>,
+}
+
+/// Who is making a request and from where.
+#[derive(Clone, Debug)]
+pub struct Ctx {
+    pub principal: Principal,
+    pub ip: Option<IpAddr>,
+    pub user_agent: Option<String>,
+}
+
+impl Ctx {
+    pub fn audit(&self, org_id: Option<&str>, action: &str, target: impl Into<String>, details: Value) -> AuditRecord {
+        AuditRecord {
+            org_id: org_id.map(str::to_owned),
+            actor: self.principal.actor(),
+            action: action.to_owned(),
+            target: target.into(),
+            details,
+            ip: self.ip.map(|ip| ip.to_string()),
+            user_agent: self.user_agent.clone(),
+        }
+    }
+
+    pub fn actor_id(&self) -> Option<String> {
+        self.principal.token().map(|t| t.id.clone())
+    }
+}
+
+pub struct NewToken {
+    pub org_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub grants: Vec<Grant>,
+    pub instance_admin: bool,
+    pub allowed_cidrs: Vec<IpNet>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl Gantry {
+    pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: GantryConfig) -> Result<Self> {
+        let key: [u8; 32] = rand::random();
+        let key = meta.secret("session-signing-key", key.to_vec()).await?;
+        Ok(Self {
+            meta,
+            blobs,
+            sessions: SessionSigner::new(key),
+            config,
+            last_touched: Mutex::default(),
+        })
+    }
+
+    pub fn client_ip(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {
+        if self.config.trust_proxy_headers {
+            let forwarded = headers
+                .get("x-forwarded-for")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(',').next())
+                .and_then(|v| v.trim().parse().ok());
+            if forwarded.is_some() {
+                return forwarded;
+            }
+        }
+        extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip())
+    }
+
+    /// Authenticates a request. Missing credentials yield an anonymous
+    /// context; present but invalid credentials are an error.
+    pub async fn context(&self, headers: &HeaderMap, extensions: &Extensions) -> Result<Ctx> {
+        let ip = self.client_ip(headers, extensions);
+        let principal = self.authenticate(headers.get(header::AUTHORIZATION), ip).await?;
+        Ok(Ctx {
+            principal,
+            ip,
+            user_agent: headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned),
+        })
+    }
+
+    /// Accepts `Bearer <token>`, `Basic base64(user:token)`, or a bare token
+    /// (cargo sends the token as the whole header).
+    pub async fn authenticate(&self, header: Option<&HeaderValue>, ip: Option<IpAddr>) -> Result<Principal> {
+        let Some(header) = header else {
+            return Ok(Principal::Anonymous);
+        };
+        let value = header.to_str().map_err(|_| Error::Unauthenticated)?.trim();
+        let (scheme, rest) = value.split_once(' ').unwrap_or(("", value));
+        let credential = if scheme.eq_ignore_ascii_case("bearer") {
+            rest.trim().to_owned()
+        } else if scheme.eq_ignore_ascii_case("basic") {
+            let decoded = B64.decode(rest.trim()).map_err(|_| Error::Unauthenticated)?;
+            let decoded = String::from_utf8(decoded).map_err(|_| Error::Unauthenticated)?;
+            let (user, password) = decoded.split_once(':').unwrap_or((decoded.as_str(), ""));
+            if password.is_empty() { user } else { password }.to_owned()
+        } else {
+            value.to_owned()
+        };
+        self.authenticate_credential(&credential, ip).await
+    }
+
+    pub async fn authenticate_credential(&self, credential: &str, ip: Option<IpAddr>) -> Result<Principal> {
+        if credential.starts_with(SESSION_PREFIX) {
+            let claims = self.sessions.verify(credential).ok_or(Error::Unauthenticated)?;
+            return match claims.tid {
+                None => Ok(Principal::Anonymous),
+                Some(id) => self.load_token(&id, None, ip).await,
+            };
+        }
+        let (id, secret) = parse_token(credential).ok_or(Error::Unauthenticated)?;
+        self.load_token(id, Some(secret), ip).await
+    }
+
+    async fn load_token(&self, id: &str, secret: Option<&str>, ip: Option<IpAddr>) -> Result<Principal> {
+        let (token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
+        if secret.is_some_and(|secret| !secret_matches(secret, &hash)) {
+            return Err(Error::Unauthenticated);
+        }
+        let now = Utc::now();
+        if !token.is_usable(now, ip) {
+            return Err(Error::Unauthenticated);
+        }
+        let stale = {
+            let mut touched = self.last_touched.lock().expect("touch map poisoned");
+            let stale = touched.get(id).is_none_or(|at| now - *at > chrono::Duration::minutes(1));
+            if stale {
+                touched.insert(id.to_owned(), now);
+            }
+            stale
+        };
+        if stale && let Err(err) = self.meta.touch_token(id, now).await {
+            tracing::warn!(token = id, error = %err, "failed to record token use");
+        }
+        Ok(Principal::Token(Arc::new(token)))
+    }
+
+    pub async fn resolve(&self, org_slug: &str, registry_slug: &str) -> Result<(Org, Registry)> {
+        let org = self.meta.org_by_slug(org_slug).await?.ok_or_else(|| Error::not_found(format!("org {org_slug}")))?;
+        let registry = self
+            .meta
+            .registry(&org.id, registry_slug)
+            .await?
+            .ok_or_else(|| Error::not_found(format!("registry {org_slug}/{registry_slug}")))?;
+        Ok((org, registry))
+    }
+
+    pub async fn create_org(&self, ctx: &Ctx, slug: &str, name: Option<String>) -> Result<Org> {
+        validate_slug("org", slug)?;
+        let org = Org {
+            id: new_id(),
+            slug: slug.to_owned(),
+            name: name.unwrap_or_else(|| slug.to_owned()),
+            created_at: Utc::now(),
+        };
+        let audit = ctx.audit(None, "org.create", slug, serde_json::json!({ "org_id": org.id, "name": org.name }));
+        self.meta.create_org(&org, &audit).await?;
+        Ok(org)
+    }
+
+    /// Creates a token and returns it with its secret, which is never stored.
+    pub async fn issue_token(&self, ctx: &Ctx, new: NewToken) -> Result<(Token, String)> {
+        let (id, secret, full) = generate_token();
+        let token = new_token(id, new, ctx.actor_id());
+        let audit = ctx.audit(
+            token.org_id.as_deref(),
+            "token.create",
+            &token.id,
+            serde_json::json!({
+                "name": token.name,
+                "grants": token.grants,
+                "instance_admin": token.instance_admin,
+                "allowed_cidrs": token.allowed_cidrs,
+                "expires_at": token.expires_at,
+            }),
+        );
+        self.meta.create_token(&token, &hash_secret(&secret), &audit).await?;
+        Ok((token, full))
+    }
+
+    /// Makes sure the operator-supplied bootstrap token exists as an
+    /// instance administrator token.
+    pub async fn ensure_bootstrap_token(&self, full: &str) -> Result<()> {
+        let (id, secret) = parse_token(full)
+            .ok_or_else(|| Error::invalid("the bootstrap token must come from `gantry token generate`"))?;
+        if let Some((_, hash)) = self.meta.token(id).await? {
+            return if secret_matches(secret, &hash) {
+                Ok(())
+            } else {
+                Err(Error::conflict("a different token already uses the bootstrap token's id"))
+            };
+        }
+        let token = new_token(
+            id.to_owned(),
+            NewToken {
+                org_id: None,
+                name: "bootstrap".to_owned(),
+                description: Some("Instance administrator token from GANTRY_BOOTSTRAP_TOKEN".to_owned()),
+                grants: Vec::new(),
+                instance_admin: true,
+                allowed_cidrs: Vec::new(),
+                expires_at: None,
+            },
+            None,
+        );
+        let audit = AuditRecord {
+            org_id: None,
+            actor: Actor::system(),
+            action: "token.create".to_owned(),
+            target: token.id.clone(),
+            details: serde_json::json!({ "name": token.name, "instance_admin": true }),
+            ip: None,
+            user_agent: None,
+        };
+        self.meta.create_token(&token, &hash_secret(secret), &audit).await
+    }
+}
+
+fn new_token(id: String, new: NewToken, created_by: Option<String>) -> Token {
+    Token {
+        id,
+        org_id: new.org_id,
+        name: new.name,
+        description: new.description,
+        grants: new.grants,
+        instance_admin: new.instance_admin,
+        allowed_cidrs: new.allowed_cidrs,
+        expires_at: new.expires_at,
+        created_at: Utc::now(),
+        created_by,
+        last_used_at: None,
+        revoked_at: None,
+    }
+}
