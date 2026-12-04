@@ -1,0 +1,37 @@
+[package]
+name = "gantry-server"
+description = "The Gantry registry server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gantry"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+gantry-core.workspace = true
+gantry-meta-turso.workspace = true
+gantry-oci.workspace = true
+ipnet.workspace = true
+object_store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util = "0.7"
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tempfile.workspace = true
