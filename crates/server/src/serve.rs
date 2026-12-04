@@ -1,4 +1,7 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+};
 
 use anyhow::{Context, bail};
 use chrono::TimeDelta;
@@ -14,6 +17,9 @@ use gantry_core::{
 use gantry_server::Settings;
 
 use crate::{cli::ServeArgs, meta, storage};
+
+/// How long a fenced server waits for in-flight requests before exiting.
+const FENCED_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -34,9 +40,9 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
     let (bucket, storage_location) = storage::open(&storage_url)?;
-    let (meta, meta_location) = meta::open(&args).await?;
+    let metadata = meta::open(&args, (&bucket, &storage_location)).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let mut gantry = Gantry::new(meta, BlobStore::new(bucket), config)
+    let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
     if let Some(key) = &args.encryption_key {
@@ -52,7 +58,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
 
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
-    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = meta_location, "gantry listening");
+    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "gantry listening");
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {
@@ -61,9 +67,49 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
     let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key: args.encryption_key, gc };
     let app = gantry_server::app_with(gantry, settings);
+    // A fenced store refuses every write, so stop like on SIGTERM and exit
+    // with an error, for the orchestrator to restart (it then refuses to
+    // start until the data directory is removed and restored).
+    let fenced = Arc::new(OnceLock::new());
+    let fencing = metadata.logged.as_ref().map(|logged| logged.fenced());
+    let shutdown = {
+        let fenced = fenced.clone();
+        async move {
+            let fencing = async move {
+                match fencing {
+                    Some(fencing) => fencing.await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = shutdown_signal() => {}
+                reason = fencing => {
+                    tracing::error!(reason, "fenced from the metadata log; shutting down");
+                    let _ = fenced.set(reason);
+                    // Nothing else will stop a client that holds its
+                    // connection open.
+                    tokio::spawn(async {
+                        tokio::time::sleep(FENCED_SHUTDOWN_GRACE).await;
+                        tracing::error!("connections still open after fencing; exiting");
+                        std::process::exit(1);
+                    });
+                }
+            }
+        }
+    };
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await?;
+    if let Some(reason) = fenced.get() {
+        bail!("stopped: another gantry took over the metadata log ({reason})");
+    }
+    if let Some(logged) = &metadata.logged {
+        match logged.snapshot().await {
+            Ok(Some(seq)) => tracing::info!(seq, "wrote a final metadata snapshot"),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(error = %err, "final metadata snapshot failed"),
+        }
+    }
     Ok(())
 }
 

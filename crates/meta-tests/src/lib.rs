@@ -9,6 +9,7 @@
 //! Postgres cases pass without running and say so on stderr.
 
 mod audit;
+pub mod faulty;
 pub mod fixtures;
 mod gc;
 mod identity;
@@ -24,11 +25,15 @@ pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, search::*, ss
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
-/// skips the case.
+/// skips the case. With `after = $check`, each case then hands its guard and
+/// store to the async function `$check`, to verify what the case left behind.
 #[macro_export]
 macro_rules! suite {
     ($open:path) => {
-        $crate::suite!(@cases $open;
+        $crate::suite!($open, after = $crate::keep);
+    };
+    ($open:path, after = $after:path) => {
+        $crate::suite!(@cases $open, $after;
             orgs_and_registries,
             deleting_a_registry_cascades,
             publish_tags_and_cascades,
@@ -73,14 +78,21 @@ macro_rules! suite {
             claims_race_upstream_entries,
         );
     };
-    (@cases $open:path; $($case:ident),* $(,)?) => {
+    (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {
         $(
             #[tokio::test]
             async fn $case() {
-                if let Some((_guard, meta)) = $open().await {
+                if let Some((guard, meta)) = $open().await {
                     $crate::$case(&meta).await;
+                    $after(guard, meta).await;
                 }
             }
         )*
     };
+}
+
+/// The default `after` of [`suite!`]: drops the store, then its guard.
+pub async fn keep<G, M>(guard: G, meta: M) {
+    drop(meta);
+    drop(guard);
 }

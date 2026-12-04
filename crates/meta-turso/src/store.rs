@@ -1,6 +1,9 @@
 use std::{
     path::Path,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -24,7 +27,10 @@ use gantry_core::{
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
 
-use crate::rows::{self, db_err};
+use crate::{
+    log::{self, BucketLog, Log},
+    rows::{self, db_err},
+};
 
 macro_rules! params {
     ($($value:expr),* $(,)?) => {
@@ -53,12 +59,23 @@ pub struct TursoMeta {
     /// Held so the database outlives its connections; `None` when synced.
     _local: Option<turso::Database>,
     sync: Option<turso::sync::Database>,
-    writer: Mutex<Connection>,
+    log: Option<Arc<Log>>,
+    /// Stops background snapshots when the store is dropped.
+    snapshots: Option<tokio::task::AbortHandle>,
+    writer: Arc<Mutex<Connection>>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
 }
 
-async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
+impl Drop for TursoMeta {
+    fn drop(&mut self) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.abort();
+        }
+    }
+}
+
+pub(crate) async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
     let mut rows = conn.query(sql, params).await.map_err(db_err)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().await.map_err(db_err)? {
@@ -72,19 +89,24 @@ async fn query(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<R
 struct WriteTx<'a> {
     conn: MutexGuard<'a, Connection>,
     sync: Option<&'a turso::sync::Database>,
+    log: Option<&'a Log>,
 }
 
 impl WriteTx<'_> {
-    /// Commits, then on a synced store pushes before returning, still holding
-    /// the write lock: a write is acknowledged only once the remote has it.
-    /// When the push fails the write stays committed locally and goes out
-    /// with the next push, but this call reports the failure.
+    /// Commits, then on a synced or bucket-logged store pushes or writes the
+    /// change to the bucket before returning, still holding the write lock: a
+    /// write is acknowledged only once the remote has it. When that fails the
+    /// write stays committed locally and goes out with the next one, but this
+    /// call reports the failure.
     async fn commit(self) -> Result<()> {
         self.conn.execute("COMMIT", ()).await.map_err(db_err)?;
         if let Some(sync) = self.sync {
             sync.push()
                 .await
                 .map_err(|e| Error::Database(format!("committed locally but not pushed to the sync remote: {e}")))?;
+        }
+        if let Some(log) = self.log {
+            log.ship(&self.conn).await?;
         }
         Ok(())
     }
@@ -170,6 +192,39 @@ async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Resul
     query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
 }
 
+/// Applies the migrations up to and including `upto` that `conn` lacks,
+/// inside the caller's transaction. A restore stops at the log's schema
+/// version; everything else applies them all.
+pub(crate) async fn apply_migrations(conn: &Connection, upto: i64) -> Result<()> {
+    let newest = MIGRATIONS.last().map_or(0, |(v, _)| *v);
+    if upto != i64::MAX && upto > newest {
+        return Err(Error::Database(format!(
+            "the metadata log has schema version {upto}, newer than this Gantry's {newest}; upgrade Gantry"
+        )));
+    }
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+        (),
+    )
+    .await
+    .map_err(db_err)?;
+    let applied = match query(conn, "SELECT max(version) FROM schema_migrations", vec![]).await?.into_iter().next() {
+        Some(row) => rows::opt_int(&row, 0)?.unwrap_or(0),
+        None => 0,
+    };
+    for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied && *v <= upto) {
+        conn.execute_batch(sql).await.map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            params![*version, Utc::now().timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        tracing::info!(version, "applied metadata migration");
+    }
+    Ok(())
+}
+
 fn local_path(path: &Path) -> Result<String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::Database(format!("creating {parent:?}: {e}")))?;
@@ -246,7 +301,54 @@ impl TursoMeta {
         for _ in 0..READERS {
             readers.push(db.connect().map_err(db_err)?);
         }
-        Self::start(Some(db), None, writer, readers).await
+        Self::start(Some(db), None, None, writer, readers).await
+    }
+
+    /// Opens the database file at `path` with every write transaction written
+    /// to `log` before it returns. A missing or empty file is first restored
+    /// from the log. Only one Gantry may write to a log: a second one is
+    /// fenced at its first write.
+    pub async fn open_logged(path: impl AsRef<Path>, log: &BucketLog) -> Result<Self> {
+        let path = local_path(path.as_ref())?;
+        if std::fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true) {
+            log::restore(&path, log).await?;
+        }
+        let db = turso::Builder::new_local(&path).build().await.map_err(db_err)?;
+        let writer = db.connect().map_err(db_err)?;
+        log::create_state_table(&writer).await?;
+        let local = log::read_state(&writer).await?;
+        writer.execute("PRAGMA capture_data_changes_conn('full')", ()).await.map_err(db_err)?;
+        let shipper = Arc::new(Log::new(log, db.clone()));
+        shipper.reconcile(&writer, local).await?;
+        let mut readers = Vec::with_capacity(READERS);
+        for _ in 0..READERS {
+            readers.push(db.connect().map_err(db_err)?);
+        }
+        Self::start(Some(db), None, Some(shipper), writer, readers).await
+    }
+
+    /// Writes a snapshot of a bucket-logged store now, instead of after
+    /// `snapshot_every` segments. Returns the last segment it covers, or
+    /// `None` when nothing changed since the last snapshot.
+    pub async fn snapshot(&self) -> Result<Option<u64>> {
+        let log = self.log.as_ref().ok_or_else(|| Error::invalid("this metadata store has no bucket log"))?;
+        log.snapshot(&self.writer).await
+    }
+
+    /// Resolves with the reason once this store is fenced: another Gantry
+    /// took over its bucket log, and it refuses every write from then on.
+    /// The server shuts down on it so its orchestrator restarts it. Never
+    /// resolves for a store without a bucket log.
+    pub fn fenced(&self) -> impl Future<Output = String> + Send + 'static {
+        let fencing = self.log.as_ref().map(|log| log.fencing());
+        async move {
+            if let Some(mut fencing) = fencing
+                && let Ok(reason) = fencing.wait_for(Option::is_some).await
+            {
+                return reason.clone().unwrap_or_default();
+            }
+            std::future::pending().await
+        }
     }
 
     /// Opens the database file at `path` as a replica of a remote database.
@@ -277,12 +379,13 @@ impl TursoMeta {
         for _ in 0..READERS {
             readers.push(db.connect().await.map_err(db_err)?);
         }
-        Self::start(None, Some(db), writer, readers).await
+        Self::start(None, Some(db), None, writer, readers).await
     }
 
     async fn start(
         local: Option<turso::Database>,
         sync: Option<turso::sync::Database>,
+        log: Option<Arc<Log>>,
         writer: Connection,
         readers: Vec<Connection>,
     ) -> Result<Self> {
@@ -290,10 +393,14 @@ impl TursoMeta {
         for reader in &readers {
             reader.execute("PRAGMA foreign_keys = ON", ()).await.map_err(db_err)?;
         }
+        let writer = Arc::new(Mutex::new(writer));
+        let snapshots = log.as_ref().map(|log| log::spawn_snapshots(log, &writer));
         let meta = Self {
             _local: local,
             sync,
-            writer: Mutex::new(writer),
+            log,
+            snapshots,
+            writer,
             readers: readers.into_iter().map(Mutex::new).collect(),
             next_reader: AtomicUsize::new(0),
         };
@@ -303,36 +410,20 @@ impl TursoMeta {
 
     async fn migrate(&self) -> Result<()> {
         let tx = self.begin().await?;
-        tx.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
-            (),
-        )
-        .await
-        .map_err(db_err)?;
-        let applied = match query(&tx, "SELECT max(version) FROM schema_migrations", vec![]).await?.into_iter().next() {
-            Some(row) => rows::opt_int(&row, 0)?.unwrap_or(0),
-            None => 0,
-        };
-        for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied) {
-            tx.execute_batch(sql).await.map_err(db_err)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                params![*version, Utc::now().timestamp_millis()],
-            )
-            .await
-            .map_err(db_err)?;
-            tracing::info!(version, "applied metadata migration");
-        }
+        apply_migrations(&tx, i64::MAX).await?;
         tx.commit().await
     }
 
     async fn begin(&self) -> Result<WriteTx<'_>> {
+        if let Some(log) = &self.log {
+            log.check_fenced()?;
+        }
         let conn = self.writer.lock().await;
         if !conn.is_autocommit().map_err(db_err)? {
             conn.execute("ROLLBACK", ()).await.map_err(db_err)?;
         }
         conn.execute("BEGIN IMMEDIATE", ()).await.map_err(db_err)?;
-        Ok(WriteTx { conn, sync: self.sync.as_ref() })
+        Ok(WriteTx { conn, sync: self.sync.as_ref(), log: self.log.as_deref() })
     }
 
     async fn reader(&self) -> MutexGuard<'_, Connection> {

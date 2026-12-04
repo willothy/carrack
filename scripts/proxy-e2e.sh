@@ -17,7 +17,7 @@ base="http://$host"
 work=$(mktemp -d)
 images=()
 cleanup() {
-  kill "$server" 2>/dev/null || true
+  { kill "$server" && wait "$server"; } 2>/dev/null || true
   for image in "${images[@]}"; do docker rmi -f "$image" >/dev/null 2>&1 || true; done
   rm -rf "$work"
 }
