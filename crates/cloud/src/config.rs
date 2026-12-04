@@ -1,0 +1,80 @@
+//! What the cloud is configured with; `main` fills it from the environment.
+
+use chrono::TimeDelta;
+use gantry_core::encryption::EncryptionKey;
+use url::Url;
+
+use crate::{dns::Dns, mail::Mailer};
+
+pub struct Config {
+    /// Where people and servers reach the cloud; also the OIDC issuer.
+    pub public_url: Url,
+    /// Seals signing keys and company IdP client secrets.
+    pub encryption_key: EncryptionKey,
+    pub github: Option<GitHub>,
+    pub google: Option<Google>,
+    pub mailer: Mailer,
+    /// Looks up TXT records for company domain verification.
+    pub dns: Dns,
+    /// Which addresses outbound requests may reach (upstream IdPs, GitHub,
+    /// and registry servers' registration callbacks).
+    pub outbound: gantry_outbound::Policy,
+    /// The hosted dashboard's host, such as `app.gantry.dev`: its
+    /// `/cloud/callback` is the dashboard client's redirect URI, and its origin
+    /// may call `/v1` and `/oauth/token` from a browser.
+    pub primary_host: Option<String>,
+    /// The hosted registry server, if this cloud runs one.
+    pub primary_server: Option<PrimaryServer>,
+    /// Tenants' dashboards live at `https://<slug>.<tenant_domain>`.
+    pub tenant_domain: Option<String>,
+    /// Development: dashboards on `http://localhost:*` may sign in and call
+    /// the API, and the session cookie is not `Secure`.
+    pub dev: bool,
+    /// Use `X-Forwarded-For` for client addresses in audit events.
+    pub trust_proxy_headers: bool,
+    /// How long a signing key signs before the next one takes over.
+    pub key_rotation: TimeDelta,
+}
+
+pub struct GitHub {
+    pub client_id: String,
+    pub client_secret: String,
+    /// `https://github.com`, or GitHub Enterprise.
+    pub url: Url,
+    /// `https://api.github.com`.
+    pub api_url: Url,
+}
+
+pub struct Google {
+    pub client_id: String,
+    pub client_secret: String,
+    /// `https://accounts.google.com`.
+    pub issuer: String,
+}
+
+pub struct PrimaryServer {
+    pub api_url: Url,
+    pub registry_url: Url,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+impl Config {
+    /// Origins of dashboards that may call the API from a browser.
+    pub fn dashboard_origins(&self) -> Vec<Url> {
+        self.primary_host.iter().filter_map(|host| Url::parse(&format!("https://{host}")).ok()).collect()
+    }
+
+    /// A tenant's dashboard origin.
+    pub fn tenant_dashboard(&self, slug: &str) -> Option<String> {
+        self.tenant_domain.as_ref().map(|domain| format!("https://{slug}.{domain}"))
+    }
+
+    pub fn secure_cookies(&self) -> bool {
+        self.public_url.scheme() == "https" && !self.dev
+    }
+}
+
+pub fn is_localhost(url: &Url) -> bool {
+    url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+}
