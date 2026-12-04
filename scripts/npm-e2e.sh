@@ -9,7 +9,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
 port=${PORT:-5066}
 work=$(mktemp -d)
-trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 
 token=$("$gantry" token generate)

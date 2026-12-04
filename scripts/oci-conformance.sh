@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
 port=${PORT:-5055}
 work=$(mktemp -d)
-trap 'kill "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"' EXIT
 
 git clone -q --depth 1 https://github.com/opencontainers/distribution-spec.git "$work/spec"
 (cd "$work/spec/conformance" && go test -c -o "$work/conformance.test")

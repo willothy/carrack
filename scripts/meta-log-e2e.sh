@@ -22,7 +22,7 @@ local_images() {
   docker images --format '{{.Repository}}:{{.Tag}}' | grep "^$host/" | xargs docker rmi -f >/dev/null 2>&1 || true
 }
 server=
-trap 'kill "$server" 2>/dev/null || true; local_images; rm -rf "$work"' EXIT
+trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; local_images; rm -rf "$work"' EXIT
 
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
