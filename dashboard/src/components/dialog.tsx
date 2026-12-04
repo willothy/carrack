@@ -1,5 +1,5 @@
 import { Dialog as Base } from '@base-ui/react/dialog'
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { XIcon } from './icons'
 import { Button, cx } from './ui'
 
@@ -24,12 +24,18 @@ export function Dialog({
   footer?: ReactNode
   width?: 'sm' | 'md' | 'lg'
 }) {
+  // Controlled dialogs have no Trigger, so remember what opened them and hand focus back on close.
+  const opener = useRef<HTMLElement | null>(null)
+  const wasOpen = useRef(false)
+  if (open && !wasOpen.current && typeof document !== 'undefined') opener.current = document.activeElement as HTMLElement | null
+  wasOpen.current = open
   return (
     <Base.Root open={open} onOpenChange={onOpenChange}>
       <Base.Portal>
         <Base.Backdrop className="fixed inset-0 z-40 bg-black/30 transition-opacity duration-200 ease-out data-[ending-style]:opacity-0 data-[ending-style]:duration-100 data-[starting-style]:opacity-0 dark:bg-black/50" />
         <Base.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4">
           <Base.Popup
+            finalFocus={() => (opener.current?.isConnected ? opener.current : true)}
             className={cx(
               'flex max-h-[calc(100dvh-2rem)] w-full flex-col rounded-xl border border-line bg-panel shadow-pop outline-none',
               'transition-[opacity,transform] duration-200 ease-[var(--ease-out)] data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[ending-style]:duration-100 data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0',

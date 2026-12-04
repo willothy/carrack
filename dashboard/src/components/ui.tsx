@@ -6,7 +6,7 @@ export function cx(...classes: (string | false | null | undefined)[]): string {
 }
 
 type ButtonProps = ComponentProps<'button'> & {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'quiet-danger'
   size?: 'sm' | 'md'
   pending?: boolean
 }
@@ -16,6 +16,7 @@ const variants = {
   secondary: 'bg-panel text-fg border-line-strong hover:bg-hover',
   ghost: 'bg-transparent text-muted border-transparent hover:bg-hover hover:text-fg',
   danger: 'bg-danger text-white border-transparent hover:opacity-90',
+  'quiet-danger': 'bg-transparent text-danger border-transparent hover:bg-danger-soft',
 }
 
 export function Button({ variant = 'secondary', size = 'md', pending, className, children, disabled, ...props }: ButtonProps) {
@@ -198,7 +199,7 @@ export function Segmented<T extends string>({
   label: string
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line-strong bg-sunken p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex w-fit rounded-md border border-line-strong bg-sunken p-0.5">
       {options.map((option) => (
         <button
           key={option.value}

@@ -126,7 +126,7 @@ function SsoForm({ config }: { config: SsoConfig | null }) {
         <InlineError error={save.error} />
         <div className="flex items-center gap-2 border-t border-line pt-4">
           {config && (
-            <Button variant="ghost" className="text-danger" onClick={() => setConfirmDisable(true)}>
+            <Button variant="quiet-danger" onClick={() => setConfirmDisable(true)}>
               Disable single sign-on
             </Button>
           )}

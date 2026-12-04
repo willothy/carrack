@@ -257,7 +257,7 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
         ) : (
           <>
             {team && (
-              <Button variant="ghost" className="mr-auto text-danger" onClick={() => setConfirmDelete(true)}>
+              <Button variant="quiet-danger" className="mr-auto" onClick={() => setConfirmDelete(true)}>
                 Delete team
               </Button>
             )}

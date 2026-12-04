@@ -72,7 +72,7 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
       </div>
       <ol className="flex flex-col gap-6">
         {steps.map((step, index) => (
-          <li key={step.title} className="grid gap-3 md:grid-cols-[200px_minmax(0,1fr)] md:gap-6">
+          <li key={step.title} className="grid items-start gap-3 md:grid-cols-[200px_minmax(0,1fr)] md:gap-6">
             <div className="flex gap-2.5">
               <span className="mt-px grid size-5 shrink-0 place-items-center rounded-full border border-line-strong text-[11px] font-medium text-muted">
                 {index + 1}
