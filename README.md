@@ -94,7 +94,8 @@ api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index
 - `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
   `acme/hub/bitnami/redis` is `bitnami/redis`). Any OCI registry works as an upstream (GHCR, ECR, Quay).
 - npm: `registry=https://registry.example.com/npm/acme/npmjs/` in `.npmrc`, as for any Gantry npm registry.
-- cargo: replace crates.io in `~/.cargo/config.toml`, with the token in `CARGO_REGISTRIES_CRATES_IO_PROXY_TOKEN`:
+- cargo: replace crates.io in `~/.cargo/config.toml` (with the `cargo:token` credential provider above, and the
+  token in `CARGO_REGISTRIES_CRATES_IO_PROXY_TOKEN` or `cargo login --registry crates-io-proxy`):
 
   ```toml
   [registries.crates-io-proxy]
