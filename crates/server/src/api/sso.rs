@@ -84,11 +84,14 @@ async fn put(
         .as_ref()
         .ok_or_else(|| Error::invalid("configuring SSO needs GANTRY_ENCRYPTION_KEY on the server"))?;
     let issuer = body.issuer.trim().to_owned();
-    validate_issuer(&issuer)?;
+    validate_issuer(&state, &issuer).await?;
     if body.client_id.trim().is_empty() {
         return Err(Error::invalid("client_id is required").into());
     }
-    state.oidc.metadata(&issuer).await.map_err(Error::invalid)?;
+    let metadata = state.oidc.metadata(&issuer).await.map_err(Error::invalid)?;
+    for url in [Some(&metadata.jwks_uri), metadata.token_endpoint.as_ref()].into_iter().flatten() {
+        state.gantry.outbound.check_url(url).await.map_err(Error::invalid)?;
+    }
     let scopes = body.scopes.unwrap_or_else(|| ["openid", "email", "profile"].map(str::to_owned).to_vec());
     if !scopes.iter().any(|s| s == "openid") {
         return Err(Error::invalid("scopes must include openid").into());

@@ -199,7 +199,9 @@ async fn start() -> Harness {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    // The fake IdP listens on loopback, which outbound requests may not reach by default.
+    let outbound = gantry_core::outbound::Policy::new(vec!["127.0.0.1/32".parse().unwrap()]);
+    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap().with_outbound(outbound));
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
     let settings = Settings {

@@ -42,7 +42,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     let state = api::ApiState {
         gantry: gantry.clone(),
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
-        oidc: Arc::new(Oidc::default()),
+        oidc: Arc::new(Oidc::new(&gantry.outbound)),
         collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
         settings: Arc::new(settings),
     };

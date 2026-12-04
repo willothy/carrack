@@ -57,7 +57,7 @@ struct CreateUpstream {
 /// are revalidated, unless the registry sets its own.
 const DEFAULT_TTL: TimeDelta = TimeDelta::minutes(5);
 
-fn upstream(state: &ApiState, registry_id: &str, body: CreateUpstream) -> Result<Upstream, Error> {
+async fn upstream(state: &ApiState, registry_id: &str, body: CreateUpstream) -> Result<Upstream, Error> {
     let url: Url =
         body.url.parse().map_err(|err| Error::invalid(format!("upstream url {:?} is not a URL: {err}", body.url)))?;
     if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
@@ -69,6 +69,7 @@ fn upstream(state: &ApiState, registry_id: &str, body: CreateUpstream) -> Result
     if body.username.is_some() && body.password.is_none() {
         return Err(Error::invalid("an upstream username needs a password"));
     }
+    state.gantry.outbound.check_url(url.as_str()).await.map_err(Error::invalid)?;
     let ttl = body.ttl.unwrap_or(Period(DEFAULT_TTL));
     if ttl.0 < TimeDelta::zero() {
         return Err(Error::invalid("the upstream ttl cannot be negative"));
@@ -89,7 +90,10 @@ async fn create(
         return Err(Error::invalid(format!("this server does not serve {} registries yet", body.format)).into());
     }
     let id = new_id();
-    let upstream = body.upstream.map(|upstream| self::upstream(&state, &id, upstream)).transpose()?;
+    let upstream = match body.upstream {
+        Some(upstream) => Some(self::upstream(&state, &id, upstream).await?),
+        None => None,
+    };
     let registry = Registry {
         id,
         org_id: org.id.clone(),
