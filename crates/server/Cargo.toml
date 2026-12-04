@@ -18,6 +18,7 @@ chrono.workspace = true
 clap.workspace = true
 gantry-core.workspace = true
 gantry-meta-turso.workspace = true
+gantry-npm.workspace = true
 gantry-oci.workspace = true
 ipnet.workspace = true
 object_store.workspace = true
