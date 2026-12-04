@@ -1,0 +1,69 @@
+//! Dashboard sessions: `POST /auth/token` redeems a sign-in code for a
+//! session, and `POST /auth/logout` revokes the calling session.
+
+use axum::{Json, extract::State, http::StatusCode};
+use chrono::{Duration, Utc};
+use gantry_core::{
+    Error,
+    audit::{Actor, AuditRecord},
+    auth::{TokenKind, hash_secret},
+    service::NewToken,
+};
+use gantry_oidc::pkce_challenge;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::Client;
+use crate::api::{ApiState, auth::Auth, error::ApiError};
+
+const SESSION_TTL: Duration = Duration::hours(12);
+
+#[derive(Deserialize)]
+pub struct Redeem {
+    code: String,
+    code_verifier: String,
+}
+
+pub async fn redeem(
+    State(state): State<ApiState>,
+    Client(ctx): Client,
+    Json(body): Json<Redeem>,
+) -> Result<Json<Value>, ApiError> {
+    let meta = &state.gantry.meta;
+    let code = meta
+        .take_sso_code(&hash_secret(&body.code))
+        .await?
+        .ok_or_else(|| Error::invalid("the code is invalid, expired, or already used"))?;
+    if !(43..=128).contains(&body.code_verifier.len()) || pkce_challenge(&body.code_verifier) != code.code_challenge {
+        return Err(Error::invalid("code_verifier does not match the sign-in's code_challenge").into());
+    }
+    let user = meta.user(&code.user_id).await?.ok_or_else(|| Error::invalid("the signed-in user no longer exists"))?;
+    let expires_at = Utc::now() + SESSION_TTL;
+    let new = NewToken {
+        kind: TokenKind::Session,
+        org_id: Some(code.org_id.clone()),
+        user_id: Some(user.id.clone()),
+        name: user.email.clone(),
+        description: Some("SSO session".to_owned()),
+        grants: Vec::new(),
+        instance_admin: false,
+        allowed_cidrs: Vec::new(),
+        expires_at: Some(expires_at),
+    };
+    let audit = AuditRecord {
+        actor: Actor::user(&user),
+        ..ctx.audit(Some(&code.org_id), "auth.login", "", json!({ "email": user.email, "expires_at": expires_at }))
+    };
+    let (_, session) = state.gantry.mint_token(new, Some(user.id.clone()), audit).await?;
+    Ok(Json(json!({ "token": session, "expires_at": expires_at, "user": user })))
+}
+
+pub async fn logout(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<StatusCode, ApiError> {
+    let token = ctx.principal.token().expect("the Auth extractor rejects anonymous callers");
+    if token.kind != TokenKind::Session {
+        return Err(Error::invalid("logout ends sign-in sessions; revoke API tokens through the tokens API").into());
+    }
+    let audit = ctx.audit(token.org_id.as_deref(), "auth.logout", &token.id, json!({}));
+    state.gantry.meta.revoke_token(&token.id, &audit).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
