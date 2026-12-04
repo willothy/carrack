@@ -45,7 +45,7 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
   OCI manifest's media type and annotations). Publishing the same version with different content is a conflict.
 - **Tags** point at versions: npm dist-tags, OCI tags.
 - **Version refs** record what a version points at: `blob` (layers, tarballs), `manifest` (index entries),
-  `subject` (OCI referrers). They drive referrers queries and, later, garbage collection.
+  `subject` (OCI referrers). They drive referrers queries, retention, and garbage collection.
 - **Blobs** are content-addressed in the bucket at `blobs/<algorithm>/<xx>/<hex>` and shared across every
   registry, so the same layer or tarball is stored once. A package may only serve blobs linked to it.
 
@@ -54,7 +54,115 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 | Key | Contents |
 | --- | --- |
 | `blobs/sha256/ab/abcd…` | Blob content |
-| `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized |
+| `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
+
+## Retention and garbage collection
+
+Deleting a version, unlinking an OCI blob, or unpublishing an npm version only changes metadata. Garbage
+collection (GC) deletes what nothing reaches any more, and retention policies decide which versions to delete
+in the first place. Both live in `gantry_core::gc`; the server runs them every `GANTRY_GC_INTERVAL` and on
+request.
+
+### Reachability
+
+Every blob row and every package link (`package_blobs`) carries a `referenced_at` time, set by `link_blob`,
+by `publish` (for the version's digest and refs), and by `touch_blob_links`. A blob is **live** when
+
+- any version, in any registry, has it as its digest or among its refs (`version_refs`), or
+- any package link to it was referenced within the grace period (`GANTRY_GC_GRACE`, default 24h), or
+- its own `referenced_at` is within the grace period.
+
+A link that no version of its package uses is *stale* once the grace period passes. Stale links have to
+expire: OCI links every layer and manifest to its repository, and deleting a manifest leaves those links, so
+"any link keeps a blob" would never free an image. This matches the distribution registry, which collects
+layers no manifest references. A blob pushed and never used by a manifest is collected after the grace
+period.
+
+A run does, under the lease:
+
+1. **Retention** for every registry with an enabled policy (below).
+2. **Uploads**: sessions idle longer than `GANTRY_UPLOAD_TTL` (default 24h) are deleted with all their parts;
+   parts under `uploads/` whose session no longer exists are deleted once as old.
+3. **Blobs**: each unreferenced blob is claimed, its object deleted, then its row (below).
+4. **Orphans**: objects under `blobs/` with no blob row (a crash between writing an object and linking it)
+   whose last modification is older than the grace period go through the same claim, which inserts their row
+   already claimed.
+
+Then it records one instance-level `gc.sweep` audit event with the counts, and the run itself (start, end,
+status, counts, bytes freed, errors) in `gc_runs`. A dry run does the same reads and reports what it would
+delete; it writes only its run record. Because it deletes nothing, a dry run's blob counts leave out the
+blobs that the versions its retention step reports would free. A step that fails is recorded and the run goes on; the run is then
+marked failed.
+
+### The claim protocol and its races
+
+Uploads write the object before any metadata references it, a mount links a blob another repository has, and a
+publish can reference a blob at any moment, so deciding "unreferenced" in one read and deleting later would race.
+The decision is a claim, made in one write transaction by `MetaStore::claim_blob`:
+
+```mermaid
+sequenceDiagram
+  participant GC as Collector
+  participant M as MetaStore
+  participant B as Bucket
+  GC->>M: unreferenced_blobs(cutoff) (a read)
+  GC->>M: claim_blob(d, cutoff)
+  Note over M: one transaction: re-check versions, refs, fresh links, referenced_at,<br/>then delete stale links and set claimed_at
+  M-->>GC: claimed
+  GC->>B: delete blobs/.../d
+  GC->>M: delete_claimed_blob(d)
+```
+
+While a blob is claimed, `link_blob` and any `publish` naming it fail with a conflict and change nothing. A
+claim is never undone, only completed; a run that dies after claiming leaves the blob claimed, and the next run
+(any replica) finishes it. Every way a reference can meet a sweep ends with the reference winning or failing
+cleanly:
+
+| Interleaving | Outcome |
+| --- | --- |
+| The link or publish commits before the claim | The claim's re-check sees the reference and refuses. The blob lives. |
+| The claim commits first, the link or publish comes before the row is deleted | The link or publish fails with 409. The client retries and uploads again. |
+| An uploader writes (or finds) the object, the whole claim completes, then it links | The link succeeds on a fresh row, but `Gantry::link_blob` checks the object after linking, finds it gone, undoes the link, and fails the upload with 409. Once a link has committed, no later claim can take the blob, so a present object stays. |
+| A manifest push checks its layers, a sweep collects one, then the push publishes | Formats check a version's content with `touch_blob_links`, which refreshes the links it finds, so they cannot be claimed for a grace period. A layer collected before the check is reported missing (`MANIFEST_BLOB_UNKNOWN`). |
+| An index is pushed while retention deletes one of its manifests | `publish` checks in its transaction that every `manifest` ref names a version of the package, and retention deletes only versions nothing references (`delete_version_if_unreferenced`). Whichever commits first wins; the other fails or skips. |
+| A tag moves onto a version retention is deleting | The conditional delete re-checks tags in its transaction and skips the version. |
+
+The grace period is what makes the touch protect a push, and it keeps blobs of uploads in flight (layers
+pushed before their manifest) from being collected. `GANTRY_GC_GRACE` and `GANTRY_UPLOAD_TTL` below an hour
+need `GANTRY_GC_TEST_MODE`: with no grace, pushes running during a sweep fail and are retried
+(`scripts/gc-e2e.sh` and the GC tests use it).
+
+The claim, not the lease, is what keeps GC safe: two overlapping runs would claim and delete the same blobs
+harmlessly. The lease is a row in `leases` that a run takes for 5 minutes and renews every minute; it keeps
+replicas sharing a database from duplicating work and audit events. Leases compare times from each replica's
+clock, so replica clocks need to agree to within a few minutes.
+
+### Retention policies
+
+One policy per registry, set with `PUT /orgs/{org}/registries/{registry}/retention` by org administrators:
+
+| Field | Effect |
+| --- | --- |
+| `keep_latest` | Keeps the newest N versions of each package |
+| `max_age` | Keeps versions younger than this |
+| `untagged_max_age` | OCI only: deletes untagged manifests older than this, whatever the other rules say |
+| `packages` | Glob of package names the policy applies to; default all |
+| `enabled` | Whether scheduled runs apply it (default true); a manual run applies it either way |
+
+A version is deleted when no configured rule keeps it, so `keep_latest` and `max_age` together delete
+versions that are both outside the newest N and older than the age. On top of the rules:
+
+- Anything a tag or dist-tag points at is kept.
+- Versions another version of the package needs are *dependents*: the manifests of an index, and referrers
+  (signatures, SBOMs) through their subject. The rules judge only the others (roots), so `keep_latest` counts a
+  multi-platform image once. Keeping spreads until nothing changes: a kept index keeps its manifests, a kept
+  referrer keeps its subject, and a kept subject keeps its referrers. Dependents of deleted versions are deleted.
+
+Each deletion goes through `MetaStore::delete_version_if_unreferenced` with an audit record in the org's chain
+(`version.delete`, actor `system`, details naming the registry, the rule, the whole policy, the run, and who
+requested it). Referrers and indexes are deleted before what they point at. Retention deletes versions only;
+the sweep frees their blobs, in the same run for scheduled and `POST /gc` runs and in the next one after a
+registry's `retention/run`.
 
 ## Metadata durability
 
@@ -228,6 +336,9 @@ it (and `/auth`) cross-origin.
 - `GET|PUT|DELETE /orgs/{org}/sso`
 - `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
 - `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`
+- `GET|PUT /orgs/{org}/registries/{registry}/retention`, `POST /orgs/{org}/registries/{registry}/retention/run`
+  (org administrators; `?dry_run=true` reports without deleting)
+- `POST /gc` (`?dry_run=true`) and `GET /gc/runs` (instance administrators); 409 while another run holds the lease
 
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
 `GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
@@ -238,4 +349,4 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, 
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
-5. Upstream caching proxies, retention and garbage collection, SCIM, SAML, webhooks
+5. Retention and garbage collection; then upstream caching proxies, SCIM, SAML, webhooks

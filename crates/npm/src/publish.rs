@@ -131,7 +131,7 @@ impl Handler<'_> {
         let size = tarball.len() as i64;
         let digest = self.gantry.blobs.put_bytes(Bytes::from(tarball), Algorithm::Sha512).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
-        self.gantry.meta.link_blob(&self.registry.id, name, &link).await?;
+        self.gantry.link_blob(self.registry, name, &link).await?;
 
         let audit = self.audit("version.publish", &format!("{name}@{version}"), json!({ "tags": tags, "size": size }));
         let publish = Publish {

@@ -3,11 +3,13 @@
 mod audit;
 pub(crate) mod auth;
 pub(crate) mod error;
+mod gc;
 mod me;
 mod members;
 mod orgs;
 mod packages;
 mod registries;
+mod retention;
 mod sso;
 mod teams;
 mod tokens;
@@ -19,6 +21,7 @@ use axum::Router;
 use gantry_core::{
     Ctx, Error, Gantry,
     auth::{Action, Grant},
+    gc::Collector,
     model::{Org, Package, Registry, RegistryFormat},
 };
 use gantry_oidc::Oidc;
@@ -31,6 +34,7 @@ pub(crate) struct ApiState {
     pub gantry: Arc<Gantry>,
     pub formats: Arc<Vec<RegistryFormat>>,
     pub oidc: Arc<Oidc>,
+    pub collector: Arc<Collector>,
     pub settings: Arc<Settings>,
 }
 
@@ -46,6 +50,8 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(sso::routes())
         .merge(trust_policies::routes())
         .merge(audit::routes())
+        .merge(gc::routes())
+        .merge(retention::routes())
         .with_state(state)
 }
 

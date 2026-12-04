@@ -112,6 +112,32 @@ curl -s https://registry.example.com/auth/oidc/exchange -H 'content-type: applic
   -d "{\"org\": \"acme\", \"token\": \"$jwt\"}" | jq -r .token   # a gty_ token for 15 minutes
 ```
 
+### Retention and garbage collection
+
+Deleted versions, unpublished packages, and abandoned uploads are cleaned up by garbage collection, which
+runs every `GANTRY_GC_INTERVAL` and deletes blobs nothing has referenced for `GANTRY_GC_GRACE`. Retention
+policies decide which versions to delete, per registry:
+
+```sh
+# Keep the 10 newest versions of each package, and delete untagged OCI manifests after a week.
+# Tags and dist-tags are always kept, along with what they need (index manifests, signatures).
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/retention \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -d '{"keep_latest": 10, "untagged_max_age": "7d", "packages": "team-*"}'
+
+# What would it delete now?
+curl -X POST 'https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/run?dry_run=true' \
+  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
+
+# Run retention and the sweep now (instance administrators), and see past runs.
+curl -X POST https://registry.example.com/api/v1/gc -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
+curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
+```
+
+Policy fields: `keep_latest` (newest N per package), `max_age` (keep versions younger than this), and for OCI
+`untagged_max_age`; a version goes when no configured rule keeps it. `packages` limits the policy to matching
+names, and `"enabled": false` keeps scheduled runs from applying it. Durations are `30m`, `24h`, `7d`, or `2w`.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -126,6 +152,10 @@ curl -s https://registry.example.com/auth/oidc/exchange -H 'content-type: applic
 | `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets; required to configure SSO |
 | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |
 | `GANTRY_LOG_JSON` | `false` | JSON logs |
+| `GANTRY_GC_INTERVAL` | `1h` | How often retention and garbage collection run; `0` disables the schedule |
+| `GANTRY_GC_GRACE` | `24h` | Blobs and objects created or referenced more recently are never collected |
+| `GANTRY_UPLOAD_TTL` | `24h` | Upload sessions idle longer than this are deleted |
+| `GANTRY_GC_TEST_MODE` | `false` | Allow a grace period or upload TTL under an hour (tests only) |
 
 Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` variables.
 
@@ -137,6 +167,7 @@ cargo build -p gantry-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
+cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 ```
 
 ## Dashboard

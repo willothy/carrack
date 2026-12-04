@@ -3,8 +3,9 @@ use gantry_core::{
     Digest, Error, Result,
     audit::{Actor, AuditEvent},
     auth::Token,
+    gc::{BlobCandidate, GcRun, RetentionPolicy},
     identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User},
-    model::{BlobLink, Org, Package, Registry, Tag, Upload, Version},
+    model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Version, VersionRef},
 };
 use turso::{Row, Value};
 
@@ -297,5 +298,44 @@ pub fn trust_policy(row: &Row) -> Result<TrustPolicy> {
         ttl_seconds: int(row, 7)?,
         created_at: ts(row, 8)?,
         created_by: opt_text(row, 9)?,
+    })
+}
+
+pub fn blob_candidate(row: &Row) -> Result<BlobCandidate> {
+    Ok(BlobCandidate { digest: text(row, 0)?.parse()?, size: int(row, 1)?, claimed: opt_int(row, 2)?.is_some() })
+}
+
+/// A ref from its `kind` and `digest` columns at `at` and `at + 1`.
+pub fn version_ref(row: &Row, at: usize) -> Result<VersionRef> {
+    let kind = match text(row, at)?.as_str() {
+        "blob" => RefKind::Blob,
+        "manifest" => RefKind::Manifest,
+        "subject" => RefKind::Subject,
+        other => return Err(Error::Database(format!("unknown ref kind {other:?}"))),
+    };
+    Ok(VersionRef { kind, digest: text(row, at + 1)?.parse()? })
+}
+
+pub fn retention_policy(row: &Row) -> Result<RetentionPolicy> {
+    json(row, 0)
+}
+
+pub const GC_RUN_COLS: &str =
+    "id, kind, org_id, registry_id, trigger, requested_by, dry_run, status, started_at, finished_at, stats, errors";
+
+pub fn gc_run(row: &Row) -> Result<GcRun> {
+    Ok(GcRun {
+        id: text(row, 0)?,
+        kind: text(row, 1)?.parse()?,
+        org_id: opt_text(row, 2)?,
+        registry_id: opt_text(row, 3)?,
+        trigger: text(row, 4)?.parse()?,
+        requested_by: opt_text(row, 5)?,
+        dry_run: int(row, 6)? != 0,
+        status: text(row, 7)?.parse()?,
+        started_at: ts(row, 8)?,
+        finished_at: opt_ts(row, 9)?,
+        stats: json(row, 10)?,
+        errors: json(row, 11)?,
     })
 }

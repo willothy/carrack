@@ -10,7 +10,8 @@ use std::{collections::HashMap, fmt::Display, ops::Range, sync::Arc, sync::Mutex
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use object_store::{
-    GetOptions, GetRange, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, WriteMultipart, path::Path,
+    GetOptions, GetRange, ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, WriteMultipart,
+    path::Path,
 };
 
 use crate::{
@@ -50,6 +51,20 @@ impl Bucket {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Lists the objects under `relative`, yielding each one's key relative to
+    /// the prefix along with its metadata.
+    pub fn list(&self, relative: &str) -> BoxStream<'static, Result<(String, ObjectMeta)>> {
+        let strip = if self.prefix.is_empty() { String::new() } else { format!("{}/", self.prefix) };
+        self.store
+            .list(Some(&self.path(relative)))
+            .map(move |meta| {
+                let meta = meta?;
+                let key = meta.location.as_ref().strip_prefix(strip.as_str()).unwrap_or(meta.location.as_ref());
+                Ok((key.to_owned(), meta))
+            })
+            .boxed()
     }
 }
 
@@ -258,6 +273,59 @@ impl BlobStore {
             }
         }
         self.discard_upload(upload_id, parts).await
+    }
+
+    /// Deletes a blob's object, if it exists.
+    pub async fn delete(&self, digest: &Digest) -> Result<()> {
+        self.bucket.delete_if_exists(&self.blob_path(digest)).await
+    }
+
+    /// Every object under `blobs/` whose key names a digest, with its metadata.
+    /// Other objects, such as a store's temporary files, are skipped.
+    pub fn list_blobs(&self) -> BoxStream<'static, Result<(Digest, ObjectMeta)>> {
+        self.bucket
+            .list("blobs")
+            .filter_map(|item| async move {
+                match item {
+                    Err(err) => Some(Err(err)),
+                    Ok((key, meta)) => match key.split('/').collect::<Vec<_>>()[..] {
+                        ["blobs", algorithm, fanout, hex] if hex.starts_with(fanout) && fanout.len() == 2 => {
+                            format!("{algorithm}:{hex}").parse::<Digest>().ok().map(|digest| Ok((digest, meta)))
+                        }
+                        _ => None,
+                    },
+                }
+            })
+            .boxed()
+    }
+
+    /// Every part under `uploads/`, with the id of the upload it belongs to.
+    pub fn list_upload_parts(&self) -> BoxStream<'static, Result<(String, ObjectMeta)>> {
+        self.bucket
+            .list("uploads")
+            .filter_map(|item| async move {
+                match item {
+                    Err(err) => Some(Err(err)),
+                    Ok((key, meta)) => match key.split('/').collect::<Vec<_>>()[..] {
+                        ["uploads", id, _] => Some(Ok((id.to_owned(), meta))),
+                        _ => None,
+                    },
+                }
+            })
+            .boxed()
+    }
+
+    /// Deletes every part stored for an upload, however many were written,
+    /// and returns the bytes freed.
+    pub async fn purge_upload(&self, upload_id: &str) -> Result<u64> {
+        self.hashes.lock().expect("hash map poisoned").remove(upload_id);
+        let parts: Vec<_> = self.bucket.list(&format!("uploads/{upload_id}")).try_collect().await?;
+        let mut freed = 0;
+        for (_, meta) in parts {
+            self.bucket.delete_if_exists(&meta.location).await?;
+            freed += meta.size;
+        }
+        Ok(freed)
     }
 
     pub async fn discard_upload(&self, upload_id: &str, parts: i64) -> Result<()> {

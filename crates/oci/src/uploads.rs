@@ -44,7 +44,7 @@ impl Handler<'_> {
 
     async fn link(&self, digest: &Digest, size: i64) -> Result<()> {
         let link = BlobLink { digest: digest.clone(), size, media_type: None };
-        self.gantry.meta.link_blob(&self.repo.registry.id, self.repo.name.package, &link).await?;
+        self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
         Ok(())
     }
 
@@ -67,8 +67,12 @@ impl Handler<'_> {
         let Some(link) = self.gantry.meta.package_blob(&package.id, digest).await? else {
             return Ok(false);
         };
-        self.gantry.meta.link_blob(&self.repo.registry.id, self.repo.name.package, &link).await?;
-        Ok(true)
+        // A blob collected since the source linked it is uploaded instead.
+        match self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await {
+            Ok(_) => Ok(true),
+            Err(gantry_core::Error::Conflict(_)) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// `POST /blobs/uploads/`: mounts with `mount`+`from`, stores the body in
