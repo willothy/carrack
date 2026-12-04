@@ -292,6 +292,18 @@ impl MetaStore for TursoMeta {
         .await
     }
 
+    async fn package_by_folded_name(&self, registry_id: &str, name: &str) -> Result<Option<Package>> {
+        self.read_one(
+            &format!(
+                "SELECT {} FROM packages WHERE registry_id = ? AND replace(lower(name), '-', '_') = replace(lower(?), '-', '_')",
+                rows::PACKAGE_COLS
+            ),
+            params![registry_id, name],
+            rows::package,
+        )
+        .await
+    }
+
     async fn list_packages(&self, registry_id: &str, after: Option<&str>, limit: usize) -> Result<Vec<Package>> {
         self.read_all(
             &format!(
@@ -731,6 +743,20 @@ mod tests {
             ["registry.create", "version.publish", "version.publish", "version.delete"]
         );
         assert!(verify_events(&events, GENESIS_HASH.to_owned()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn folded_package_names() {
+        let (_dir, meta, org, registry) = setup().await;
+        let mut crate_publish = publish(&registry, "1.0.0", &Digest::sha256(b"c"), &[]);
+        crate_publish.package_name = "Serde_Json-Ext".into();
+        meta.publish(&crate_publish, &audit(Some(&org.id), "version.publish")).await.unwrap();
+        for name in ["serde-json-ext", "SERDE_JSON_EXT", "Serde_Json-Ext"] {
+            let found = meta.package_by_folded_name(&registry.id, name).await.unwrap().unwrap();
+            assert_eq!(found.name, "Serde_Json-Ext");
+        }
+        assert!(meta.package_by_folded_name(&registry.id, "serde-json").await.unwrap().is_none());
+        assert!(meta.package_by_folded_name(&registry.id, "serde%json%ext").await.unwrap().is_none());
     }
 
     #[tokio::test]
