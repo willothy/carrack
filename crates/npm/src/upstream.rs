@@ -102,9 +102,14 @@ impl Handler<'_> {
         Ok(with_status(axum::Json(tags).into_response(), document.status))
     }
 
-    /// Fetches a tarball the cache does not have yet.
+    /// Fetches a tarball the cache does not have yet, finding it in whichever
+    /// form of the packument is cached (npm 11 installs read the full one).
     pub(crate) async fn proxy_tarball(&self, name: &str, version: &str) -> Result<Response> {
-        let document = self.upstream_packument(name, true).await?.ok_or_else(|| NpmError::not_found(name))?;
+        let meta = &self.gantry.meta;
+        let abbreviated =
+            meta.upstream_entry(&self.registry.id, &format!("packuments/abbreviated/{name}")).await?.is_some()
+                || meta.upstream_entry(&self.registry.id, &format!("packuments/full/{name}")).await?.is_none();
+        let document = self.upstream_packument(name, abbreviated).await?.ok_or_else(|| NpmError::not_found(name))?;
         let packument: Value = serde_json::from_slice(&document.body)
             .map_err(|err| Error::upstream(format!("the packument of {name} is not JSON: {err}")))?;
         let mut manifest = packument
