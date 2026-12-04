@@ -8,7 +8,7 @@ use turso::Connection;
 use super::{
     BucketLog, create_state_table,
     format::{Body, Segment, Snapshot},
-    get, list, log_err, put_new, segment_key, snapshot_key, state_upsert,
+    get, list, log_err, put_new, read_database, segment_key, snapshot_key, state_upsert,
     tables::{RowWriter, load_snapshot, read_snapshot, schema_version},
 };
 use crate::{rows::db_err, store::apply_migrations};
@@ -57,6 +57,9 @@ async fn restore_once(path: &str, bucket: &Bucket) -> Result<Outcome> {
     let Some(generation) = logs.keys().chain(snaps.keys()).max().copied() else { return Ok(Outcome::Empty) };
     let Some(base) = snaps.get(&generation).and_then(|s| s.last().copied()) else {
         return Err(Error::Database(format!("metadata log generation {generation} has segments but no snapshot")));
+    };
+    let Some(database) = read_database(bucket).await? else {
+        return Err(Error::Database("the metadata log has no database id".into()));
     };
 
     let building = sibling(path, ".restore");
@@ -127,6 +130,7 @@ async fn restore_once(path: &str, bucket: &Bucket) -> Result<Outcome> {
 
     if !sealed {
         let after: Vec<u64> = logs.get(&generation).map(|s| s.range(seq + 2..).copied().collect()).unwrap_or_default();
+        let tip = after.last().copied().unwrap_or(seq);
         if !after.is_empty() {
             let newest = list(bucket, "snap").await?.get(&generation).and_then(|s| s.last().copied());
             if newest > Some(base) {
@@ -139,15 +143,15 @@ async fn restore_once(path: &str, bucket: &Bucket) -> Result<Outcome> {
                 "metadata log segment is missing: restored up to the gap; the segments after it are not applied"
             );
         }
-        // Seal the generation where this restore stopped, so a writer still
-        // on it is fenced at its next write.
+        // Seal the generation after its last segment, even past a gap, so a
+        // writer still on it is fenced at its next write.
         let seal = Segment {
             generation,
-            seq: seq + 1,
+            seq: tip + 1,
             schema_version: schema_version(&conn).await?,
             body: Body::Seal { next_generation: generation + 1 },
         };
-        match put_new(bucket, &segment_key(generation, seq + 1), seal.encode()).await {
+        match put_new(bucket, &segment_key(generation, tip + 1), seal.encode()).await {
             Ok(()) => {}
             Err(object_store::Error::AlreadyExists { .. }) => return Ok(Outcome::Raced),
             Err(err) => return Err(log_err("sealing the restored metadata log generation", err)),
@@ -156,7 +160,7 @@ async fn restore_once(path: &str, bucket: &Bucket) -> Result<Outcome> {
 
     let next = generation + 1;
     create_state_table(&conn).await?;
-    let (sql, params) = state_upsert(next, 0);
+    let (sql, params) = state_upsert(&database, next, 0);
     conn.execute(&sql, params).await.map_err(db_err)?;
     conn.execute("BEGIN", ()).await.map_err(db_err)?;
     let snapshot = read_snapshot(&conn, next, 0, schema_version(&conn).await?).await;

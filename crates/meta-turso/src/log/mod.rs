@@ -9,6 +9,8 @@
 //!   second writer: two writers cannot both create segment `n`.
 //! - `snap/<generation>/<seq>.snap`: every logged table after segment `seq`.
 //!   Each generation starts with snapshot 0.
+//! - `database`: the id of the database the log holds, which the local
+//!   database must match, so two databases never write one log.
 //!
 //! An empty data directory restores from the newest generation's newest
 //! snapshot plus its later segments, seals that generation (a seal segment
@@ -37,9 +39,10 @@ use self::{
 };
 use crate::{rows::db_err, store::query};
 
-/// The local table holding this database's generation and last shipped
-/// segment. It is not logged.
+/// The local table holding this database's id, generation, and last
+/// shipped segment. It is not logged.
 pub(crate) const STATE_TABLE: &str = "gantry_meta_log";
+const DATABASE_KEY: &str = "database";
 /// Snapshot early when this many segment bytes accumulated since the last.
 const SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 const CDC_ON: &str = "PRAGMA capture_data_changes_conn('full')";
@@ -178,8 +181,8 @@ async fn uncaptured(conn: &Connection, statements: &[(&str, Vec<turso::Value>)])
 pub(crate) async fn create_state_table(conn: &Connection) -> Result<()> {
     conn.execute(
         &format!(
-            "CREATE TABLE IF NOT EXISTS {STATE_TABLE} \
-             (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, seq INTEGER NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS {STATE_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1), \
+             database TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL)"
         ),
         (),
     )
@@ -188,19 +191,39 @@ pub(crate) async fn create_state_table(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn read_state(conn: &Connection) -> Result<Option<(u64, u64)>> {
-    let rows = query(conn, &format!("SELECT generation, seq FROM {STATE_TABLE} WHERE id = 1"), vec![]).await?;
-    match rows.first() {
-        Some(row) => Ok(Some((row.get::<i64>(0).map_err(db_err)? as u64, row.get::<i64>(1).map_err(db_err)? as u64))),
+/// Where the local database stands in its log.
+pub(crate) struct Local {
+    database: String,
+    generation: u64,
+    seq: u64,
+}
+
+pub(crate) async fn read_state(conn: &Connection) -> Result<Option<Local>> {
+    let sql = format!("SELECT database, generation, seq FROM {STATE_TABLE} WHERE id = 1");
+    match query(conn, &sql, vec![]).await?.first() {
+        Some(row) => Ok(Some(Local {
+            database: row.get(0).map_err(db_err)?,
+            generation: row.get::<i64>(1).map_err(db_err)? as u64,
+            seq: row.get::<i64>(2).map_err(db_err)? as u64,
+        })),
         None => Ok(None),
     }
 }
 
-fn state_upsert(generation: u64, seq: u64) -> (String, Vec<turso::Value>) {
+fn state_upsert(database: &str, generation: u64, seq: u64) -> (String, Vec<turso::Value>) {
     (
-        format!("INSERT OR REPLACE INTO {STATE_TABLE} (id, generation, seq) VALUES (1, ?, ?)"),
-        vec![turso::Value::Integer(generation as i64), turso::Value::Integer(seq as i64)],
+        format!("INSERT OR REPLACE INTO {STATE_TABLE} (id, database, generation, seq) VALUES (1, ?, ?, ?)"),
+        vec![database.into(), turso::Value::Integer(generation as i64), turso::Value::Integer(seq as i64)],
     )
+}
+
+/// The id of the database the log holds, if it holds one.
+async fn read_database(bucket: &Bucket) -> Result<Option<String>> {
+    match get(bucket, DATABASE_KEY).await {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).trim().to_owned())),
+        Err(object_store::Error::NotFound { .. }) => Ok(None),
+        Err(err) => Err(log_err("reading the metadata log's database id", err)),
+    }
 }
 
 impl Log {
@@ -292,10 +315,13 @@ impl Log {
             state.bytes_since_snapshot += size;
             seq - state.snapshot_seq >= self.snapshot_every || state.bytes_since_snapshot >= SNAPSHOT_BYTES
         };
-        let (sql, params) = state_upsert(generation, seq);
+        let update = format!("UPDATE {STATE_TABLE} SET seq = ? WHERE id = 1");
         uncaptured(
             conn,
-            &[("DELETE FROM turso_cdc WHERE change_id <= ?", vec![covered.into()]), (sql.as_str(), params)],
+            &[
+                ("DELETE FROM turso_cdc WHERE change_id <= ?", vec![covered.into()]),
+                (update.as_str(), vec![turso::Value::Integer(seq as i64)]),
+            ],
         )
         .await?;
         if snapshot_due {
@@ -309,26 +335,43 @@ impl Log {
 
     /// Checks the local database against the bucket on startup and ships
     /// what a crash left unshipped. `local` is the state table's row.
-    pub(crate) async fn reconcile(&self, conn: &Connection, local: Option<(u64, u64)>) -> Result<()> {
+    pub(crate) async fn reconcile(&self, conn: &Connection, local: Option<Local>) -> Result<()> {
         let logs = list(&self.bucket, "log").await?;
         let snaps = list(&self.bucket, "snap").await?;
         let newest = logs.keys().chain(snaps.keys()).max().copied();
-        let Some((generation, seq)) = local else {
-            if let Some(newest) = newest {
-                return Err(Error::Database(format!(
-                    "the metadata log already holds a database (generation {newest}) that this data directory did \
-                     not write; remove meta.db to restore from the log, or point GANTRY_META_LOG elsewhere"
-                )));
+        let database = read_database(&self.bucket).await?;
+        let Some(Local { database: ours, generation, seq }) = local else {
+            if newest.is_some() || database.is_some() {
+                return Err(Error::Database(
+                    "the metadata log already holds a database that this data directory did not write; remove \
+                     meta.db to restore from the log, or point GANTRY_META_LOG elsewhere"
+                        .into(),
+                ));
             }
-            return self.start_generation(conn, 1).await;
+            return self.start_generation(conn, &gantry_core::model::new_id(), 1).await;
         };
+        if let Some(theirs) = database.as_ref().filter(|theirs| **theirs != ours) {
+            return Err(Error::Database(format!(
+                "the metadata log holds database {theirs}, not this data directory's {ours}; is GANTRY_META_LOG \
+                 pointing at the right bucket?"
+            )));
+        }
         let Some(newest) = newest else {
             tracing::warn!(
                 generation = generation + 1,
                 "the metadata log is empty; starting it from the local database"
             );
-            return self.start_generation(conn, generation + 1).await;
+            return self.start_generation(conn, &ours, generation + 1).await;
         };
+        if database.is_none()
+            || newest < generation
+            || !(logs.contains_key(&generation) || snaps.contains_key(&generation))
+        {
+            return Err(Error::Database(format!(
+                "the metadata log does not hold this database's generation {generation} (its newest is {newest}); \
+                 is GANTRY_META_LOG pointing at the right bucket?"
+            )));
+        }
         let superseded = |by: String| {
             Error::Database(format!(
                 "this data directory's metadata (generation {generation}, segment {seq}) was superseded: {by}. \
@@ -337,12 +380,6 @@ impl Log {
         };
         if newest > generation {
             return Err(superseded(format!("the log continued in generation {newest}")));
-        }
-        if newest < generation || !(logs.contains_key(&generation) || snaps.contains_key(&generation)) {
-            return Err(Error::Database(format!(
-                "the metadata log does not hold this database's generation {generation} (its newest is {newest}); \
-                 is GANTRY_META_LOG pointing at the right bucket?"
-            )));
         }
         let snapshot_seq = snaps.get(&generation).and_then(|s| s.last().copied()).unwrap_or(0);
         if snapshot_seq > seq {
@@ -359,8 +396,17 @@ impl Log {
     }
 
     /// Makes the local database the base of `generation`: snapshot 0.
-    async fn start_generation(&self, conn: &Connection, generation: u64) -> Result<()> {
-        let (sql, params) = state_upsert(generation, 0);
+    async fn start_generation(&self, conn: &Connection, database: &str, generation: u64) -> Result<()> {
+        match put_new(&self.bucket, DATABASE_KEY, database.as_bytes().to_vec()).await {
+            Ok(()) | Err(object_store::Error::AlreadyExists { .. }) => {}
+            Err(err) => return Err(log_err("writing the metadata log's database id", err)),
+        }
+        if read_database(&self.bucket).await?.as_deref() != Some(database) {
+            return Err(Error::Database(
+                "another database started a metadata log in this bucket at the same time".into(),
+            ));
+        }
+        let (sql, params) = state_upsert(database, generation, 0);
         uncaptured(conn, &[("DELETE FROM turso_cdc", vec![]), (sql.as_str(), params)]).await?;
         conn.execute("BEGIN", ()).await.map_err(db_err)?;
         let snapshot = read_snapshot(conn, generation, 0, schema_version(conn).await?).await;
