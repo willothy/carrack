@@ -9,6 +9,7 @@
 //! Postgres cases pass without running and say so on stderr.
 
 mod audit;
+pub mod faulty;
 pub mod fixtures;
 mod gc;
 mod identity;

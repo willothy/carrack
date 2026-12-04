@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
 gantry-core.workspace = true
