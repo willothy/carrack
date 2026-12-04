@@ -28,7 +28,9 @@ export default defineConfig({
   use: { trace: 'retain-on-failure' },
   projects: [
     { name: 'self-hosted', testIgnore: /cloud/, use: { ...devices['Desktop Chrome'], baseURL } },
-    { name: 'cloud', testMatch: /cloud.*\.spec\.ts/, use: { ...devices['Desktop Chrome'], baseURL: `http://app.localhost:${cloudPort}` } },
+    // The cloud screenshots need the stand-in's seed untouched, so they run before the cloud tests change it.
+    { name: 'cloud-screenshots', testMatch: /cloud-screenshots\.spec\.ts/, use: { ...devices['Desktop Chrome'] } },
+    { name: 'cloud', testMatch: /cloud\.spec\.ts/, dependencies: ['cloud-screenshots'], use: { ...devices['Desktop Chrome'] } },
   ],
   webServer: [
     ...(process.env.PLAYWRIGHT_BASE_URL
