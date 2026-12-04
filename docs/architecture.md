@@ -1,7 +1,8 @@
 # Architecture
 
 Gantry is one Rust binary that serves several registry protocols over a shared package model. Blob content
-lives in object storage; transactional metadata lives in an embedded Turso database.
+lives in object storage; transactional metadata lives in an embedded Turso database (optionally synced to Turso
+Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
@@ -13,11 +14,12 @@ flowchart LR
     formats[Format routers: OCI, npm, cargo] --> core
     api --> core[gantry-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
-    core --> meta[(Turso metadata)]
+    core --> meta[(Metadata: Turso or Postgres)]
     core --> blobs[Blob store]
   end
   signin --> idp[(OIDC providers)]
   blobs --> bucket[(Object storage)]
+  meta -.-> cloud[(Turso Cloud, when synced)]
 ```
 
 ## Crates
@@ -25,7 +27,9 @@ flowchart LR
 | Crate | Role |
 | --- | --- |
 | `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
-| `gantry-meta-turso` | `MetaStore` on embedded Turso |
+| `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally synced to Turso Cloud |
+| `gantry-meta-postgres` | `MetaStore` on Postgres, for several replicas |
+| `gantry-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
 | `gantry-oci` | OCI Distribution v1.1 |
 | `gantry-npm` | The npm registry protocol |
 | `gantry-cargo` | Cargo sparse registry and web API |
@@ -166,13 +170,67 @@ registry's `retention/run`.
 
 ## Metadata durability
 
-For now the metadata database is a local file in `GANTRY_DATA_DIR`, so that directory needs a persistent
-volume. Blobs are written to the bucket before the metadata that references them, so losing the database
-never corrupts blob storage, but it does lose the package index.
+Blobs are written to the bucket before the metadata that references them, so losing metadata never corrupts
+blob storage, but it does lose the package index. Three backends trade operational weight for durability:
 
-Planned, with the storage backends phase: Turso Cloud sync (Turso Cloud keeps databases on S3), shipping
-Turso's change log to the bucket for self-hosted deployments, and a Postgres `MetaStore` for multi-replica
-deployments.
+| Backend | Select with | Durable when | Replicas |
+| --- | --- | --- | --- |
+| Embedded Turso | default; `GANTRY_DATA_DIR/meta.db` | the data volume survives | one |
+| Embedded Turso synced to Turso Cloud | `GANTRY_TURSO_DATABASE_URL` (or `TURSO_DATABASE_URL`) and `GANTRY_TURSO_AUTH_TOKEN` (or `TURSO_AUTH_TOKEN`) | each write is acknowledged | one writer |
+| Postgres | `GANTRY_DATABASE_URL=postgres://...` | Postgres commits (its own replication and backups) | many |
+
+Every backend implements the whole `MetaStore` trait and runs one behavioral suite (`crates/meta-tests`):
+publish, tag, and cascade semantics, audit chain order and verification (including concurrent appends),
+tokens, identity, single-use SSO states and codes, trust policies, folded crate names, byte-order listings,
+and the garbage-collection contract with its races (claims against links, publishes, and touches; conditional
+deletes against re-tags; lease contention). A new backend adds one `suite!` line.
+
+### Turso Cloud sync
+
+The embedded database becomes a replica of a Turso Cloud database through the `turso` crate's sync engine,
+which tracks row changes with CDC and pushes them as logical statements in one remote transaction.
+
+- **Writes.** Every write transaction commits locally, then pushes before it returns, still holding the write
+  lock, so the order on the remote is the commit order. A request is acknowledged only after Turso Cloud has
+  its change. If the push fails the request fails, but the change stays committed locally (and visible to
+  reads on this replica) and goes out with the next successful push. A failed request can therefore have
+  taken effect, the same as a timeout against any database; publishes and other writes are idempotent or
+  report a conflict when retried.
+- **Startup.** With an empty or missing `meta.db` the replica first downloads the remote database
+  (`bootstrap_if_empty`), so losing the volume loses nothing that was acknowledged. With an existing file it
+  pushes anything a crash left unpushed, then pulls, and refuses to start if Turso Cloud is unreachable.
+- **One writer.** Nothing is pulled after startup and nothing fences a second writer. Two Gantry replicas
+  pushing to one database would interleave row changes (last write wins per row) and fork audit chains. Run
+  exactly one replica per Turso Cloud database (a `Recreate` deployment strategy, not `RollingUpdate`); use
+  Postgres for more than one.
+- **Cost.** One HTTPS round trip per write transaction. Reads stay local.
+
+The sync engine and its protocol are tested against `tursodb --sync-server` (the CLI's local sync server; CI
+downloads the 0.8.4 release), including restoring a replica onto an empty disk and checking that cascaded
+deletes reached the remote. Turso Cloud itself has not been exercised from CI (no credentials).
+
+### Postgres
+
+`gantry-meta-postgres` uses sqlx (pool, rustls, runtime queries, no compile-time database) and its own
+migrations, applied under an advisory lock so replicas starting together migrate once. Writes run in
+transactions at read committed, with locks where Turso relies on its single writer:
+
+- **Audit chains.** `audit_chains` holds each chain's head hash. Appending upserts the chain's row, which
+  locks it until commit, reads the head, inserts the event, and moves the head. Appends to one chain from any
+  number of replicas take turns; different orgs' chains do not contend. Sequence numbers are drawn while the
+  row is locked, so within a chain they follow commit order.
+- **Garbage collection.** `claim_blob`, `link_blob`, `touch_blob_links`, and `publish` take a transaction-scoped
+  advisory lock per digest (in sorted order, before any row lock), so a claim and a new reference to the same
+  blob never interleave. `delete_version_if_unreferenced` locks the version row before checking it; `publish`
+  share-locks the versions it reuses or refers to, so a re-tag either waits for the delete (and recreates the
+  version) or the delete sees the tag. `acquire_lease` is a single conditional upsert.
+- **Ordering.** Names, tags, slugs, and emails use the `"C"` collation so listings and `after` cursors are in
+  byte order as on Turso, whatever the database's default collation.
+
+Data does not move between backends: switching starts from an empty index.
+
+A bucket-only design for self-hosters (Turso's change log shipped to object storage) is researched but not
+built.
 
 ## Authentication and authorization
 
@@ -349,4 +407,5 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/{org}/sso`, 
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing (this phase)
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
-5. Retention and garbage collection; then upstream caching proxies, SCIM, SAML, webhooks
+5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync); then upstream caching
+   proxies, SCIM, SAML, webhooks

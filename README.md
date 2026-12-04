@@ -5,7 +5,8 @@ A package and container registry in a box: one container, backed by object stora
 
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
-from IdP groups), and CI publishes with trusted publishing. The dashboard is next; see
+from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, optionally
+synced to Turso Cloud, or in Postgres for several replicas. The dashboard is next; see
 [docs/architecture.md](docs/architecture.md).
 
 ## Run it
@@ -144,7 +145,11 @@ names, and `"enabled": false` keeps scheduled runs from applying it. Durations a
 | --- | --- | --- |
 | `GANTRY_LISTEN` | `0.0.0.0:8080` | Listen address |
 | `GANTRY_PUBLIC_URL` | `http://localhost:8080` | URL clients use; appears in auth challenges |
-| `GANTRY_DATA_DIR` | `./data` (`/data` in the image) | Local metadata database; keep it on a persistent volume |
+| `GANTRY_DATA_DIR` | `./data` (`/data` in the image) | Local metadata database; keep it on a persistent volume unless synced or on Postgres |
+| `GANTRY_DATABASE_URL` | | `postgres://user:pass@host/db`: metadata in Postgres, shared by any number of replicas |
+| `GANTRY_DATABASE_MAX_CONNECTIONS` | `16` | Postgres connections per replica |
+| `GANTRY_TURSO_DATABASE_URL` | `TURSO_DATABASE_URL` | Sync the embedded database to this Turso Cloud database; one replica only |
+| `GANTRY_TURSO_AUTH_TOKEN` | `TURSO_AUTH_TOKEN` | Turso Cloud auth token |
 | `GANTRY_STORAGE_URL` | `file://<data-dir>/objects` | `s3://`, `gs://`, `az://`, `file://`, or `memory://` |
 | `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
@@ -159,6 +164,19 @@ names, and `"enabled": false` keeps scheduled runs from applying it. Durations a
 
 Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` variables.
 
+### Where metadata lives
+
+Out of the box the package index is an embedded Turso database in `GANTRY_DATA_DIR`: back that volume up, or
+pick a durable backend.
+
+- **Turso Cloud** (`GANTRY_TURSO_DATABASE_URL`, `GANTRY_TURSO_AUTH_TOKEN`): the local file stays the working copy,
+  every write is pushed to Turso Cloud before Gantry acknowledges it, and a replacement container with an empty
+  volume restores from it. Run exactly one Gantry per database.
+- **Postgres** (`GANTRY_DATABASE_URL=postgres://...`): for several replicas behind a load balancer; durability is
+  your Postgres's.
+
+See [Metadata durability](docs/architecture.md#metadata-durability) for the consistency details.
+
 ## Develop
 
 ```sh
@@ -168,6 +186,20 @@ cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
+```
+
+Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless
+pointed at a server; the scripts take `GANTRY_DATABASE_URL` to run against Postgres:
+
+```sh
+docker run -d --name gantry-pg -p 5433:5432 -e POSTGRES_PASSWORD=gantry postgres:17
+export GANTRY_TEST_POSTGRES_URL=postgres://postgres:gantry@localhost:5433/postgres
+cargo test -p gantry-meta-tests -p gantry-server        # suite and HTTP tests on Postgres
+
+tursodb --sync-server 127.0.0.1:8081 --sync-dir /tmp/turso-sync &   # tursodb 0.8.4 from the turso releases
+GANTRY_TEST_TURSO_SYNC_URL=http://127.0.0.1:8081 cargo test -p gantry-meta-tests --test turso_sync
+
+GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/oci-conformance.sh
 ```
 
 ## Dashboard
