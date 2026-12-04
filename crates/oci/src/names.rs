@@ -1,3 +1,7 @@
+use gantry_core::Digest;
+
+use crate::OciError;
+
 /// A repository name split into Gantry's namespace: the first two components
 /// pick the org and registry, the rest is the package name.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,8 +40,7 @@ fn valid_component(component: &str) -> bool {
             i += 1;
         }
         let separator = &component[start..i];
-        let ok = separator == "." || separator == "_" || separator == "__" || separator.bytes().all(|b| b == b'-');
-        if !ok {
+        if !(separator == "." || separator == "_" || separator == "__" || separator.bytes().all(|b| b == b'-')) {
             return false;
         }
     }
@@ -52,43 +55,70 @@ pub fn valid_tag(tag: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+fn digest(value: &str) -> Result<Digest, OciError> {
+    value.parse().map_err(|err: gantry_core::Error| OciError::digest_invalid(err.to_string()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reference<'a> {
+    Tag(&'a str),
+    Digest(Digest),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Route<'a> {
-    Manifest(&'a str, &'a str),
-    Blob(&'a str, &'a str),
+    Manifest(&'a str, Reference<'a>),
+    Blob(&'a str, Digest),
     StartUpload(&'a str),
     Upload(&'a str, &'a str),
     Tags(&'a str),
-    Referrers(&'a str, &'a str),
+    Referrers(&'a str, Digest),
+}
+
+impl<'a> Route<'a> {
+    pub fn name(&self) -> &'a str {
+        match self {
+            Route::Manifest(name, _)
+            | Route::Blob(name, _)
+            | Route::StartUpload(name)
+            | Route::Upload(name, _)
+            | Route::Tags(name)
+            | Route::Referrers(name, _) => name,
+        }
+    }
 }
 
 /// Parses the path after `/v2/`. Names contain slashes, so the operation is
 /// found by its suffix.
-pub fn route(path: &str) -> Option<Route<'_>> {
+pub fn route(path: &str) -> Result<Route<'_>, OciError> {
     if let Some(name) = path.strip_suffix("/tags/list") {
-        return Some(Route::Tags(name));
+        return Ok(Route::Tags(name));
     }
     if let Some(name) = path.strip_suffix("/blobs/uploads/").or_else(|| path.strip_suffix("/blobs/uploads")) {
-        return Some(Route::StartUpload(name));
+        return Ok(Route::StartUpload(name));
     }
     if let Some((name, id)) = path.rsplit_once("/blobs/uploads/") {
-        return Some(Route::Upload(name, id));
+        return Ok(Route::Upload(name, id));
     }
     if let Some((name, reference)) = path.rsplit_once("/manifests/") {
-        return Some(Route::Manifest(name, reference));
+        let reference =
+            if reference.contains(':') { Reference::Digest(digest(reference)?) } else { Reference::Tag(reference) };
+        return Ok(Route::Manifest(name, reference));
     }
-    if let Some((name, digest)) = path.rsplit_once("/blobs/") {
-        return Some(Route::Blob(name, digest));
+    if let Some((name, value)) = path.rsplit_once("/blobs/") {
+        return Ok(Route::Blob(name, digest(value)?));
     }
-    if let Some((name, digest)) = path.rsplit_once("/referrers/") {
-        return Some(Route::Referrers(name, digest));
+    if let Some((name, value)) = path.rsplit_once("/referrers/") {
+        return Ok(Route::Referrers(name, digest(value)?));
     }
-    None
+    Err(OciError::name_unknown())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const D: &str = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     #[test]
     fn names() {
@@ -112,14 +142,23 @@ mod tests {
 
     #[test]
     fn routes() {
-        assert_eq!(route("a/b/c/manifests/latest"), Some(Route::Manifest("a/b/c", "latest")));
-        assert_eq!(route("a/b/c/blobs/uploads/"), Some(Route::StartUpload("a/b/c")));
-        assert_eq!(route("a/b/c/blobs/uploads/xyz"), Some(Route::Upload("a/b/c", "xyz")));
-        assert_eq!(route("a/b/c/blobs/sha256:00"), Some(Route::Blob("a/b/c", "sha256:00")));
-        assert_eq!(route("a/b/c/tags/list"), Some(Route::Tags("a/b/c")));
-        assert_eq!(route("a/b/c/referrers/sha256:00"), Some(Route::Referrers("a/b/c", "sha256:00")));
-        assert_eq!(route("a/b/manifests/x/manifests/y"), Some(Route::Manifest("a/b/manifests/x", "y")));
-        assert_eq!(route("a/b/c"), None);
+        let d: Digest = D.parse().unwrap();
+        assert_eq!(route("a/b/c/manifests/latest").unwrap(), Route::Manifest("a/b/c", Reference::Tag("latest")));
+        assert_eq!(
+            route(&format!("a/b/c/manifests/{D}")).unwrap(),
+            Route::Manifest("a/b/c", Reference::Digest(d.clone()))
+        );
+        assert_eq!(route("a/b/c/blobs/uploads/").unwrap(), Route::StartUpload("a/b/c"));
+        assert_eq!(route("a/b/c/blobs/uploads/xyz").unwrap(), Route::Upload("a/b/c", "xyz"));
+        assert_eq!(route(&format!("a/b/c/blobs/{D}")).unwrap(), Route::Blob("a/b/c", d.clone()));
+        assert_eq!(route("a/b/c/tags/list").unwrap(), Route::Tags("a/b/c"));
+        assert_eq!(route(&format!("a/b/c/referrers/{D}")).unwrap(), Route::Referrers("a/b/c", d));
+        assert_eq!(
+            route("a/b/manifests/x/manifests/y").unwrap(),
+            Route::Manifest("a/b/manifests/x", Reference::Tag("y"))
+        );
+        assert_eq!(route("a/b/c/blobs/sha256:00").unwrap_err().code, "DIGEST_INVALID");
+        assert_eq!(route("a/b/c").unwrap_err().code, "NAME_UNKNOWN");
     }
 
     #[test]

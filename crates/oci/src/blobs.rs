@@ -1,0 +1,76 @@
+use std::ops::Range;
+
+use axum::{
+    body::Body,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use gantry_core::Digest;
+use serde_json::json;
+
+use crate::{Handler, OciError, Result};
+
+/// Parses `bytes=start-end` (inclusive) into an exclusive range within `size`.
+fn parse_range(value: &str, size: u64) -> Option<Range<u64>> {
+    let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let start: u64 = start.parse().ok()?;
+    let last = size.checked_sub(1)?;
+    let end = if end.is_empty() { last } else { end.parse::<u64>().ok()?.min(last) };
+    (start <= end).then_some(start..end + 1)
+}
+
+impl Handler<'_> {
+    pub(crate) async fn get_blob(&self, digest: &Digest, head: bool) -> Result<Response> {
+        let package = self.package().await?.ok_or_else(OciError::blob_unknown)?;
+        let link = self.gantry.meta.package_blob(&package.id, digest).await?.ok_or_else(OciError::blob_unknown)?;
+        let size = link.size as u64;
+        let response = Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header("docker-content-digest", digest.as_str());
+        if head {
+            return Ok(response.header(header::CONTENT_LENGTH, size).body(Body::empty()).expect("valid response"));
+        }
+        let range = self.headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, size));
+        let read = self.gantry.blobs.get(digest, range.clone()).await.map_err(|err| match err {
+            gantry_core::Error::NotFound(_) => OciError::blob_unknown(),
+            err => err.into(),
+        })?;
+        let response = match range {
+            Some(_) => response.status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {}-{}/{}", read.range.start, read.range.end - 1, read.size),
+            ),
+            None => response.status(StatusCode::OK),
+        };
+        Ok(response
+            .header(header::CONTENT_LENGTH, read.range.end - read.range.start)
+            .body(Body::from_stream(read.stream))
+            .expect("valid response"))
+    }
+
+    /// Unlinks the blob from this repository; the content stays for others.
+    pub(crate) async fn delete_blob(&self, digest: &Digest) -> Result<Response> {
+        let package = self.package().await?.ok_or_else(OciError::blob_unknown)?;
+        let audit = self.audit("blob.delete", &format!("@{digest}"), json!({}));
+        if !self.gantry.meta.unlink_blob(&package.id, digest, &audit).await? {
+            return Err(OciError::blob_unknown());
+        }
+        Ok(StatusCode::ACCEPTED.into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-4", 10), Some(0..5));
+        assert_eq!(parse_range("bytes=5-", 10), Some(5..10));
+        assert_eq!(parse_range("bytes=5-100", 10), Some(5..10));
+        assert_eq!(parse_range("bytes=7-3", 10), None);
+        assert_eq!(parse_range("bytes=0-0", 0), None);
+        assert_eq!(parse_range("items=0-1", 10), None);
+    }
+}
