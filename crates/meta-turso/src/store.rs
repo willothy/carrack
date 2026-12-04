@@ -1,6 +1,6 @@
 use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use async_trait::async_trait;
@@ -27,12 +27,10 @@ const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_init.s
 const READERS: usize = 4;
 
 pub struct TursoMeta {
-    path: PathBuf,
     _db: turso::Database,
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
-    generation: AtomicU64,
 }
 
 async fn all(conn: &Connection, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
@@ -60,13 +58,11 @@ fn to_json(value: &impl serde::Serialize) -> String {
 /// transaction dropped without `commit` is rolled back by the next `begin`.
 struct WriteTx<'a> {
     conn: MutexGuard<'a, Connection>,
-    generation: &'a AtomicU64,
 }
 
 impl WriteTx<'_> {
     async fn commit(self) -> Result<()> {
         exec(&self.conn, "COMMIT", vec![]).await?;
-        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 }
@@ -152,52 +148,9 @@ impl TursoMeta {
             exec(&reader, "PRAGMA foreign_keys = ON", vec![]).await?;
             readers.push(Mutex::new(reader));
         }
-        let meta = Self {
-            path,
-            _db: db,
-            writer: Mutex::new(writer),
-            readers,
-            next_reader: AtomicUsize::new(0),
-            generation: AtomicU64::new(0),
-        };
+        let meta = Self { _db: db, writer: Mutex::new(writer), readers, next_reader: AtomicUsize::new(0) };
         meta.migrate().await?;
         Ok(meta)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Increments after every committed write; replication uses it to skip
-    /// snapshots when nothing changed.
-    pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-
-    /// Writes a consistent copy of the database to `dest`. Holding the write
-    /// connection blocks writers while the WAL is checkpointed into the main
-    /// file, which is then copied. (`VACUUM INTO` would avoid blocking, but
-    /// in turso 0.8 it fails on the async I/O path.)
-    pub async fn snapshot_to(&self, dest: &Path) -> Result<()> {
-        let conn = self.writer.lock().await;
-        if !conn.is_autocommit().map_err(db_err)? {
-            exec(&conn, "ROLLBACK", vec![]).await?;
-        }
-        for attempt in 0.. {
-            let row = one(&conn, "PRAGMA wal_checkpoint(TRUNCATE)", vec![]).await?;
-            let busy = row.map(|row| rows::int(&row, 0)).transpose()?.unwrap_or(0);
-            if busy == 0 {
-                break;
-            }
-            if attempt == 50 {
-                return Err(Error::Database("checkpoint stayed busy".to_owned()));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        tokio::fs::copy(&self.path, dest)
-            .await
-            .map_err(|e| Error::Database(format!("copying {:?} to {dest:?}: {e}", self.path)))?;
-        Ok(())
     }
 
     async fn migrate(&self) -> Result<()> {
@@ -231,7 +184,7 @@ impl TursoMeta {
             exec(&conn, "ROLLBACK", vec![]).await?;
         }
         exec(&conn, "BEGIN IMMEDIATE", vec![]).await?;
-        Ok(WriteTx { conn, generation: &self.generation })
+        Ok(WriteTx { conn })
     }
 
     async fn reader(&self) -> MutexGuard<'_, Connection> {
@@ -795,8 +748,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn referrers_blobs_and_snapshots() {
-        let (dir, meta, org, registry) = setup().await;
+    async fn referrers_and_blobs() {
+        let (_dir, meta, org, registry) = setup().await;
         let subject = Digest::sha256(b"image");
         let mut sig = publish(&registry, Digest::sha256(b"sig").as_str(), &Digest::sha256(b"sig"), &[]);
         sig.refs.push(VersionRef { kind: RefKind::Subject, digest: subject.clone() });
@@ -807,12 +760,6 @@ mod tests {
         let package = meta.link_blob(&registry.id, "app", &layer).await.unwrap();
         assert_eq!(package.id, published.package.id);
         assert!(meta.package_blob(&package.id, &layer.digest).await.unwrap().is_some());
-
-        let snapshot = dir.path().join("snap.db");
-        meta.snapshot_to(&snapshot).await.unwrap();
-        let restored = TursoMeta::open(&snapshot).await.unwrap();
-        assert_eq!(restored.org_by_slug("acme").await.unwrap().unwrap().id, org.id);
-        assert!(restored.package_blob(&package.id, &layer.digest).await.unwrap().is_some());
     }
 
     #[tokio::test]

@@ -14,7 +14,7 @@ docker build -t gantry .
 # An instance administrator token; keep it secret.
 export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm gantry token generate)
 
-docker run -p 8080:8080 \
+docker run -p 8080:8080 -v gantry-data:/data \
   -e GANTRY_BOOTSTRAP_TOKEN \
   -e GANTRY_DEFAULT_ORG=acme \
   -e GANTRY_PUBLIC_URL=https://registry.example.com \
@@ -44,11 +44,8 @@ docker push registry.example.com/acme/containers/team-api:v1
 | --- | --- | --- |
 | `GANTRY_LISTEN` | `0.0.0.0:8080` | Listen address |
 | `GANTRY_PUBLIC_URL` | `http://localhost:8080` | URL clients use; appears in auth challenges |
-| `GANTRY_DATA_DIR` | `./data` (`/data` in the image) | Local metadata database |
+| `GANTRY_DATA_DIR` | `./data` (`/data` in the image) | Local metadata database; keep it on a persistent volume |
 | `GANTRY_STORAGE_URL` | `file://<data-dir>/objects` | `s3://`, `gs://`, `az://`, `file://`, or `memory://` |
-| `GANTRY_META_REPLICATION` | `true` | Snapshot metadata to the bucket and restore it on an empty disk |
-| `GANTRY_SNAPSHOT_INTERVAL` | `30` | Seconds between snapshots when something changed |
-| `GANTRY_SNAPSHOT_RETAIN` | `48` | Snapshots kept in the bucket |
 | `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
 | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |

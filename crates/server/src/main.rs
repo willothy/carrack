@@ -1,11 +1,7 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+    sync::Arc,
 };
 
 use anyhow::{Context, bail};
@@ -19,16 +15,11 @@ use gantry_core::{
     model::{Org, new_id, validate_slug},
     service::GantryConfig,
 };
-use gantry_meta_turso::{
-    TursoMeta,
-    replicate::{Lease, Replicator, restore_if_missing},
-};
+use gantry_meta_turso::TursoMeta;
 use object_store::{
-    ObjectStore, aws::AmazonS3Builder, aws::S3ConditionalPut, azure::MicrosoftAzureBuilder,
-    gcp::GoogleCloudStorageBuilder, local::LocalFileSystem, memory::InMemory,
+    ObjectStore, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder, gcp::GoogleCloudStorageBuilder,
+    local::LocalFileSystem, memory::InMemory,
 };
-use tokio::sync::Mutex;
-use tokio_util::sync::CancellationToken;
 use url::Url;
 
 #[derive(Parser)]
@@ -67,21 +58,12 @@ struct ServeArgs {
     /// Local directory for the metadata database.
     #[arg(long, env = "GANTRY_DATA_DIR", default_value = "./data")]
     data_dir: PathBuf,
-    /// Where blobs and metadata snapshots live: s3://bucket/prefix,
+    /// Where blobs live: s3://bucket/prefix,
     /// gs://bucket/prefix, az://container/prefix, file:///path, or memory://.
     /// Defaults to <data-dir>/objects on local disk. Cloud credentials come
     /// from the usual AWS_*, GOOGLE_*, or AZURE_* variables.
     #[arg(long, env = "GANTRY_STORAGE_URL")]
     storage_url: Option<String>,
-    /// Ship metadata snapshots to the storage bucket and restore them on an empty disk.
-    #[arg(long, env = "GANTRY_META_REPLICATION", default_value_t = true, action = clap::ArgAction::Set)]
-    meta_replication: bool,
-    /// Seconds between metadata snapshots when something changed.
-    #[arg(long, env = "GANTRY_SNAPSHOT_INTERVAL", default_value_t = 30)]
-    snapshot_interval: u64,
-    /// Metadata snapshots to keep in the bucket.
-    #[arg(long, env = "GANTRY_SNAPSHOT_RETAIN", default_value_t = 48)]
-    snapshot_retain: usize,
     /// An instance administrator token from `gantry token generate`.
     #[arg(long, env = "GANTRY_BOOTSTRAP_TOKEN", hide_env_values = true)]
     bootstrap_token: Option<String>,
@@ -129,9 +111,7 @@ fn open_bucket(url: &str) -> anyhow::Result<Bucket> {
             return Ok(Bucket::new(Arc::new(LocalFileSystem::new_with_prefix(parsed.path())?), ""));
         }
         "memory" => Arc::new(InMemory::new()),
-        "s3" | "s3a" => Arc::new(
-            AmazonS3Builder::from_env().with_url(url).with_conditional_put(S3ConditionalPut::ETagMatch).build()?,
-        ),
+        "s3" | "s3a" => Arc::new(AmazonS3Builder::from_env().with_url(url).build()?),
         "gs" => Arc::new(GoogleCloudStorageBuilder::from_env().with_url(url).build()?),
         "az" | "azure" | "abfs" | "abfss" => Arc::new(MicrosoftAzureBuilder::from_env().with_url(url).build()?),
         other => bail!("unsupported storage scheme {other:?}"),
@@ -159,7 +139,7 @@ async fn ensure_org(meta: &dyn MetaStore, slug: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn shutdown_signal(shutdown: CancellationToken) {
+async fn shutdown_signal() {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]
     let terminate = async {
@@ -173,10 +153,8 @@ async fn shutdown_signal(shutdown: CancellationToken) {
     tokio::select! {
         _ = ctrl_c => {}
         _ = terminate => {}
-        _ = shutdown.cancelled() => return,
     }
     tracing::info!("shutting down");
-    shutdown.cancel();
 }
 
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
@@ -189,24 +167,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         }
     };
     let bucket = open_bucket(&storage_url)?;
-    let db_path = args.data_dir.join("meta.db");
-    let shutdown = CancellationToken::new();
-    let lease_lost = Arc::new(AtomicBool::new(false));
-
-    let lease = if args.meta_replication {
-        let holder = format!("{}-{}", std::env::var("HOSTNAME").unwrap_or_else(|_| "gantry".into()), new_id());
-        let lease = Lease::acquire(bucket.clone(), holder, Duration::from_secs(30)).await?;
-        if restore_if_missing(&bucket, &db_path).await? {
-            tracing::info!(path = %db_path.display(), "metadata restored from bucket");
-        }
-        lease
-    } else {
-        None
-    };
-
-    let meta = Arc::new(TursoMeta::open(&db_path).await?);
+    let meta = Arc::new(TursoMeta::open(args.data_dir.join("meta.db")).await?);
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let gantry = Arc::new(Gantry::new(meta.clone(), BlobStore::new(bucket.clone()), config).await?);
+    let gantry = Arc::new(Gantry::new(meta, BlobStore::new(bucket), config).await?);
     if let Some(token) = &args.bootstrap_token {
         gantry.ensure_bootstrap_token(token).await?;
     }
@@ -214,75 +177,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         ensure_org(gantry.meta.as_ref(), org).await?;
     }
 
-    let lease = lease.map(|lease| Arc::new(Mutex::new(Some(lease))));
-    if let Some(lease) = lease.clone() {
-        let (shutdown, lease_lost) = (shutdown.clone(), lease_lost.clone());
-        tokio::spawn(async move {
-            loop {
-                let period = match lease.lock().await.as_ref() {
-                    Some(lease) => lease.ttl() / 3,
-                    None => return,
-                };
-                tokio::select! {
-                    _ = tokio::time::sleep(period) => {}
-                    _ = shutdown.cancelled() => return,
-                }
-                let mut guard = lease.lock().await;
-                let Some(held) = guard.as_mut() else { return };
-                if let Err(err) = held.renew().await {
-                    tracing::error!(error = %err, "lost the metadata lease; stopping to avoid two writers");
-                    lease_lost.store(true, Ordering::SeqCst);
-                    guard.take();
-                    shutdown.cancel();
-                    return;
-                }
-            }
-        });
-    }
-
-    let replicator = args
-        .meta_replication
-        .then(|| Arc::new(Mutex::new(Replicator::new(bucket.clone(), meta.clone(), args.snapshot_retain))));
-    if let Some(replicator) = replicator.clone() {
-        let shutdown = shutdown.clone();
-        let interval = Duration::from_secs(args.snapshot_interval.max(1));
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {}
-                    _ = shutdown.cancelled() => return,
-                }
-                if let Err(err) = replicator.lock().await.snapshot().await {
-                    tracing::error!(error = %err, "metadata snapshot failed");
-                }
-            }
-        });
-    }
-
-    tokio::spawn(shutdown_signal(shutdown.clone()));
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = %redact(&storage_url), "gantry listening");
     axum::serve(listener, gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
-
-    if lease_lost.load(Ordering::SeqCst) {
-        bail!("stopped after losing the metadata lease");
-    }
-    if let Some(replicator) = replicator {
-        match replicator.lock().await.snapshot().await {
-            Ok(Some(key)) => tracing::info!(snapshot = key, "uploaded final metadata snapshot"),
-            Ok(None) => {}
-            Err(err) => tracing::error!(error = %err, "final metadata snapshot failed"),
-        }
-    }
-    if let Some(lease) = lease
-        && let Some(lease) = lease.lock().await.take()
-        && let Err(err) = lease.release().await
-    {
-        tracing::warn!(error = %err, "failed to release the metadata lease");
-    }
     Ok(())
 }
 

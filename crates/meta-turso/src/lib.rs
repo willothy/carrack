@@ -1,10 +1,8 @@
 //! Metadata in an embedded Turso database.
 //!
-//! One connection serializes writes; a few more serve reads. Durability
-//! beyond the local disk comes from [`replicate`], which ships consistent
-//! snapshots to the bucket and restores them on an empty disk.
+//! One connection serializes writes; a few more serve reads. The database is
+//! a local file, so it needs a persistent volume.
 
-pub mod replicate;
 mod rows;
 mod store;
 

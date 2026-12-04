@@ -1,8 +1,7 @@
 # Architecture
 
 Gantry is one Rust binary that serves several registry protocols over a shared package model. Blob content
-lives in object storage; transactional metadata lives in an embedded Turso database whose snapshots are also
-shipped to object storage, so a container can be replaced with nothing but the bucket.
+lives in object storage; transactional metadata lives in an embedded Turso database.
 
 ```mermaid
 flowchart LR
@@ -15,7 +14,6 @@ flowchart LR
     core --> blobs[Blob store]
   end
   blobs --> bucket[(Object storage)]
-  meta -- snapshots --> bucket
 ```
 
 ## Crates
@@ -23,7 +21,7 @@ flowchart LR
 | Crate | Role |
 | --- | --- |
 | `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait |
-| `gantry-meta-turso` | `MetaStore` on embedded Turso; snapshot replication and the writer lease |
+| `gantry-meta-turso` | `MetaStore` on embedded Turso |
 | `gantry-oci` | OCI Distribution v1.1 |
 | `gantry-server` | The `gantry` binary, configuration, and the `/api/v1` management API |
 
@@ -50,24 +48,16 @@ New formats (`gantry-npm`, `gantry-cargo`) are crates implementing `Format`, add
 | --- | --- |
 | `blobs/sha256/ab/abcd…` | Blob content |
 | `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized |
-| `meta/snapshots/<millis>.db` | Metadata database snapshots |
-| `meta/snapshots/LATEST` | Key of the newest snapshot |
-| `meta/lease.json` | The writer lease |
 
 ## Metadata durability
 
-The metadata database is a local file. Every `GANTRY_SNAPSHOT_INTERVAL` seconds, if anything was written, a
-consistent copy is uploaded and `LATEST` moves to it; a graceful shutdown takes a final snapshot. On start,
-if the local file is missing, the newest snapshot is restored. A crash therefore loses at most one interval of
-metadata; blobs are never at risk because they are written before the metadata that references them.
+For now the metadata database is a local file in `GANTRY_DATA_DIR`, so that directory needs a persistent
+volume. Blobs are written to the bucket before the metadata that references them, so losing the database
+never corrupts blob storage, but it does lose the package index.
 
-A lease object in the bucket, taken and renewed with conditional writes, keeps two containers from writing
-the same metadata. A new container waits for the old lease to expire (30 s) or be released; a container that
-loses its lease shuts down. Stores without conditional updates (local disk) run without a lease.
-
-Snapshots checkpoint the WAL and copy the file while holding the write connection, because `VACUUM INTO`
-fails on turso 0.8's async I/O path. Planned: ship Turso's change log continuously (closing the loss window),
-Turso Cloud sync, and a Postgres `MetaStore` for multi-replica deployments.
+Planned, with the storage backends phase: Turso Cloud sync (Turso Cloud keeps databases on S3), shipping
+Turso's change log to the bucket for self-hosted deployments, and a Postgres `MetaStore` for multi-replica
+deployments.
 
 ## Authentication and authorization
 
