@@ -150,7 +150,7 @@ curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/
 curl https://registry.example.com/api/v1/orgs/acme/registries/containers/signature-policy/violations \
   -H "Authorization: Bearer $GANTRY_TOKEN"
 
-cosign sign --key cosign.key registry.example.com/acme/containers/prod/api:1.4.0   # or keyless in CI
+cosign sign --key cosign.key registry.example.com/acme/containers/prod/api@sha256:…   # by digest; or keyless in CI
 ```
 
 Both cosign layouts count: v3 bundles stored as OCI 1.1 referrers and legacy `sha256-<digest>.sig` tags, signed with
@@ -159,8 +159,9 @@ timestamp or inclusion proof, and timestamped). Verification is offline, against
 built into Gantry or `GANTRY_SIGNATURE_TRUSTED_ROOT` (a private or air-gapped Sigstore), and its verdict is cached
 per manifest and policy revision, so a pull costs two metadata reads. An unsigned pull gets `DENIED` naming the
 policy and an audit event (`signature.deny`, or `signature.violation` in audit mode); signatures and attestations
-stay pullable so clients can verify, and accounts that can push to the repository can read what they pushed in
-order to sign it. Pull-through caches fetch the upstream's signatures and apply their own policy. The dashboard
+of images in the repository stay pullable so clients can verify. Accounts that can push may fetch an unsigned image
+by digest in order to sign it (so sign with `cosign sign <image>@<digest>`), audited as `signature.bypass`; by tag
+they are refused like anyone. Pull-through caches fetch the upstream's signatures and apply their own policy. The dashboard
 edits the policy under the registry's settings and badges each image version. Details in
 [docs/architecture.md](docs/architecture.md#signed-images).
 

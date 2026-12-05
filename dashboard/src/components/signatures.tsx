@@ -141,8 +141,8 @@ function Editor({ registry, saved, queryKey }: { registry: Registry; saved: Sign
         }}
       >
         <p className="text-sm text-muted-foreground">
-          Require a cosign signature from a trusted key or keyless identity before a manifest is pulled. Signatures,
-          attestations, and accounts that can push stay unaffected.
+          Require a cosign signature from a trusted key or keyless identity before a manifest is pulled. Signatures
+          and attestations stay pullable; accounts that can push may fetch by digest to sign, which is audited.
         </p>
         <Field>
           <FieldLabel>Mode</FieldLabel>

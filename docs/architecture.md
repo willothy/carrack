@@ -706,15 +706,22 @@ is trusted when:
 
 - **a key** of the policy verifies it (no transparency log is required: the key is the trust), or
 - **its Fulcio certificate** names a trusted identity (the issuer extension and a subject alternative name), chains to
-  a certificate authority of the trusted root valid at the signing time, and has the code-signing usage; the
+  a certificate authority of the trusted root valid at the signing time, has the code-signing usage and the
+  digital-signature key usage, is not itself a CA, and has no critical extension Gantry does not know; the
   signature is in a transparency log the root names, proven by a signed entry timestamp (SET) or by an RFC 6962
   inclusion proof with the log's signed checkpoint, and the entry's body (`hashedrekord` or `dsse`, Rekor v1 or
   v2) records this signature by this certificate over this content; and the signing time comes from a verified SET
   or an RFC 3161 timestamp from a timestamp authority of the root (Rekor v2 entries carry no SET).
 
-An image index's signature covers the manifests it lists, so `cosign sign` of a multi-platform tag (which signs the
-index) lets docker pull the platform manifest. Not checked yet: certificate transparency SCTs embedded in Fulcio
-certificates, and Notation signatures.
+A simple-signing payload that names a `docker-reference` must name this repository (its path in Gantry, or for a
+pull-through cache its path upstream; the registry host is ignored), so a signature made for one repository does not
+admit the same digest in another. An image index's signature covers the manifests it lists, so `cosign sign` of a
+multi-platform image (which signs the index) lets docker pull the platform manifest. Key signatures need no
+transparency log or timestamp, so removing the key from the policy is how they are revoked.
+
+Not checked yet: certificate transparency SCTs embedded in Fulcio certificates; the `signingCertificate` and
+`content-type` signed attributes of RFC 3161 timestamps (the TSA's chain, timeStamping usage, message digest, and
+imprint are checked); and Notation signatures.
 
 **Trust roots, and no network.** Verification runs on what the signature carries: Gantry never calls Rekor, Fulcio,
 or a timestamp authority. Keyless identities are checked against Sigstore's public-good `trusted_root.json`, built
@@ -751,17 +758,31 @@ sequenceDiagram
   anyway). Pushing a referrer or a `sha256-<hex>.sig|.att|.sbom` tag drops the package's verdicts and verifies the
   subject at once, so the first pull after `cosign sign` is as cheap as later ones; deleting a manifest or tag, or a
   version through the API, drops them too, and deleting a version deletes its own verdict.
-- **What is refused.** Only manifest `GET`s. `HEAD` stays open so clients can resolve tags to digests; blobs, tag
-  listings, and referrers are served as before, and manifests that are themselves referrers, signatures,
-  attestations, or SBOMs (every layer of such a type) are `exempt`, so clients can fetch and verify signatures.
-  Callers that may push to the repository are not held to the policy: `cosign sign` fetches the manifest it signs.
-  A daemon that already holds a manifest (docker keeps what it pulled) does not fetch it again, so a policy decides
-  new pulls, not copies clients already have.
+- **What is refused.** Manifest `GET`s, by tag or digest, and a `GET` of a manifest's digest on the blob route. `HEAD`
+  stays open so clients can resolve tags to digests; layers, tag listings, and referrers are served as before. A
+  daemon that already holds a manifest (docker keeps what it pulled) does not fetch it again, so a policy decides new
+  pulls, not copies clients already have.
+- **Signatures stay pullable** so clients can verify them: a manifest is `exempt` only when every layer is exactly a
+  simple-signing payload, a DSSE envelope, or a Sigstore bundle (no larger than 1 MiB) that parses as one, and either
+  it is an OCI 1.1 referrer with the empty config, a signature or attestation `artifactType`, and a `subject` that is
+  a manifest of the repository, or it is cosign's legacy `.sig`/`.att` layout, with cosign's placeholder image config
+  (no OS, architecture, or settings) and documents naming a manifest of the repository. A `subject` alone, a layer
+  type that merely starts like one of those, an image config that could run, an index, and plain SBOM artifacts are
+  never exempt, so a pusher cannot pass off a runnable or extractable payload as a signature.
+- **Pushers.** Under `enforce`, a caller that may push to the repository can `GET` an unsigned manifest *by digest*,
+  because `cosign sign` fetches what it signs that way (sign with `cosign sign <image>@<digest>`); each such pull is an
+  audit event, `signature.bypass`. Pulls by tag are held to the policy whoever makes them, so a read-write deploy token
+  pulling `:latest` is refused like a read-only one.
 - **Refusals** are `403` with the OCI error `DENIED` and a message naming the manifest, the policy's registry, and
   the mode (`acme/apps/api@sha256:… is not signed: the signature policy of acme/apps (enforce mode) requires …`, or
-  `has no signature … trusts: <why the nearest signature failed>`). Each refused (`signature.deny`) or, in audit
-  mode, violating (`signature.violation`) pull is an audit event naming the verdict, at most once a minute per
-  caller, manifest, and revision so retrying clients do not flood the chain.
+  `has no signature … trusts: <why the nearest signature failed>`). Each refused (`signature.deny`), bypassed
+  (`signature.bypass`), or, in audit mode, violating (`signature.violation`) pull is an audit event naming the
+  verdict, at most once a minute per caller, manifest, and revision so retrying clients do not flood the chain. The
+  memory behind that limit holds at most 10 000 entries per replica; past that the older half is forgotten.
+- **Bounded reads.** Signature layers are read only up to 1 MiB, refused by the size the store reports before any
+  read and cut off at the limit whatever the store sends; the descriptor's declared size is never trusted. A
+  pull-through cache reads upstream manifests, referrers indexes, and signature layers the same way: by
+  `Content-Length` first, then streaming, giving up as soon as the limit (4 MiB, or 1 MiB for layers) is passed.
 - **Rolling out.** Start in `audit`; `GET .../signature-policy/violations` lists the manifests checked under the
   current revision that would be refused, and version listings carry each version's `signature` (`status`,
   `violating`, `mode`, and the verdict's details: which signature and key or identity matched, or why none did).
