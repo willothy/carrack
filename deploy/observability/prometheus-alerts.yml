@@ -22,7 +22,7 @@ groups:
 
       - alert: CarrackSlowReads
         expr: |
-          histogram_quantile(0.99, sum by (le, format) (rate(carrack_http_request_duration_seconds_bucket{method=~"GET|HEAD",format=~"oci|npm|cargo"}[10m]))) > 2
+          histogram_quantile(0.99, sum by (le, format) (rate(carrack_http_request_duration_seconds_bucket{method=~"GET|HEAD",format=~"oci|npm|cargo|maven"}[10m]))) > 2
         for: 15m
         labels: { severity: warning }
         annotations:

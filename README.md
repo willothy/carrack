@@ -1,14 +1,14 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, and cargo registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, and Maven registries with fine-grained tokens and a tamper-evident audit log.
 
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
-with the real npm and cargo CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+with the real npm and cargo CLIs, and Maven registries with mvn, Gradle, and coursier. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, or Maven Central, and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -99,6 +99,24 @@ cargo yank --registry acme my-crate --version 0.1.0
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
 
+### Maven and Gradle
+
+Create a registry with `"format": "maven"` (for example `jvm`); its URL is
+`https://registry.example.com/maven/acme/jvm`. Maven and Gradle authenticate with Basic auth: any username, and a
+Carrack token as the password (trusted publishing's short-lived tokens work the same way).
+
+```xml
+<!-- ~/.m2/settings.xml -->
+<servers><server><id>acme-jvm</id><username>ci</username><password>${env.CARRACK_TOKEN}</password></server></servers>
+<!-- pom.xml: <distributionManagement> and <repositories> name the same id and URL -->
+<repository><id>acme-jvm</id><url>https://registry.example.com/maven/acme/jvm</url></repository>
+```
+
+`mvn deploy`, `gradle publish` (`maven-publish`, Kotlin or Groovy DSL), sbt, and coursier work as with any Maven
+repository. Carrack generates `maven-metadata.xml` and every checksum (MD5, SHA-1, SHA-256, SHA-512), checks the
+checksums clients upload, keeps snapshots as timestamped builds, and refuses to overwrite a release or deploy a
+deleted release again. See [docs/formats/maven.md](docs/formats/maven.md) for client setup.
+
 ### Pull-through caches
 
 A registry with an `upstream` is a read-only cache of another registry: clients read from Carrack, Carrack fetches
@@ -112,6 +130,7 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
       "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+api '{"slug": "central", "format": "maven", "upstream": {"url": "https://repo1.maven.org/maven2"}}'
 ```
 
 - `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
@@ -127,6 +146,8 @@ api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index
   [source.crates-io]
   replace-with = "crates-io-proxy"
   ```
+- Maven: a `<mirror>` with `<mirrorOf>central</mirrorOf>` and the URL `https://registry.example.com/maven/acme/central`
+  in `settings.xml`; Gradle: `maven { url = uri("https://registry.example.com/maven/acme/central") }`.
 
 Tags, packuments, and index files are revalidated with the upstream once they are older than `ttl` (default
 `5m`); manifests by digest, layers, tarballs, and `.crate` files are fetched once, verified against their digest,

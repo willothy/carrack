@@ -184,7 +184,7 @@ dashboard:
   publicUrl: ""
   ingress:
     # With ingress.enabled: a host of its own (dashboard.example.com), or empty to serve the dashboard at / on the
-    # registry's hosts while Carrack keeps /v2, /api, /auth, /npm, /cargo, /cloud, /setup, and /healthz.
+    # registry's hosts while Carrack keeps /v2, /api, /auth, /npm, /cargo, /maven, /cloud, /setup, and /healthz.
     host: ""
     tls: []
     #  - secretName: dashboard-tls

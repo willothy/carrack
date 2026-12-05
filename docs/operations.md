@@ -90,7 +90,7 @@ livenessProbe: { httpGet: { path: /healthz, port: 9090 }, periodSeconds: 10 }
 `/metrics` serves the Prometheus text format. Labels are bounded: a route is the template that matched
 (`/v2/{name}/blobs/{digest}`, `/api/v1/orgs/{org}/tokens`), a path no route matched is `unmatched`, and no label ever
 carries an org, registry, package or image name, version, digest, token, user, or IP. `format` on HTTP series is
-the part of the server: `oci`, `npm`, `cargo`, `api`, `auth`, `setup`, `cloud`, `health`, or `other`.
+the part of the server: `oci`, `npm`, `cargo`, `maven`, `api`, `auth`, `setup`, `cloud`, `health`, or `other`.
 Histograms (`*_duration_seconds`) have buckets from 1 ms to 300 s.
 
 | Series | Type | Labels | What |
@@ -104,7 +104,7 @@ Histograms (`*_duration_seconds`) have buckets from 1 ms to 300 s.
 | `carrack_http_timeouts_total` | counter | `format` | requests cut off by `CARRACK_REQUEST_TIMEOUT` |
 | `carrack_auth_failures_total` | counter | `format` | 401s to requests that carried credentials |
 | `carrack_rate_limited_total` | counter | `format`, `limit` (`api`, `auth_failures`) | requests refused with 429 |
-| `carrack_uploads_in_flight` | gauge | `format` | uploads holding a slot: OCI blob upload requests, npm document PUTs, cargo publishes |
+| `carrack_uploads_in_flight` | gauge | `format` | uploads holding a slot: OCI blob upload requests, npm document PUTs, cargo publishes, Maven file PUTs |
 | `carrack_uploads_refused_total` | counter | `format` | uploads refused because every slot was taken |
 | `carrack_meta_query_duration_seconds` | histogram | `backend` (`turso`, `postgres`), `op` (the `MetaStore` method), `outcome` (`ok`, `error`) | metadata store calls; `error` is a database failure, not a domain answer like a conflict |
 | `carrack_storage_operation_duration_seconds` | histogram | `op` (`put`, `get`, `head`, `multipart_*`, `copy`, `rename`, `list_with_delimiter`, `get_ranges`), `outcome` (`ok`, `not_found`, `precondition`, `error`) | bucket calls (blobs, upload parts, the metadata log) |
@@ -158,7 +158,7 @@ inside a request carries the request span, `trace_id` included; with `CARRACK_LO
 | `CARRACK_API_BODY_LIMIT` | `1MiB` | bodies of `/api`, `/auth`, and `/setup`; larger ones get 413 |
 | `CARRACK_MANIFEST_BODY_LIMIT` | `4MiB` | OCI manifests and indexes pushed; 413 `SIZE_INVALID` |
 | `CARRACK_NPM_DOCUMENT_BODY_LIMIT` | `256MiB` | npm package documents (`npm publish` inlines the tarball in base64); 413 |
-| `CARRACK_UPLOAD_CONCURRENCY` | `64` | OCI blob upload requests, npm document PUTs, and cargo publishes streaming at once, per replica |
+| `CARRACK_UPLOAD_CONCURRENCY` | `64` | OCI blob upload requests, npm document PUTs, cargo publishes, and Maven file PUTs streaming at once, per replica |
 | `CARRACK_REQUEST_TIMEOUT` | `2m` | time to response headers; 503 after it |
 | `CARRACK_BODY_IDLE_TIMEOUT` | `1m` | how long a request body may send nothing; the request then fails |
 | `CARRACK_API_RATE_LIMIT` | `1200/1m` | management API requests per credential, or per client IP without one |
@@ -194,6 +194,7 @@ Refusals come in the shape each client prints, with `Retry-After` in seconds:
 | OCI | `{"errors":[{"code":"TOOMANYREQUESTS","message":"too many failed authentication attempts; retry in 3s ..."}]}` | docker prints `toomanyrequests: ...` and stops |
 | npm | `{"error":"too many failed authentication attempts; ..."}` | npm retries 429 (`fetch-retries`), then prints `npm error 429 Too Many Requests - GET ... - too many failed ...` |
 | cargo | `{"errors":[{"detail":"too many failed authentication attempts; ..."}]}` | cargo prints the detail |
+| Maven | `too many failed authentication attempts; ...` (plain text) | mvn and Gradle print the status code |
 | API, `/auth` | `{"error":{"code":"rate_limited","message":"..."}}` | |
 
 ## Verification

@@ -6,12 +6,12 @@ bucket or synced to Turso Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
-  clients[docker / npm / cargo] --> formats
+  clients[docker / npm / cargo / mvn] --> formats
   dashboard[Dashboard] --> api[Management API]
   dashboard --> signin
   ci[CI jobs] --> signin
   subgraph carrack[carrack container]
-    formats[Format routers: OCI, npm, cargo] --> core
+    formats[Format routers: OCI, npm, cargo, Maven] --> core
     api --> core[carrack-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Metadata: Turso or Postgres)]
@@ -34,6 +34,7 @@ flowchart LR
 | `carrack-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
 | `carrack-npm` | The npm registry protocol |
 | `carrack-cargo` | Cargo sparse registry and web API |
+| `carrack-maven` | The Maven 2 repository layout, for mvn, Gradle, sbt, and coursier |
 | `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `carrack-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
@@ -46,7 +47,7 @@ Formats are crates implementing `Format`, registered in `carrack_server::app`. D
 
 ## Package model
 
-- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`) and a visibility
+- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `maven`) and a visibility
   (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
   pull-through cache (below): hosted registries take publishes, caches take none.
 - A **package** is a named thing in a registry: an OCI repository, an npm package, a crate.
@@ -96,6 +97,7 @@ sequenceDiagram
 | OCI blob `HEAD`, ranged `GET`, manifests | no: served by Carrack |
 | npm tarball | yes (307) |
 | cargo `.crate` download | yes (307) |
+| Maven file (jar, POM, `.module`, `.asc`, ...) | yes (307); checksums and `maven-metadata.xml` are served by Carrack |
 | Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
 | Packuments, index files, the management API | no |
 
@@ -214,6 +216,7 @@ One policy per registry, set with `PUT /orgs/{org}/registries/{registry}/retenti
 | `keep_latest` | Keeps the newest N versions of each package |
 | `max_age` | Keeps versions younger than this |
 | `untagged_max_age` | OCI only: deletes untagged manifests older than this, whatever the other rules say |
+| `snapshot_keep_latest`, `snapshot_max_age` | Maven only: keep the newest N builds of each snapshot, and builds younger than this. In Maven registries `keep_latest` and `max_age` judge releases only, and snapshots without these rules are kept |
 | `packages` | Glob of package names the policy applies to; default all |
 | `enabled` | Whether scheduled runs apply it (default true); a manual run applies it either way |
 
@@ -1092,7 +1095,9 @@ the manifest's `integrity` and `shasum` before anything is recorded.
 ## Version tombstones
 
 npm and cargo never let a version number be published twice: a lockfile pinning `1.2.3` must always get the same
-content. So in a hosted `npm` or `cargo` registry, every version delete records a **tombstone** for the number,
+content, and neither does Maven Central for releases. So in a hosted `npm` or `cargo` registry, and for Maven
+releases (snapshots are mutable; `RegistryFormat::tombstones`), every version delete records a **tombstone** for
+the number,
 in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
 retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
 caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
@@ -1121,11 +1126,44 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 - There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
 - Search matches substrings of crate names through the name index (see "Listings, search, and sizes").
 
+## Maven mapping
+
+A `maven` registry `<org>/<registry>` is a Maven 2 repository at `/maven/<org>/<registry>/`. A package is
+`groupId:artifactId`, and a version is a release (`1.0`), one timestamped build of a snapshot
+(`1.0-20261205.123456-1`), or a non-unique snapshot (`1.0-SNAPSHOT`, as sbt deploys them). Clients `PUT` one
+file at a time, so a version has no single artifact: its `digest` is empty, its refs are its files' blobs (SHA-256,
+like every blob), its `metadata` is `{"files": {name: {size, sha256, sha1, md5, sha512, updated_at}}}`, and its
+size is their sum (`total_sizes` counts an undigested version as its refs).
+
+- **Deploys.** Each file is streamed into a blob while SHA-1, MD5, and SHA-512 are computed beside SHA-256, and
+  checked against any `X-Checksum-*` header before it becomes visible. The first file publishes the version
+  (`version.publish`); later files join it through `MetaStore::update_version`, which adds and drops refs with
+  the metadata in one transaction and refuses a blob garbage collection has claimed, as `publish` does
+  (`file.publish`, audited, not a webhook event). Edits of one version hold the lease `maven/<registry id>/<package>@<version>`,
+  so concurrent uploads keep each other's files. A release's file is never replaced (409); a snapshot's is, and
+  the old blob's ref goes with it. Checksum files clients upload are checked against the stored file and not kept.
+- **Snapshots.** Files under `1.0-SNAPSHOT/` named with a timestamp and build number belong to that build's
+  version. The tag `1.0-SNAPSHOT` moves to a build when it is created with the highest build number, so retention
+  always keeps the newest build.
+- **Metadata** is generated on each read from `list_versions` of the one package: the artifact's
+  `maven-metadata.xml` lists the version directories in Maven's order (a port of `ComparableVersion`) with
+  `latest` and `release`, and a snapshot's names its newest build and, per classifier and extension, the newest
+  file. Uploaded `maven-metadata.xml` files are accepted and ignored, so concurrent deploys cannot overwrite each
+  other's metadata. Checksums of metadata are computed over the same generated bytes.
+- **Listings** read a directory as a group, an artifact, and a version at once. A group's subgroups come from
+  probing package names in byte order, one indexed lookup per probe (`list_packages` after a cursor, limit 1),
+  skipping past each segment found, so a listing costs about two lookups per entry whatever the registry holds.
+  Artifacts, versions, and files come from their package.
+- **Auth.** Basic auth with a token as the password (any username); anonymous requests to private registries get
+  401 with `WWW-Authenticate: Basic realm="Carrack"`, since Maven and Gradle send credentials only when challenged.
+- **Retention.** Maven policies judge releases with `keep_latest` and `max_age`, and the builds of each snapshot
+  (grouped by base version) with `snapshot_keep_latest` and `snapshot_max_age`.
+
 ## Pull-through caches
 
 A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
-keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), or a cargo
-sparse index (crates.io). Access control is the same as any registry's; protocol writes (push, publish, yank,
+keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), a cargo
+sparse index (crates.io), or a Maven repository (Maven Central). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
 the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
@@ -1151,6 +1189,8 @@ What a cache keeps falls in two kinds:
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
+| Maven `maven-metadata.xml`, non-unique snapshot file | served | `GET` with `If-None-Match` |
+| Maven file | served forever | fetched, verified against the upstream's `.sha1` (or `.sha256`), cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.
