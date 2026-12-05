@@ -16,8 +16,11 @@ import { slugify, slugPattern } from '@/lib/format'
 import { beginSignIn } from '@/lib/pkce'
 import { cn } from '@/lib/utils'
 
-/** The first-administrator claim waiting for the first SSO sign-in (redeemed by `useAdminClaim`). */
-export const adminClaimKey = 'gantry.admin-claim'
+/**
+ * Where the first-administrator claim waits for the first SSO sign-in (redeemed by `useAdminClaim`): keyed by the
+ * server that issued it, so it is only ever sent back to that server.
+ */
+export const adminClaimKey = (apiUrl: string) => `gantry.admin-claim:${new URL(apiUrl).origin}`
 
 /**
  * First-run setup of a self-hosted server, from the dashboard: the one-time setup token from the server's log, the
@@ -131,7 +134,7 @@ function TokenStep({ onDone }: { onDone: (admin: string) => void }) {
       return (await response.json()) as { token: string; admin_claim?: string }
     },
     onSuccess: (created) => {
-      if (created.admin_claim) sessionStorage.setItem(adminClaimKey, created.admin_claim)
+      if (created.admin_claim) sessionStorage.setItem(adminClaimKey(apiUrl), created.admin_claim)
       onDone(created.token)
     },
   })
