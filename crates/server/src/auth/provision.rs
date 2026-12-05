@@ -5,10 +5,11 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use gantry_core::{
-    Ctx, Gantry, Result,
+    Ctx, Error, Gantry, Result,
     audit::{Actor, AuditRecord},
     identity::{SsoConnection, TeamSource, User, UserIdentity},
     model::{Org, new_id},
+    scim::ScimMemberFilter,
 };
 use serde_json::{Value, json};
 
@@ -31,13 +32,21 @@ fn audit(ctx: &Ctx, org_id: Option<&str>, user: &User, action: &str, details: Va
     AuditRecord { actor: Actor::user(user), ..ctx.audit(org_id, action, &user.id, details) }
 }
 
-/// Finds the user by their identity at `issuer` and refreshes their profile,
-/// or creates them. Events go to `org_id`'s chain.
+/// Finds the user by their identity at `issuer` (or claims the pending user
+/// SCIM provisioned for them) and refreshes their profile, or creates them.
+/// Refuses a suspended user. Events go to `org_id`'s chain.
 async fn user(gantry: &Gantry, ctx: &Ctx, org_id: Option<&str>, issuer: &str, profile: &Profile) -> Result<User> {
     let meta = &gantry.meta;
     let now = Utc::now();
-    match meta.user_by_identity(issuer, &profile.subject).await? {
+    let found = match meta.user_by_identity(issuer, &profile.subject).await? {
+        Some(user) => Some(user),
+        None => claim_pending(gantry, ctx, org_id, issuer, profile).await?,
+    };
+    match found {
         Some(existing) => {
+            if existing.suspended_at.is_some() {
+                return Err(Error::forbidden("this account is suspended"));
+            }
             let changed = existing.email != profile.email || existing.name != profile.name;
             let user =
                 User { email: profile.email.clone(), name: profile.name.clone(), last_login_at: Some(now), ..existing };
@@ -68,6 +77,48 @@ async fn user(gantry: &Gantry, ctx: &Ctx, org_id: Option<&str>, issuer: &str, pr
     }
 }
 
+/// Gives the pending user SCIM provisioned for the profile's verified email
+/// this identity, and returns them. Through an org's own connection
+/// (`org_id`) only that org's pending members qualify; through Gantry Cloud,
+/// which is trusted to assert email for every org (as for invitations), any
+/// pending user with the email. This is the only place a pending user is
+/// claimed, so SSO enforcement for a verified domain must refuse here any
+/// sign-in that did not come through the enforcing org's connection.
+async fn claim_pending(
+    gantry: &Gantry,
+    ctx: &Ctx,
+    org_id: Option<&str>,
+    issuer: &str,
+    profile: &Profile,
+) -> Result<Option<User>> {
+    let meta = &gantry.meta;
+    let pending = match org_id {
+        Some(org_id) => meta
+            .scim_members(org_id, &ScimMemberFilter::Email(profile.email.clone()))
+            .await?
+            .into_iter()
+            .find(|m| !m.linked)
+            .map(|m| m.user),
+        None => meta
+            .users_by_email(&profile.email)
+            .await?
+            .into_iter()
+            .find(|(_, issuers)| issuers.is_empty())
+            .map(|(u, _)| u),
+    };
+    let Some(user) = pending else { return Ok(None) };
+    let identity = UserIdentity {
+        issuer: issuer.to_owned(),
+        subject: profile.subject.clone(),
+        user_id: user.id.clone(),
+        created_at: Utc::now(),
+    };
+    let details =
+        json!({ "email": user.email, "issuer": identity.issuer, "subject": identity.subject, "source": "scim" });
+    meta.add_user_identity(&identity, &audit(ctx, org_id, &user, "user.link", details)).await?;
+    Ok(Some(user))
+}
+
 /// Finds or creates the user, then makes them a member: through an
 /// invitation to this org for their email if there is one (its role and
 /// teams), else, if they are not a member yet, with the role of the org's
@@ -83,6 +134,9 @@ pub async fn provision(
 ) -> Result<User> {
     let meta = &gantry.meta;
     let user = user(gantry, ctx, Some(&org.id), &connection.issuer, &profile).await?;
+    if meta.membership(&org.id, &user.id).await?.is_some_and(|m| m.suspended_at.is_some()) {
+        return Err(Error::forbidden(format!("your membership in {} is suspended", org.slug)));
+    }
     let now = Utc::now();
     let invitation = meta
         .invitations_for_email(&user.email)

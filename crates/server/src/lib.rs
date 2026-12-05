@@ -6,6 +6,7 @@ pub mod health;
 pub mod keys;
 pub mod limits;
 pub mod observability;
+mod scim;
 pub mod setup;
 mod surface;
 pub mod webhooks;
@@ -89,6 +90,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     let mut control = api::router(state.clone())
         .merge(auth::router(state.clone()))
         .merge(setup::router(state.clone()))
+        .merge(scim::router(state.clone()))
         .route("/cloud/challenge", get(cloud::challenge).with_state(state.clone()))
         .layer(DefaultBodyLimit::max(state.settings.limits.api_body));
     if !state.settings.dashboard_origins.is_empty() || state.settings.cloud.is_some() {
