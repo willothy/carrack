@@ -46,7 +46,7 @@ the cloud variables below.
 | `GANTRY_CLOUD_URL` | Gantry Cloud (`https://cloud.gantry.dev`) |
 | `GANTRY_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.gantry.dev`), which serves the Gantry-run registry |
 | `GANTRY_CLOUD_TENANT_DOMAIN` | The domain under which linked self-hosted servers get dashboards (`gantry.dev` serves `acme.gantry.dev`) |
-| `GANTRY_SERVER_IMAGE` | `ghcr.io/willothy/gantry` (pin a version if you like): the image the Self-host area's `docker run` command names; the build's default is a bare `gantry` |
+| `GANTRY_SERVER_IMAGE` | Optional: the image the Self-host area's `docker run` command names (default `ghcr.io/willothy/gantry`; set a pinned tag if you like) |
 
 Gantry Cloud must agree: its `GANTRY_CLOUD_PRIMARY_HOST` and `GANTRY_CLOUD_TENANT_DOMAIN` are the same values.
 

@@ -359,7 +359,7 @@ The dashboard runs in one of three shapes (see [docs/architecture.md](docs/archi
 | `GANTRY_CLOUD_URL` | Gantry Cloud (`https://cloud.gantry.dev`), for the hosted and linked shapes |
 | `GANTRY_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.gantry.dev`) |
 | `GANTRY_CLOUD_TENANT_DOMAIN` | The domain under which linked servers get dashboards (`gantry.dev` serves `acme.gantry.dev`) |
-| `GANTRY_SERVER_IMAGE` | The image in the Self-host area's `docker run` command (default `gantry`) |
+| `GANTRY_SERVER_IMAGE` | The image in the Self-host area's `docker run` command (default `ghcr.io/willothy/gantry`) |
 | `PORT` | Listen port of the Node server (default 3000) |
 
 The Gantry server must allow the dashboard's origin for CORS and SSO redirects with `GANTRY_DASHBOARD_ORIGINS`.
