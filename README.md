@@ -252,6 +252,20 @@ with secrets redacted.
   their definitions, with the file format.
 - [docs/secrets.md](docs/secrets.md): keyless bucket access per cloud, envelope encryption with AWS KMS or Vault
   transit, and a rotation runbook for each kind of secret.
+- [docs/operations.md](docs/operations.md): metrics, tracing, health checks, graceful shutdown, and limits.
+
+### Metrics, tracing, and health
+
+```sh
+GANTRY_METRICS_LISTEN=0.0.0.0:9090            # /metrics, /healthz, /readyz on a listener of their own
+GANTRY_OTEL_ENDPOINT=http://otel:4317          # export traces over OTLP (gRPC; GANTRY_OTEL_PROTOCOL=http/protobuf for 4318)
+GANTRY_SHUTDOWN_DELAY=10s                      # on SIGTERM, fail /readyz and keep serving this long, then drain
+```
+
+`/healthz` is liveness and `/readyz` readiness (metadata store, bucket, cloud registration, shutdown). Request
+bodies, concurrent uploads, request time, management API calls, and failed sign-ins are limited per replica, with
+429 (or 503 for a full upload slot, which docker retries) and `Retry-After` in each client's error format. A Grafana
+dashboard and alert rules are in [deploy/observability](deploy/observability).
 
 ### Serving downloads from the bucket
 
@@ -295,6 +309,7 @@ cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, nod
 cargo build -p gantry-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
 cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
+cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
 ```
 
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless

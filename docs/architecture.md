@@ -66,6 +66,7 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`. Do
 | `blobs/sha256/ab/abcd…` | Blob content |
 | `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
 | `meta/…` | The metadata change log, with `GANTRY_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
+| `gantry-ready` | A marker each server writes at startup and `/readyz` checks with a `HEAD` (see [Operations](#operations)) |
 
 ## Redirect downloads
 
@@ -760,6 +761,27 @@ the rotation runbooks.
 - **First-run setup.** A server with no instance administrator token ever and no org members logs a one-time
   setup token (`TokenKind::Setup`, an hour). It is never a credential; `/setup` revokes it (the revoke is the
   single use) and creates an instance administrator token, then revokes every other setup token.
+
+## Operations
+
+Everything an operator watches is in [operations.md](operations.md); the shape of it:
+
+- **Probes.** `/healthz` is liveness; `/readyz` checks the metadata store, the bucket, cloud registration, and
+  whether the server is shutting down. Both are also on the optional metrics listener (`GANTRY_METRICS_LISTEN`),
+  which serves `/metrics` and stays up through a drain.
+- **Shutdown.** SIGTERM fails `/readyz`, keeps serving for `GANTRY_SHUTDOWN_DELAY`, closes the listener, and gives
+  requests in flight `GANTRY_SHUTDOWN_TIMEOUT` before exiting.
+- **Metrics** go through the `metrics` facade, so `gantry-core` and the formats record without plumbing: upload
+  slots, upstream requests (`gantry_core::upstream::send`), and garbage collection runs. The server wraps the
+  `MetaStore` (`InstrumentedMeta`, one line per trait method, so a new method needs a line there) and the bucket's
+  `ObjectStore` (`InstrumentedStore`), and a middleware labels every request by format, route template, method, and
+  status. Formats that route below a catch-all path (OCI, npm) name the route they matched with the
+  `MatchedRoute` response extension, so labels never carry a name or digest.
+- **Traces** reuse the same spans: a request span from `TraceLayer` (continuing a W3C `traceparent`), `meta.*` and
+  `storage.*` spans from the wrappers, and `upstream` spans, exported over OTLP when `GANTRY_OTEL_ENDPOINT` is set.
+- **Limits.** Body limits for documents read whole and upload slots (`gantry_core::limits`) are enforced by the
+  formats, in their own error shapes; rate limits, request timeouts, and the body idle timeout by a server
+  middleware that renders each format's shape. Rate limit buckets live in memory, per replica.
 
 ## Management API
 
