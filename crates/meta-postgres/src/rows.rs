@@ -4,7 +4,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Error, Result,
-    audit::{Actor, AuditEvent},
+    audit::{Actor, AuditEvent, AuditExportCursor},
     auth::{Grant, Token},
     gc::{BlobCandidate, GcRun, GcStats, Period},
     identity::{
@@ -13,6 +13,7 @@ use gantry_core::{
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     upstream::UpstreamEntry,
+    webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use ipnet::IpNet;
 use serde_json::Value;
@@ -523,4 +524,127 @@ pub fn cloud_link(
         registered_at,
         private_key,
     })
+}
+
+macro_rules! webhook_cols {
+    () => {
+        "id, org_id, url, description, events, filter, enabled, disabled_reason, secret, previous_secret, \
+         previous_secret_until, failures, failing_since, created_at, updated_at, created_by"
+    };
+}
+pub type WebhookRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Json<Vec<String>>,
+    Option<String>,
+    bool,
+    Option<String>,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    Option<Ts>,
+    i64,
+    Option<Ts>,
+    Ts,
+    Ts,
+    Option<String>,
+);
+
+pub fn webhook(
+    (
+        id,
+        org_id,
+        url,
+        description,
+        events,
+        filter,
+        enabled,
+        disabled_reason,
+        secret,
+        previous_secret,
+        previous_secret_until,
+        failures,
+        failing_since,
+        created_at,
+        updated_at,
+        created_by,
+    ): WebhookRow,
+) -> Result<Webhook> {
+    Ok(Webhook {
+        id,
+        org_id,
+        url,
+        description,
+        events: events.0,
+        filter,
+        enabled,
+        disabled_reason,
+        secret,
+        previous_secret,
+        previous_secret_until,
+        failures,
+        failing_since,
+        created_at,
+        updated_at,
+        created_by,
+    })
+}
+
+macro_rules! delivery_cols {
+    () => {
+        "id, webhook_id, org_id, event_id, event_type, payload, state, attempts, created_at, retry_from, next_attempt_at"
+    };
+}
+pub type DeliveryRow = (String, String, String, String, String, String, String, i64, Ts, Ts, Ts);
+
+pub fn delivery(
+    (id, webhook_id, org_id, event_id, event_type, payload, state, attempts, created_at, retry_from, next_attempt_at): DeliveryRow,
+) -> Result<WebhookDelivery> {
+    Ok(WebhookDelivery {
+        id,
+        webhook_id,
+        org_id,
+        event_id,
+        event_type,
+        payload,
+        state: DeliveryState::parse(&state)
+            .ok_or_else(|| Error::Database(format!("unknown delivery state {state}")))?,
+        attempts,
+        created_at,
+        retry_from,
+        next_attempt_at,
+    })
+}
+
+macro_rules! attempt_cols {
+    () => {
+        "id, delivery_id, webhook_id, event_id, event_type, at, status, latency_ms, success, error, response"
+    };
+}
+pub type AttemptRow =
+    (String, String, String, String, String, Ts, Option<i64>, i64, bool, Option<String>, Option<String>);
+
+pub fn attempt(
+    (id, delivery_id, webhook_id, event_id, event_type, at, status, latency_ms, success, error, response): AttemptRow,
+) -> Result<WebhookAttempt> {
+    Ok(WebhookAttempt {
+        id,
+        delivery_id,
+        webhook_id,
+        event_id,
+        event_type,
+        at,
+        status,
+        latency_ms,
+        success,
+        error,
+        response,
+    })
+}
+
+pub type AuditExportCursorRow = (String, String, i64, String, Ts);
+
+pub fn audit_export_cursor((sink, chain, seq, hash, updated_at): AuditExportCursorRow) -> Result<AuditExportCursor> {
+    Ok(AuditExportCursor { sink, chain, seq, hash, updated_at })
 }

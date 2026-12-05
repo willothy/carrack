@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
-    audit::{Actor, AuditEvent},
+    audit::{Actor, AuditEvent, AuditExportCursor},
     auth::Token,
     gc::{BlobCandidate, GcRun, Period, RetentionPolicy},
     identity::{
@@ -9,6 +9,7 @@ use gantry_core::{
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     upstream::UpstreamEntry,
+    webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use turso::{Row, Value};
 
@@ -409,5 +410,86 @@ pub fn cloud_link(row: &Row) -> Result<CloudLink> {
             Value::Null => None,
             _ => Some(blob(row, 9)?),
         },
+    })
+}
+
+fn opt_blob(row: &Row, idx: usize) -> Result<Option<Vec<u8>>> {
+    match row.get_value(idx).map_err(db_err)? {
+        Value::Null => Ok(None),
+        _ => Ok(Some(blob(row, idx)?)),
+    }
+}
+
+pub const WEBHOOK_COLS: &str = "id, org_id, url, description, events, filter, enabled, disabled_reason, secret, \
+     previous_secret, previous_secret_until, failures, failing_since, created_at, updated_at, created_by";
+
+pub fn webhook(row: &Row) -> Result<Webhook> {
+    Ok(Webhook {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        url: text(row, 2)?,
+        description: opt_text(row, 3)?,
+        events: json(row, 4)?,
+        filter: opt_text(row, 5)?,
+        enabled: int(row, 6)? != 0,
+        disabled_reason: opt_text(row, 7)?,
+        secret: blob(row, 8)?,
+        previous_secret: opt_blob(row, 9)?,
+        previous_secret_until: opt_ts(row, 10)?,
+        failures: int(row, 11)?,
+        failing_since: opt_ts(row, 12)?,
+        created_at: ts(row, 13)?,
+        updated_at: ts(row, 14)?,
+        created_by: opt_text(row, 15)?,
+    })
+}
+
+pub const DELIVERY_COLS: &str = "id, webhook_id, org_id, event_id, event_type, payload, state, attempts, created_at, \
+     retry_from, next_attempt_at";
+
+pub fn delivery(row: &Row) -> Result<WebhookDelivery> {
+    let state = text(row, 6)?;
+    Ok(WebhookDelivery {
+        id: text(row, 0)?,
+        webhook_id: text(row, 1)?,
+        org_id: text(row, 2)?,
+        event_id: text(row, 3)?,
+        event_type: text(row, 4)?,
+        payload: text(row, 5)?,
+        state: DeliveryState::parse(&state)
+            .ok_or_else(|| Error::Database(format!("unknown delivery state {state}")))?,
+        attempts: int(row, 7)?,
+        created_at: ts(row, 8)?,
+        retry_from: ts(row, 9)?,
+        next_attempt_at: ts(row, 10)?,
+    })
+}
+
+pub const ATTEMPT_COLS: &str =
+    "id, delivery_id, webhook_id, event_id, event_type, at, status, latency_ms, success, error, response";
+
+pub fn attempt(row: &Row) -> Result<WebhookAttempt> {
+    Ok(WebhookAttempt {
+        id: text(row, 0)?,
+        delivery_id: text(row, 1)?,
+        webhook_id: text(row, 2)?,
+        event_id: text(row, 3)?,
+        event_type: text(row, 4)?,
+        at: ts(row, 5)?,
+        status: opt_int(row, 6)?,
+        latency_ms: int(row, 7)?,
+        success: int(row, 8)? != 0,
+        error: opt_text(row, 9)?,
+        response: opt_text(row, 10)?,
+    })
+}
+
+pub fn audit_export_cursor(row: &Row) -> Result<AuditExportCursor> {
+    Ok(AuditExportCursor {
+        sink: text(row, 0)?,
+        chain: text(row, 1)?,
+        seq: int(row, 2)?,
+        hash: text(row, 3)?,
+        updated_at: ts(row, 4)?,
     })
 }
