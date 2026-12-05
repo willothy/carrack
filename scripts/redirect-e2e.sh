@@ -221,8 +221,10 @@ head -c 1048576 /dev/urandom >"$work/crate/data.bin"
 # Pulls round $1's image (both platforms), installs the package, and builds the
 # crate, from empty caches.
 consume() {
-  local_images
   for arch in amd64 arm64; do
+    # Pulling a second platform of a tag can leave it on the first (the
+    # classic image store on CI does), so each platform starts from no image.
+    local_images
     docker pull -q --platform "linux/$arch" "$image:$1" >/dev/null
     docker image inspect "$image:$1" --format '{{.Architecture}}' | grep -qx "$arch" ||
       fail "the $arch pull got another platform"
