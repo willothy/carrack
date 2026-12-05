@@ -150,10 +150,11 @@ function ServerStep({ org }: { org: string | null }) {
   const ready = useQuery({
     queryKey: ['cloud-sign-in', apiUrl],
     queryFn: () => createClient(apiUrl).cloudSignInEnabled(),
+    enabled: Boolean(cloudToken),
     retry: false,
     refetchInterval: (query) => (query.state.data?.enabled === true ? false : 5000),
   })
-  const enabled = ready.data?.enabled === true
+  const enabled = Boolean(cloudToken) && ready.data?.enabled === true
 
   useEffect(() => {
     if (!enabled) return
@@ -264,8 +265,8 @@ function OrgStep() {
 }
 
 /**
- * A self-hosted org with single sign-on signs in only through it. Without SSO, an API token (the administrator's from
- * /setup, or one they issued) is the only way in, so the token form stays for those orgs.
+ * Self-hosted orgs sign in with their own single sign-on, or with an API token: instance administration (garbage
+ * collection, key rotation) needs an instance administrator token, which no SSO session carries.
  */
 function Methods({ org }: { org: string }) {
   const { apiUrl } = useTarget()
@@ -315,41 +316,50 @@ function Methods({ org }: { org: string }) {
 
       {sso.isPending ? (
         <Skeleton className="h-8" />
-      ) : ssoEnabled ? (
-        <Button
-          disabled={redirecting}
-          onClick={async () => {
-            setRedirecting(true)
-            window.location.assign(await beginSignIn(apiUrl, org))
-          }}
-        >
-          {redirecting ? <Spinner /> : <ShieldCheckIcon />}
-          Continue with single sign-on
-        </Button>
       ) : (
-        <form className="flex flex-col gap-3" onSubmit={submit}>
-          <Field data-invalid={error ? true : undefined}>
-            <FieldLabel htmlFor={tokenId}>Sign in with an API token</FieldLabel>
-            <Input
-              id={tokenId}
-              type="password"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-              placeholder="gty_…"
-              autoComplete="off"
-              spellCheck={false}
-              autoFocus
-              aria-invalid={error ? true : undefined}
-            />
-            <FieldDescription>This org has no single sign-on. The token stays in this tab and is cleared when you close it.</FieldDescription>
-          </Field>
-          <InlineError error={error} />
-          <Button type="submit" disabled={pending || !token.trim()}>
-            {pending && <Spinner />}
-            Sign in
-          </Button>
-        </form>
+        ssoEnabled && (
+          <>
+            <Button
+              disabled={redirecting}
+              onClick={async () => {
+                setRedirecting(true)
+                window.location.assign(await beginSignIn(apiUrl, org))
+              }}
+            >
+              {redirecting ? <Spinner /> : <ShieldCheckIcon />}
+              Continue with single sign-on
+            </Button>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              or
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          </>
+        )
       )}
+
+      <form className="flex flex-col gap-3" onSubmit={submit}>
+        <Field data-invalid={error ? true : undefined}>
+          <FieldLabel htmlFor={tokenId}>Sign in with an API token</FieldLabel>
+          <Input
+            id={tokenId}
+            type="password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="gty_…"
+            autoComplete="off"
+            spellCheck={false}
+            autoFocus={!ssoEnabled}
+            aria-invalid={error ? true : undefined}
+          />
+          <FieldDescription>The token stays in this tab and is cleared when you close it.</FieldDescription>
+        </Field>
+        <InlineError error={error} />
+        <Button type="submit" variant={ssoEnabled ? 'outline' : 'default'} disabled={pending || !token.trim()}>
+          {pending && <Spinner />}
+          Sign in
+        </Button>
+      </form>
     </div>
   )
 }
