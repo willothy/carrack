@@ -7,7 +7,7 @@ use chrono::Utc;
 use gantry_core::{
     Ctx, Gantry, Result,
     audit::{Actor, AuditRecord},
-    identity::{SsoConnection, TeamSource, User, UserIdentity},
+    identity::{Role, TeamSource, User, UserIdentity},
     model::{Org, new_id},
 };
 use serde_json::{Value, json};
@@ -77,11 +77,12 @@ pub async fn provision(
     gantry: &Gantry,
     ctx: &Ctx,
     org: &Org,
-    connection: &SsoConnection,
+    issuer: &str,
+    default_role: Role,
     profile: Profile,
 ) -> Result<User> {
     let meta = &gantry.meta;
-    let user = user(gantry, ctx, Some(&org.id), &connection.issuer, &profile).await?;
+    let user = user(gantry, ctx, Some(&org.id), issuer, &profile).await?;
     let now = Utc::now();
     let invitation = meta
         .invitations_for_email(&user.email)
@@ -96,7 +97,7 @@ pub async fn provision(
     }
     if !accepted && meta.membership(&org.id, &user.id).await?.is_none() {
         let domain = meta.org_domains(&org.id).await?.into_iter().find(|d| d.domain == profile.domain());
-        let role = domain.as_ref().map_or(connection.default_role, |d| d.role);
+        let role = domain.as_ref().map_or(default_role, |d| d.role);
         let details = json!({ "email": user.email, "role": role, "source": "sso", "domain": domain.map(|d| d.domain) });
         meta.set_membership(&org.id, &user.id, role, &audit(ctx, Some(&org.id), &user, "member.add", details)).await?;
     }

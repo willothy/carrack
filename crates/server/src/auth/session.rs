@@ -21,7 +21,9 @@ const SESSION_TTL: Duration = Duration::hours(12);
 #[derive(Deserialize)]
 pub struct Redeem {
     code: String,
-    code_verifier: String,
+    /// Required unless the code came from an IdP-initiated SAML sign-in,
+    /// which no dashboard started.
+    code_verifier: Option<String>,
 }
 
 pub async fn redeem(
@@ -34,8 +36,11 @@ pub async fn redeem(
         .take_sso_code(&hash_secret(&body.code))
         .await?
         .ok_or_else(|| Error::invalid("the code is invalid, expired, or already used"))?;
-    if !(43..=128).contains(&body.code_verifier.len()) || pkce_challenge(&body.code_verifier) != code.code_challenge {
-        return Err(Error::invalid("code_verifier does not match the sign-in's code_challenge").into());
+    if !code.code_challenge.is_empty() {
+        let verifier = body.code_verifier.unwrap_or_default();
+        if !(43..=128).contains(&verifier.len()) || pkce_challenge(&verifier) != code.code_challenge {
+            return Err(Error::invalid("code_verifier does not match the sign-in's code_challenge").into());
+        }
     }
     let user = meta.user(&code.user_id).await?.ok_or_else(|| Error::invalid("the signed-in user no longer exists"))?;
     let expires_at = Utc::now() + SESSION_TTL;
@@ -54,7 +59,10 @@ pub async fn redeem(
         actor: Actor::user(&user),
         ..ctx.audit(code.org_id.as_deref(), "auth.login", "", json!({ "email": user.email, "expires_at": expires_at }))
     };
-    let (_, session) = state.gantry.mint_token(new, Some(user.id.clone()), audit).await?;
+    let (token, session) = state.gantry.mint_token(new, Some(user.id.clone()), audit).await?;
+    if let Some(sign_in) = &code.sign_in {
+        meta.put_session_sign_in(&token.id, sign_in).await?;
+    }
     Ok(Json(json!({ "token": session, "expires_at": expires_at, "user": user })))
 }
 

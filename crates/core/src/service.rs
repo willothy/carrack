@@ -23,7 +23,7 @@ use crate::{
     },
     blob::BlobStore,
     encryption::EncryptionKey,
-    identity::{Role, User},
+    identity::{Role, SignIn, User},
     limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
@@ -240,12 +240,26 @@ impl Gantry {
             tracing::warn!(token = id, error = %err, "failed to record token use");
         }
         let mut orgs = HashMap::new();
+        let mut sign_in = None;
         let user = match (&token.user_id, &token.org_id) {
-            (Some(user_id), Some(org_id)) => Some(self.user_access(org_id, user_id).await?),
+            (Some(user_id), Some(org_id)) => {
+                let mut access = self.user_access(org_id, user_id).await?;
+                if token.kind == TokenKind::Session
+                    && self.sso_blocks(org_id, &token, &access.user, &mut sign_in).await?
+                {
+                    access.role = None;
+                    access.grants.clear();
+                }
+                Some(access)
+            }
             (Some(user_id), None) if token.kind == TokenKind::Session => {
                 let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
                 for membership in self.meta.user_memberships(user_id).await? {
-                    let access = self.user_access(&membership.org_id, user_id).await?;
+                    let mut access = self.user_access(&membership.org_id, user_id).await?;
+                    if self.sso_blocks(&membership.org_id, &token, &user, &mut sign_in).await? {
+                        access.role = None;
+                        access.grants.clear();
+                    }
                     orgs.insert(membership.org_id, access);
                 }
                 Some(UserAccess { user, role: None, grants: Vec::new() })
@@ -253,6 +267,56 @@ impl Gantry {
             _ => None,
         };
         Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
+    }
+
+    /// Whether SSO enforcement keeps a session out of an org: the org
+    /// enforces SSO and [`Gantry::sso_required`] says the session did not
+    /// sign in through it. `sign_in` caches the session's record across
+    /// orgs.
+    pub async fn sso_blocks(
+        &self,
+        org_id: &str,
+        token: &Token,
+        user: &User,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<bool> {
+        if !self.meta.sso_policy(org_id).await?.is_some_and(|policy| policy.enforced) {
+            return Ok(false);
+        }
+        self.sso_required(org_id, token, user, sign_in).await
+    }
+
+    /// Whether the org's SSO enforcement, when on, would keep this session
+    /// out: the user's email is at one of the org's verified domains and the
+    /// session was not signed in through the org's SSO (its current
+    /// connection, or for a Gantry Cloud session, the SSO of the company that
+    /// verified the domain at the cloud). Sessions with no record of how they
+    /// were signed in count as signed in some other way.
+    pub async fn sso_required(
+        &self,
+        org_id: &str,
+        token: &Token,
+        user: &User,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<bool> {
+        let domain = user.email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
+        let enforced = self.meta.verified_domains(org_id).await?;
+        if !enforced.iter().any(|d| d.verified_at.is_some() && d.domain == domain) {
+            return Ok(false);
+        }
+        if sign_in.is_none() {
+            *sign_in = Some(self.meta.session_sign_in(&token.id).await?);
+        }
+        let Some(Some(record)) = sign_in.as_ref() else { return Ok(true) };
+        let satisfied = match (record.method.as_str(), record.connection.as_deref()) {
+            ("cloud", _) => record.sso_domains.iter().any(|d| d == domain),
+            ("oidc", Some(issuer)) => self.meta.sso_connection(org_id).await?.is_some_and(|c| c.issuer == issuer),
+            ("saml", Some(entity)) => {
+                self.meta.saml_connection(org_id).await?.is_some_and(|c| c.idp_entity_id == entity)
+            }
+            _ => false,
+        };
+        Ok(!satisfied)
     }
 
     /// What a user may do in an org right now, from their role and teams.

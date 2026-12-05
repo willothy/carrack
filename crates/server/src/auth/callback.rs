@@ -6,48 +6,24 @@ use axum::{
     extract::{Query, State},
     response::Response,
 };
-use chrono::{Duration, Utc};
 use gantry_core::{
     Ctx, Error,
     auth::hash_secret,
-    identity::{SsoCode, SsoState, User},
+    identity::{SignIn, SsoState, User},
 };
-use gantry_oidc::{Claims, Expected, random_secret};
+use gantry_oidc::{Claims, Expected};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use super::{Client, back_to, callback_url, provision::Profile};
+use super::{Client, Failure, allowed_domain, back_to, callback_url, issue_code, provision::Profile};
 use crate::api::{ApiState, error::ApiError};
-
-/// How long the dashboard has to redeem its code.
-const CODE_TTL: Duration = Duration::seconds(60);
 
 #[derive(Deserialize)]
 pub struct CallbackParams {
     state: Option<String>,
     code: Option<String>,
     error: Option<String>,
-}
-
-/// Why a sign-in failed, as an OAuth error code and a description for the
-/// dashboard.
-struct Failure {
-    code: &'static str,
-    description: String,
-}
-
-impl Failure {
-    fn denied(description: impl ToString) -> Self {
-        Self { code: "access_denied", description: description.to_string() }
-    }
-}
-
-impl From<Error> for Failure {
-    fn from(err: Error) -> Self {
-        tracing::error!(error = %err, "SSO sign-in failed");
-        Self { code: "server_error", description: "the sign-in could not be completed".to_owned() }
-    }
 }
 
 pub async fn callback(
@@ -78,20 +54,11 @@ async fn sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, params: Callba
         return Err(Failure::denied(format!("the identity provider refused the sign-in ({error})")));
     }
     let code = params.code.ok_or_else(|| Failure::denied("the identity provider returned no code"))?;
-    let user = match &pending.org_id {
+    let (user, sign_in) = match &pending.org_id {
         Some(org_id) => org_sign_in(state, ctx, pending, org_id, &code).await?,
         None => cloud_sign_in(state, ctx, pending, &code).await?,
     };
-    let code = random_secret();
-    let grant = SsoCode {
-        id: hash_secret(&code),
-        org_id: pending.org_id.clone(),
-        user_id: user.id,
-        code_challenge: pending.code_challenge.clone(),
-        expires_at: Utc::now() + CODE_TTL,
-    };
-    state.gantry.meta.create_sso_code(&grant).await?;
-    Ok(code)
+    Ok(issue_code(state, pending.org_id.clone(), &user, &pending.code_challenge, sign_in).await?)
 }
 
 /// A sign-in through the org's own SSO connection.
@@ -101,7 +68,7 @@ async fn org_sign_in(
     pending: &SsoState,
     org_id: &str,
     code: &str,
-) -> Result<User, Failure> {
+) -> Result<(User, SignIn), Failure> {
     let meta = &state.gantry.meta;
     let org = meta.org_by_id(org_id).await?.ok_or_else(|| Error::not_found("org"))?;
     let connection = meta
@@ -121,21 +88,17 @@ async fn org_sign_in(
     let expected = Expected { audience: &connection.client_id, nonce: Some(&pending.nonce) };
     let claims = state.oidc.verify(&connection.issuer, &id_token, &expected).await.map_err(Failure::denied)?;
     let profile = profile(&claims, connection.groups_claim.as_deref())?;
-    let domain = profile.email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
-    if !connection.allowed_domains.is_empty() && !connection.allowed_domains.iter().any(|d| d == domain) {
-        let now = Utc::now();
-        let invitations = meta.invitations_for_email(&profile.email).await?;
-        let invited = invitations.iter().any(|i| i.org_id == org.id && i.expires_at > now);
-        if !invited {
-            return Err(Failure::denied(format!("{} is not an allowed email domain for this org", domain)));
-        }
-    }
-    Ok(super::provision::provision(&state.gantry, ctx, &org, &connection, profile).await?)
+    allowed_domain(state, &org, &connection.allowed_domains, &profile.email).await?;
+    let user =
+        super::provision::provision(&state.gantry, ctx, &org, &connection.issuer, connection.default_role, profile)
+            .await?;
+    let sign_in = SignIn { method: "oidc".into(), connection: Some(connection.issuer), sso_domains: Vec::new() };
+    Ok((user, sign_in))
 }
 
 /// A sign-in through Gantry Cloud: the user, and the orgs their verified
 /// email domain auto-joins, but no other membership.
-async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &str) -> Result<User, Failure> {
+async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &str) -> Result<(User, SignIn), Failure> {
     let cloud = state.settings.cloud.as_ref().ok_or_else(|| Error::internal("cloud sign-in without cloud mode"))?;
     let client = cloud.client().ok_or_else(|| Failure {
         code: "temporarily_unavailable",
@@ -148,7 +111,17 @@ async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &s
     let expected = Expected { audience: &client.client_id, nonce: Some(&pending.nonce) };
     let claims = cloud.oidc.verify(&client.issuer, &id_token, &expected).await.map_err(Failure::denied)?;
     let profile = profile(&claims, None)?;
-    Ok(super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, profile).await?)
+    // The cloud names the user's email domain when they signed in through
+    // the SSO of the company that verified it, for SSO enforcement.
+    let domain = profile.email.rsplit_once('@').map(|(_, d)| d.to_owned()).unwrap_or_default();
+    let sso_domains = match claims.get("sso_domains") {
+        Some(Value::Array(domains)) => {
+            domains.iter().filter_map(Value::as_str).filter(|d| *d == domain).map(str::to_owned).collect()
+        }
+        _ => Vec::new(),
+    };
+    let user = super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, profile).await?;
+    Ok((user, SignIn { method: "cloud".into(), connection: None, sso_domains }))
 }
 
 /// Who the ID token says the user is. Requires a verified email.

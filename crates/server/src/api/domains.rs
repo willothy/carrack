@@ -33,7 +33,7 @@ async fn show(
 }
 
 /// A DNS name of at least two labels of letters, digits, and inner hyphens.
-fn valid_domain(domain: &str) -> bool {
+pub(super) fn valid_domain(domain: &str) -> bool {
     domain.len() <= 253
         && domain.split('.').count() >= 2
         && domain.split('.').all(|label| {

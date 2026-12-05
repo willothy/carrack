@@ -1431,7 +1431,6 @@ dependencies = [
  "gantry-server",
  "getrandom 0.4.3",
  "hex",
- "hickory-resolver",
  "hmac 0.12.1",
  "ipnet",
  "jsonwebtoken",
@@ -1621,6 +1620,7 @@ dependencies = [
 name = "gantry-outbound"
 version = "0.1.0"
 dependencies = [
+ "hickory-resolver",
  "ipnet",
  "reqwest 0.12.28",
  "thiserror",
@@ -1672,6 +1672,8 @@ dependencies = [
  "gantry-npm",
  "gantry-oci",
  "gantry-oidc",
+ "gantry-outbound",
+ "gantry-saml",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",
@@ -1680,6 +1682,7 @@ dependencies = [
  "jsonwebtoken",
  "metrics",
  "metrics-exporter-prometheus",
+ "miniz_oxide",
  "object_store",
  "opentelemetry",
  "opentelemetry-otlp",

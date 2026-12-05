@@ -28,6 +28,8 @@ gantry-meta-turso.workspace = true
 gantry-npm.workspace = true
 gantry-oci.workspace = true
 gantry-oidc.workspace = true
+gantry-outbound.workspace = true
+gantry-saml.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -57,6 +59,8 @@ url.workspace = true
 
 [dev-dependencies]
 gantry-meta-tests.workspace = true
+gantry-saml = { workspace = true, features = ["testing"] }
+miniz_oxide.workspace = true
 rsa.workspace = true
 sha1.workspace = true
 sqlx.workspace = true
