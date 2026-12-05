@@ -49,6 +49,18 @@ pub enum Command {
     /// Manage the encryption keyring.
     #[command(subcommand)]
     Keys(KeysCommand),
+    /// Work with this server's Gantry Cloud registration.
+    #[command(subcommand)]
+    Cloud(CloudCommand),
+}
+
+#[derive(Subcommand)]
+pub enum CloudCommand {
+    /// Print a fresh single-use client assertion (private_key_jwt) for Gantry
+    /// Cloud's token endpoint, signed with this server's key: for calling the
+    /// cloud as this server by hand. With embedded metadata, stop the server
+    /// first.
+    ClientAssertion(Box<ServeArgs>),
 }
 
 #[derive(Subcommand)]

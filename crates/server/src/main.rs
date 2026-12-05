@@ -8,7 +8,9 @@ use clap::CommandFactory;
 
 use gantry_core::audit::Actor;
 
-use crate::cli::{Cli, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
+use gantry_server::cloud::{Credentials, stored_credentials};
+
+use crate::cli::{Cli, CloudCommand, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -41,6 +43,22 @@ async fn main() -> anyhow::Result<()> {
             let key = opened.encryption_key.ok_or_else(|| anyhow::anyhow!("no encryption keyring is configured"))?;
             let rotation = gantry_server::keys::rotate(opened.metadata.store.as_ref(), &key, &Actor::system()).await?;
             println!("{}", serde_json::to_string_pretty(&rotation)?);
+            Ok(())
+        }
+        Some(Command::Cloud(CloudCommand::ClientAssertion(args))) => {
+            serve::init_logs(args.log_json, true);
+            let opened = serve::open(&args).await?;
+            let key = opened.encryption_key.ok_or_else(|| anyhow::anyhow!("no encryption keyring is configured"))?;
+            let link = opened
+                .metadata
+                .store
+                .cloud_link()
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("not registered with Gantry Cloud"))?;
+            let Credentials::Key(client_key) = stored_credentials(&link, &key)? else {
+                anyhow::bail!("this server still authenticates with a client secret; start it once to roll to a key");
+            };
+            println!("{}", client_key.assertion(&link.client_id, &format!("{}/oauth/token", link.issuer))?);
             Ok(())
         }
         Some(Command::Serve(args)) => serve::run(*args).await,
