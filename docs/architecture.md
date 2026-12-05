@@ -70,7 +70,8 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 Deleting a version, unlinking an OCI blob, or unpublishing an npm version only changes metadata. Garbage
 collection (GC) deletes what nothing reaches any more, and retention policies decide which versions to delete
 in the first place. Both live in `gantry_core::gc`; the server runs them every `GANTRY_GC_INTERVAL` and on
-request.
+request. A version retention deletes from a hosted npm or cargo registry leaves a tombstone, so its number is
+never published again (see [Version tombstones](#version-tombstones)).
 
 ### Reachability
 
@@ -523,12 +524,9 @@ the manifest's `integrity` and `shasum` before anything is recorded.
   `Accept: application/vnd.npm.install-v1+json` gets the abbreviated form. `GET /{name}/{version}` returns one
   version's manifest, by number or dist-tag. Publishing records who published as `_npmUser`, as npmjs does.
 - Republishing a version is refused (403) like npmjs, rather than treated as a tag move. Version numbers are never
-  reused either: unpublishing (a version, a whole package, or a delete through the management API of a hosted
-  npm registry) leaves a **tombstone** per version number, keyed by registry and package name so it outlives the
-  package (`MetaStore::unpublish_version`, `unpublish_package`, `version_tombstones`; deleting the registry
-  deletes them). Publishing a tombstoned number gets npmjs's 403, `Cannot publish over previously published
-  version`; unpublished versions stay in the packument's `time`, and the 404 for a fully unpublished package says
-  when it was unpublished. Retention deletes are not tombstoned. Pull-through caches only drop their copy.
+  reused either (see [Version tombstones](#version-tombstones)): publishing an unpublished or otherwise deleted
+  number gets npmjs's 403, `Cannot publish over previously published version`. Unpublished versions stay in the
+  packument's `time`, and the 404 for a fully unpublished package says when it was unpublished.
 - `npm deprecate` and `npm unpublish name@version` send back an edited packument; Gantry diffs it against the
   stored versions and tags. A changed `deprecated` message is written to the version's metadata
   (`MetaStore::set_version_metadata`), a missing version is unpublished and its tarball unlinked, and changed
@@ -559,6 +557,20 @@ the manifest's `integrity` and `shasum` before anything is recorded.
   that says so (npm retries a 5xx for over a minute). A packument `PUT` carrying `users` (a star) or
   `maintainers` is refused the same way.
 
+## Version tombstones
+
+npm and cargo never let a version number be published twice: a lockfile pinning `1.2.3` must always get the same
+content. So in a hosted `npm` or `cargo` registry, every version delete records a **tombstone** for the number,
+in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
+retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
+caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
+(`Error::Conflict`); the formats check `version_tombstones` first to answer in their client's terms.
+
+Tombstones (`version_tombstones`: registry, package name, version, `deleted_at`) are keyed by name rather than
+package id, so they outlive the package; deleting the registry deletes them. OCI registries keep none (versions
+are digests), and neither do pull-through caches, which follow their upstream and must be able to cache a
+version again after retention removed it.
+
 ## Cargo mapping
 
 A `cargo` registry `<org>/<registry>` is served at `/cargo/<org>/<registry>/`: the sparse index under
@@ -569,7 +581,8 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 
 - Crate names match ignoring case and treating `-` and `_` alike, as on crates.io; the package keeps the
   name it was first published under, and publishing a differently spelled name is refused.
-- Versions are immutable: republishing one, even with different build metadata, is refused. Yanking and
+- Versions are immutable: republishing one, even with different build metadata, is refused, and so is
+  publishing the number of a deleted version (see [Version tombstones](#version-tombstones)). Yanking and
   unyanking need `write`; yanked versions stay downloadable for existing lockfiles.
 - `config.json` sets `auth-required` for private registries, so cargo sends its token (the bare
   `Authorization` header) on index and download requests; anonymous requests get 401.

@@ -56,7 +56,7 @@ registry=https://registry.example.com/npm/acme/js/
 To send only one scope to Gantry, use `@acme:registry=https://registry.example.com/npm/acme/js/` instead of
 `registry=`. Then `npm publish`, `npm install`, `npm view`, `npm search`, `npm audit`, `npm dist-tag`,
 `npm deprecate`, and `npm unpublish` work as usual. As on npmjs, an unpublished version number cannot be published
-again, and an edit made against a stale `_rev` (two people deprecating at once) is refused with 409. A hosted
+again (nor can a cargo version deleted through the API or by retention), and an edit made against a stale `_rev` (two people deprecating at once) is refused with 409. A hosted
 registry has no advisory database, so `npm audit` reports nothing; a pull-through cache of npmjs passes audits to
 npmjs. Who may publish comes from Gantry grants, so `npm owner`, `npm access`, and `npm star` explain that instead.
 
