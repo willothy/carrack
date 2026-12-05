@@ -153,6 +153,11 @@ cs fetch -r https://registry.example.com/maven/acme/jvm com.acme:lib:1.0.0
     -d '{"snapshot_keep_latest": 5, "snapshot_max_age": "30d"}'
   ```
 
+- **Limits.** A deploy is authorized before its body is read, and each file is capped at
+  `CARRACK_MAVEN_FILE_LIMIT` (default 2 GiB) as it streams (413 past it). Checksum and metadata uploads are read
+  up to 64 KiB. Paths are checked against the layout's grammar before anything is looked up: letters, digits, and
+  `. _ - + ~` per segment, no `.` or `..` segments, no percent-encoding, and no dots inside group directories.
+  Carrack parses no archives.
 - **Listings.** Directories (`.../com/acme/`) list as HTML, for browsing and tools that expect them.
 - **Downloads** redirect to presigned URLs with `CARRACK_STORAGE_REDIRECTS=on`, like other formats' artifacts;
   metadata and checksums are always served by Carrack.
@@ -184,9 +189,13 @@ In Gradle, list it in `repositories` (and in `pluginManagement.repositories` for
 
 - `maven-metadata.xml` files are cached with the registry's TTL and revalidated with `If-None-Match`; while Central
   cannot be reached they are served stale, or built from the versions already cached.
-- Files are fetched the first time they are asked for, checked as they stream against the upstream's `.sha1` (or
-  `.sha256` when it publishes no SHA-1), and kept as ordinary versions (`version.cache`, then `file.cache`, actor
-  `system`). A file whose upstream publishes no checksum at all is cached unverified, with a warning in the log.
+- Files are fetched the first time they are asked for, checked as they stream against every `.sha1`, `.sha256`,
+  and `.sha512` the upstream publishes, and kept as ordinary versions (`version.cache`, then `file.cache`, actor
+  `system`). A file the upstream publishes none of those for is refused (502), never cached unverified, and so is
+  one larger than `CARRACK_MAVEN_FILE_LIMIT` (default 2 GiB), by its `Content-Length` or as it streams.
+- Metadata files are read up to 16 MiB and checksum files up to 4 KiB.
+- Non-unique snapshot files (`lib-1.0-SNAPSHOT.jar`) change in place upstream, so caches do not fetch them;
+  clients resolve snapshots through their metadata to timestamped builds, which are cached.
 - A checksum asked for before its file (Gradle does this) is the upstream's, without fetching the file.
 - Any Maven repository works as an upstream (a Nexus or Artifactory group, the Gradle plugin portal at
   `https://plugins.gradle.org/m2`), with `username` and `password` sent as Basic auth.

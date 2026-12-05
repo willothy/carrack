@@ -1154,6 +1154,10 @@ size is their sum (`total_sizes` counts an undigested version as its refs).
   probing package names in byte order, one indexed lookup per probe (`list_packages` after a cursor, limit 1),
   skipping past each segment found, so a listing costs about two lookups per entry whatever the registry holds.
   Artifacts, versions, and files come from their package.
+- **Limits.** Authorization comes before any body is read. Each file is capped at `CARRACK_MAVEN_FILE_LIMIT` as
+  it streams, on deploy and when a cache fetches it (`upstream::read_capped` bounds documents and checksum files the
+  same way). Path segments must match the layout's grammar (`[A-Za-z0-9._+~-]`, no `.`/`..`, no percent-encoding,
+  no dots in group directories) before any lookup, storage key, or upstream URL uses them.
 - **Auth.** Basic auth with a token as the password (any username); anonymous requests to private registries get
   401 with `WWW-Authenticate: Basic realm="Carrack"`, since Maven and Gradle send credentials only when challenged.
 - **Retention.** Maven policies judge releases with `keep_latest` and `max_age`, and the builds of each snapshot
@@ -1189,8 +1193,8 @@ What a cache keeps falls in two kinds:
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
-| Maven `maven-metadata.xml`, non-unique snapshot file | served | `GET` with `If-None-Match` |
-| Maven file | served forever | fetched, verified against the upstream's `.sha1` (or `.sha256`), cached |
+| Maven `maven-metadata.xml` | served | `GET` with `If-None-Match`, read up to 16 MiB |
+| Maven file | served forever | fetched (at most `CARRACK_MAVEN_FILE_LIMIT`), verified against every `.sha1`, `.sha256`, and `.sha512` the upstream publishes (one at least), cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.

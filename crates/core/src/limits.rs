@@ -38,11 +38,14 @@ pub struct BodyLimits {
     /// An npm package document: `npm publish` (with its tarballs inlined),
     /// deprecate, and unpublish.
     pub npm_document: usize,
+    /// One Maven file, streamed: a deploy's `PUT`, or a file a pull-through
+    /// cache fetches.
+    pub maven_file: u64,
 }
 
 impl Default for BodyLimits {
     fn default() -> Self {
-        Self { manifest: 4 << 20, npm_document: 256 << 20 }
+        Self { manifest: 4 << 20, npm_document: 256 << 20, maven_file: 2 << 30 }
     }
 }
 

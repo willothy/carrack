@@ -80,6 +80,21 @@ impl Server {
         self.send(Method::GET, path, Some(token), b"").await
     }
 
+    /// Sends a request with `path` exactly as written (HTTP clients resolve
+    /// `%2e%2e` and `..` before sending) and returns the status.
+    async fn raw(&self, method: &str, path: &str, token: &str) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(self.base.trim_start_matches("http://")).await.unwrap();
+        let auth = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("ci:{token}"));
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {auth}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }
+
     /// Deploys a file and its SHA-1 the way mvn does.
     async fn deploy(&self, path: &str, token: &str, body: &[u8]) {
         assert_eq!(self.put(path, token, body).await, StatusCode::CREATED, "{path}");
@@ -189,6 +204,94 @@ async fn deploy_resolve_and_permissions() {
     // Search finds Maven packages by any part of their coordinates.
     let found = server.api(Method::GET, "/api/v1/orgs/acme/packages?q=acme:li", Value::Null).await;
     assert_eq!(found["packages"][0]["name"], "com.acme:lib", "{found}");
+}
+
+/// A body that never ends: answering at all proves the server decided
+/// without reading it.
+fn endless() -> reqwest::Body {
+    let chunks = futures::stream::unfold((), |()| async {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        Some((Ok::<_, std::io::Error>(bytes::Bytes::from_static(&[0u8; 8192])), ()))
+    });
+    reqwest::Body::wrap_stream(chunks)
+}
+
+#[tokio::test]
+async fn deploys_are_authorized_before_their_bodies_are_read() {
+    let server = start().await;
+    let reader = server.token(json!(["read"])).await;
+    let put = |path: &str, token: Option<&str>| {
+        let request = server.http.put(format!("{}{LIB}/{path}", server.base)).body(endless());
+        let request = match token {
+            Some(token) => request.basic_auth("ci", Some(token)),
+            None => request,
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), request.send())
+    };
+    for path in ["1.0/lib-1.0.jar", "1.0/lib-1.0.jar.sha1", "maven-metadata.xml"] {
+        let anonymous = put(path, None).await.expect("answered without reading the body").unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let refused = put(path, Some(&reader)).await.expect("answered without reading the body").unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+        let invalid = put(path, Some("cky_wrong")).await.expect("answered without reading the body").unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED, "{path}");
+    }
+    let elsewhere = server.http.put(format!("{}/maven/acme/nope/com/acme/lib/1.0/lib-1.0.jar", server.base));
+    let elsewhere = tokio::time::timeout(std::time::Duration::from_secs(10), elsewhere.body(endless()).send());
+    assert_eq!(elsewhere.await.unwrap().unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn paths_are_validated_before_any_lookup() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    for path in [
+        "/maven/acme/jvm/com/%2e%2e/lib/1.0/lib-1.0.jar",
+        "/maven/acme/jvm/com/acme/%2E%2E%2Flib/1.0/lib-1.0.jar",
+        "/maven/acme/jvm/com/acme/lib/1.0/..%2flib-1.0.jar",
+        "/maven/acme/jvm/com/acme/lib/%2e/lib-1.0.jar",
+        "/maven/acme/jvm/com.acme/lib/1.0/lib-1.0.jar",
+        "/maven/acme/jvm/com/acme/lib/1.0/lib-1.0.jar%00",
+        "/maven/acme/jvm/com/acme/lib/1.0/lib 1.0.jar",
+    ] {
+        for method in ["PUT", "GET"] {
+            assert_eq!(server.raw(method, path, &writer).await, 400, "{method} {path}");
+        }
+    }
+    let packages = server.api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages", Value::Null).await;
+    assert_eq!(packages["packages"], json!([]), "nothing was stored: {packages}");
+}
+
+#[tokio::test]
+async fn deploys_are_capped_as_they_stream() {
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let limits = carrack_core::limits::BodyLimits { maven_file: 1024, ..Default::default() };
+    let carrack = Carrack::new(meta, blobs, config).await.unwrap().with_limits(limits, Default::default());
+    let carrack = Arc::new(carrack);
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server { base, admin, http: Client::new(), _meta: guard };
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "jvm", "format": "maven" })).await;
+    let writer = server.token(json!(["read", "write"])).await;
+
+    assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.pom"), &writer, &[1; 1024]).await, StatusCode::CREATED);
+    assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, &[1; 1025]).await, StatusCode::PAYLOAD_TOO_LARGE);
+    let unending =
+        server.http.put(format!("{}{LIB}/1.0/lib-1.0-sources.jar", server.base)).basic_auth("ci", Some(&writer));
+    let unending = tokio::time::timeout(std::time::Duration::from_secs(10), unending.body(endless()).send()).await;
+    assert_eq!(unending.unwrap().unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(server.get(&format!("{LIB}/1.0/lib-1.0.jar"), &writer).await.0, StatusCode::NOT_FOUND);
+    let files = server
+        .api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/versions/1.0", Value::Null)
+        .await;
+    assert_eq!(files["metadata"]["files"].as_object().unwrap().len(), 1, "{files}");
 }
 
 #[tokio::test]

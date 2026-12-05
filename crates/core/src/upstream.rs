@@ -260,6 +260,28 @@ pub async fn send(format: RegistryFormat, request: reqwest::RequestBuilder) -> R
     result.map_err(|err| Error::upstream(describe(err)))
 }
 
+/// Reads an upstream response body of at most `limit` bytes: refused by its
+/// `Content-Length` before any read, and cut off as soon as the bytes read
+/// pass the limit, whatever the upstream declared. Too large is an upstream
+/// failure.
+pub async fn read_capped(response: reqwest::Response, limit: usize) -> Result<Bytes> {
+    let url = response.url().clone();
+    let too_large = || Error::upstream(format!("{url} is larger than the {limit} bytes Carrack reads"));
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
+        if body.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(body))
+}
+
 /// A document served from a proxy registry's cache or its upstream.
 #[derive(Clone)]
 pub struct Document {
@@ -273,6 +295,21 @@ pub struct Document {
 /// Returns `None` when the upstream does not have the document. When the
 /// upstream fails and the document is cached, the cached one is served stale.
 pub async fn document<R>(carrack: &Arc<Carrack>, registry: &Registry, key: &str, request: R) -> Result<Option<Document>>
+where
+    R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
+{
+    document_capped(carrack, registry, key, usize::MAX, request).await
+}
+
+/// Like [`document`], refusing an upstream document larger than `limit`
+/// bytes as an upstream failure (see [`read_capped`]).
+pub async fn document_capped<R>(
+    carrack: &Arc<Carrack>,
+    registry: &Registry,
+    key: &str,
+    limit: usize,
+    request: R,
+) -> Result<Option<Document>>
 where
     R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
 {
@@ -294,7 +331,7 @@ where
     let (carrack_, format, registry_id, key_) = (carrack.clone(), registry.format, registry.id.clone(), key.to_owned());
     let previous = entry.clone().filter(|_| cached.is_some());
     let (_, flight) = carrack.upstream.single_flight(format!("{}/document/{key}", registry.id), move || {
-        refresh(carrack_, format, registry_id, key_, previous, request)
+        refresh(carrack_, format, registry_id, key_, previous, limit, request)
     });
     match (flight.await, cached) {
         (Err(Error::Upstream(message)), Some(body)) => {
@@ -311,6 +348,7 @@ async fn refresh<R>(
     registry_id: String,
     key: String,
     previous: Option<UpstreamEntry>,
+    limit: usize,
     request: R,
 ) -> Result<Option<Document>>
 where
@@ -339,7 +377,7 @@ where
     }
     tracing::info!(registry = registry_id, key, %status, "fetched a document from the upstream");
     let etag = response.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
+    let body = read_capped(response, limit).await?;
     let digest = carrack.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let entry = UpstreamEntry { registry_id, key, digest, size: body.len() as i64, etag, fetched_at: now };
     carrack.meta.put_upstream_entry(&entry).await?;

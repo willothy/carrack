@@ -2,7 +2,10 @@
 //! checksum files after each and the client's own `maven-metadata.xml`,
 //! which Carrack ignores in favor of the metadata it generates.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use axum::{
     body::{Body, to_bytes},
@@ -15,7 +18,7 @@ use carrack_core::{
     digest::Algorithm,
     model::{BlobLink, RegistryFormat, is_maven_snapshot},
 };
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 
 use crate::{
     MavenError, Result,
@@ -123,9 +126,23 @@ async fn upload(
     }
     let _slot = access.carrack.uploads.try_acquire(RegistryFormat::Maven).ok_or_else(MavenError::uploads_busy)?;
     let hashes: Arc<Mutex<Hashes>> = Arc::default();
-    let hashing = hashes.clone();
-    let stream =
-        body.into_data_stream().inspect_ok(move |chunk| hashing.lock().expect("hashes poisoned").update(chunk)).boxed();
+    let limit = access.carrack.body_limits.maven_file;
+    let too_large = Arc::new(AtomicBool::new(false));
+    let (hashing, over) = (hashes.clone(), too_large.clone());
+    let mut read = 0u64;
+    let stream = body
+        .into_data_stream()
+        .map(move |chunk| {
+            let chunk = chunk.map_err(|err| err.to_string())?;
+            read += chunk.len() as u64;
+            if read > limit {
+                over.store(true, Ordering::SeqCst);
+                return Err(format!("the file is larger than {limit} bytes"));
+            }
+            hashing.lock().expect("hashes poisoned").update(&chunk);
+            Ok(chunk)
+        })
+        .boxed();
     let (sent, checked) = (header_checksums(headers), hashes.clone());
     let check = move |digest: &Digest, size: u64| {
         let file = checked.lock().expect("hashes poisoned").clone().finish(digest, size);
@@ -138,7 +155,15 @@ async fn upload(
             None => Ok(()),
         }
     };
-    let (digest, size) = access.carrack.blobs.write_checked(Algorithm::Sha256, stream, check).await?;
+    let (digest, size) = match access.carrack.blobs.write_checked(Algorithm::Sha256, stream, check).await {
+        Err(_) if too_large.load(Ordering::SeqCst) => {
+            return Err(MavenError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{file} is larger than this server's {limit}-byte limit (CARRACK_MAVEN_FILE_LIMIT)"),
+            ));
+        }
+        written => written?,
+    };
     let stored = hashes.lock().expect("hashes poisoned").clone().finish(&digest, size);
     let link = BlobLink { digest, size: size as i64, media_type: Some(content_type(file).to_owned()) };
     access.carrack.link_blob(&access.registry, &package, &link).await?;

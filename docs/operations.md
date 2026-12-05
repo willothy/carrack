@@ -158,6 +158,7 @@ inside a request carries the request span, `trace_id` included; with `CARRACK_LO
 | `CARRACK_API_BODY_LIMIT` | `1MiB` | bodies of `/api`, `/auth`, and `/setup`; larger ones get 413 |
 | `CARRACK_MANIFEST_BODY_LIMIT` | `4MiB` | OCI manifests and indexes pushed; 413 `SIZE_INVALID` |
 | `CARRACK_NPM_DOCUMENT_BODY_LIMIT` | `256MiB` | npm package documents (`npm publish` inlines the tarball in base64); 413 |
+| `CARRACK_MAVEN_FILE_LIMIT` | `2GiB` | One Maven file, checked as it streams: a deploy's `PUT` (413), or a file a Maven cache fetches (502) |
 | `CARRACK_UPLOAD_CONCURRENCY` | `64` | OCI blob upload requests, npm document PUTs, cargo publishes, and Maven file PUTs streaming at once, per replica |
 | `CARRACK_REQUEST_TIMEOUT` | `2m` | time to response headers; 503 after it |
 | `CARRACK_BODY_IDLE_TIMEOUT` | `1m` | how long a request body may send nothing; the request then fails |

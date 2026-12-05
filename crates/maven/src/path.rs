@@ -126,15 +126,23 @@ pub fn route(path: &str) -> Result<Route> {
         Some((base, checksum)) => (base, Some(checksum)),
         None => (segments[n - 1], None),
     };
-    let coordinates =
-        |group: &[&str], artifact: &str| Coordinates { group: group.join("."), artifact: artifact.to_owned() };
+    // A group's segments hold no dots: `com/example` is group `com.example`, and
+    // `com.example/` is not another spelling of it.
+    let coordinates = |group: &[&str], artifact: &str| {
+        if let Some(dotted) = group.iter().find(|s| s.contains('.')) {
+            return Err(MavenError::invalid(format!(
+                "group path segment {dotted:?} contains a dot; use one directory per part"
+            )));
+        }
+        Ok(Coordinates { group: group.join("."), artifact: artifact.to_owned() })
+    };
     let target = match n {
         _ if last == METADATA && n >= 4 && segments[n - 2].ends_with("-SNAPSHOT") => {
-            Target::SnapshotMetadata(coordinates(&segments[..n - 3], segments[n - 3]), segments[n - 2].to_owned())
+            Target::SnapshotMetadata(coordinates(&segments[..n - 3], segments[n - 3])?, segments[n - 2].to_owned())
         }
-        _ if last == METADATA && n >= 3 => Target::ArtifactMetadata(coordinates(&segments[..n - 2], segments[n - 2])),
+        _ if last == METADATA && n >= 3 => Target::ArtifactMetadata(coordinates(&segments[..n - 2], segments[n - 2])?),
         _ if n >= 4 => Target::File {
-            coordinates: coordinates(&segments[..n - 3], segments[n - 3]),
+            coordinates: coordinates(&segments[..n - 3], segments[n - 3])?,
             dir: segments[n - 2].to_owned(),
             file: last.to_owned(),
         },
@@ -179,7 +187,21 @@ mod tests {
             axum::http::StatusCode::NOT_FOUND,
             "an artifact needs a group"
         );
-        for bad in ["com/../lib/1.0/x.jar", "com//lib/1.0/x.jar", "com/ex ample/lib/1.0/x.jar", "com/ex%2f/lib/1/x"] {
+        for bad in [
+            "com/../lib/1.0/x.jar",
+            "com/%2e%2e/lib/1.0/x.jar",
+            "com/%2E%2E%2F/lib/1.0/x.jar",
+            "com/..%2f/lib/1.0/x.jar",
+            "com//lib/1.0/x.jar",
+            "com/ex ample/lib/1.0/x.jar",
+            "com/ex%2f/lib/1/x",
+            "com/./lib/1.0/x.jar",
+            "com/lib/../maven-metadata.xml",
+            "com/lib/1.0/..",
+            "com/lib/1.0/lib-1.0.jar\\x",
+            "com.example/lib/1.0/lib-1.0.jar",
+            "com.example/lib/maven-metadata.xml",
+        ] {
             assert!(route(bad).is_err(), "{bad}");
         }
     }

@@ -26,6 +26,7 @@ use carrack_core::{
     Carrack,
     audit::{ActorKind, AuditQuery},
     blob::{BlobStore, Bucket},
+    limits::BodyLimits,
     outbound::Policy,
     service::CarrackConfig,
 };
@@ -164,7 +165,8 @@ async fn start() -> Server {
             .await
             .unwrap()
             .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()]))
-            .with_encryption_key(key),
+            .with_encryption_key(key)
+            .with_limits(BodyLimits { maven_file: 1 << 20, ..Default::default() }, Default::default()),
     );
     let admin = carrack_core::auth::generate_token().2;
     carrack.ensure_bootstrap_token(&admin).await.unwrap();
@@ -590,6 +592,14 @@ async fn maven_pull_through() {
     fake.put(&format!("{dir}/1.0/lib-1.0.pom.sha1"), "text/plain", sha1(pom));
     fake.put(&format!("{dir}/1.1/lib-1.1.jar"), "application/java-archive", bad.to_vec());
     fake.put(&format!("{dir}/1.1/lib-1.1.jar.sha1"), "text/plain", sha1(b"the real jar"));
+    // Published SHA-256s are checked too, and a file without any checksum is never cached.
+    fake.put(&format!("{dir}/1.2/lib-1.2.jar"), "application/java-archive", jar.to_vec());
+    fake.put(&format!("{dir}/1.2/lib-1.2.jar.sha1"), "text/plain", sha1(jar));
+    fake.put(&format!("{dir}/1.2/lib-1.2.jar.sha256"), "text/plain", sha256(b"something else")[7..].to_owned());
+    fake.put(&format!("{dir}/1.3/lib-1.3.jar"), "application/java-archive", jar.to_vec());
+    let big = vec![7u8; (1 << 20) + 1];
+    fake.put(&format!("{dir}/1.4/lib-1.4.jar"), "application/java-archive", big.clone());
+    fake.put(&format!("{dir}/1.4/lib-1.4.jar.sha1"), "text/plain", sha1(&big));
 
     let local = "/maven/acme/central/org/example/lib";
     let response = server.get(&format!("{local}/maven-metadata.xml"), &token, &[]).await;
@@ -612,6 +622,24 @@ async fn maven_pull_through() {
     assert_eq!(response.text().await.unwrap(), &sha256(jar)[7..], "cached files have every checksum");
     assert_eq!(server.get(&format!("{local}/1.0/lib-1.0.pom"), &token, &[]).await.bytes().await.unwrap(), pom);
     assert!(!server.arrives_whole(&format!("{local}/1.1/lib-1.1.jar"), &token).await);
+    assert!(!server.arrives_whole(&format!("{local}/1.2/lib-1.2.jar"), &token).await, "a wrong SHA-256 is refused");
+    let unverifiable = server.get(&format!("{local}/1.3/lib-1.3.jar"), &token, &[]).await;
+    assert_eq!(unverifiable.status(), StatusCode::BAD_GATEWAY, "no checksum, no cache");
+    let too_big = server.get(&format!("{local}/1.4/lib-1.4.jar"), &token, &[]).await;
+    assert_eq!(too_big.status(), StatusCode::BAD_GATEWAY, "files over CARRACK_MAVEN_FILE_LIMIT are refused");
+    // Encoded traversal is refused before any lookup (tests/maven.rs sends it raw); a dotted group segment would be
+    // another spelling of a group upstream.
+    let dotted = "/maven/acme/central/org.example/lib/maven-metadata.xml";
+    assert_eq!(server.get(dotted, &token, &[]).await.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        fake.state
+            .hits
+            .lock()
+            .unwrap()
+            .keys()
+            .all(|k| !k.contains("..") && !k.contains("%2") && !k.contains("org.example")),
+        "invalid paths never reach the upstream"
+    );
     assert_eq!(server.get(&format!("{local}/2.0/lib-2.0.jar"), &token, &[]).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(server.cached_versions().await, ["acme/central/org.example:lib@1.0"]);
     let versions = server

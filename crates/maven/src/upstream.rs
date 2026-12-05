@@ -23,7 +23,7 @@ use carrack_core::{
     outbound,
     upstream::{self, CacheStatus, Document, Fetched, Source},
 };
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use serde_json::{Value, json};
 
 use crate::{
@@ -46,10 +46,19 @@ fn request(carrack: &Carrack, registry: &Registry, path: &str) -> Result<reqwest
     })
 }
 
-/// A document below the upstream, from the cache within the TTL.
-async fn cached_document(access: &Access, key: String, path: &str) -> Result<Option<Document>, Error> {
-    let (carrack, registry, path) = (access.carrack.clone(), access.registry.clone(), path.to_owned());
-    upstream::document(&access.carrack, &access.registry, &key, move |_| request(&carrack, &registry, &path)).await
+/// The largest `maven-metadata.xml` read from an upstream.
+const METADATA_LIMIT: usize = 16 << 20;
+
+/// The largest checksum file read from an upstream: a hex digest, and
+/// perhaps a file name after it.
+const CHECKSUM_LIMIT: usize = 4 << 10;
+
+/// Metadata below the upstream, from the cache within the TTL.
+async fn cached_metadata(access: &Access, path: &str) -> Result<Option<Document>, Error> {
+    let (carrack, registry, path_) = (access.carrack.clone(), access.registry.clone(), path.to_owned());
+    let key = format!("meta/{path}");
+    let fetch = move |_: &carrack_core::outbound::Client| request(&carrack, &registry, &path_);
+    upstream::document_capped(&access.carrack, &access.registry, &key, METADATA_LIMIT, fetch).await
 }
 
 /// Metadata from the upstream. With the upstream down and nothing cached,
@@ -60,7 +69,7 @@ pub async fn metadata(
     path: &str,
     snapshot: Option<&str>,
 ) -> Result<Option<Document>> {
-    match cached_document(access, format!("meta/{path}"), path).await {
+    match cached_metadata(access, path).await {
         Ok(document) => Ok(document),
         Err(Error::Upstream(message)) => {
             tracing::warn!(path, error = %message, "upstream unavailable; serving metadata of the cached versions");
@@ -88,28 +97,36 @@ async fn upstream_checksum(
         _ => {}
     }
     let url = response.url().clone();
-    let body =
-        response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
+    let body = upstream::read_capped(response, CHECKSUM_LIMIT).await?;
     parse_checksum(&body, checksum)
         .map(Some)
         .ok_or_else(|| Error::upstream(format!("{url} is not a {} checksum", checksum.extension())))
 }
 
-/// The checksum a fetched file must match: the upstream's SHA-1, or its
-/// SHA-256 when it publishes no SHA-1.
-async fn expected_checksum(
+/// Every checksum a fetched file must match: each of the SHA-1, SHA-256,
+/// and SHA-512 the upstream publishes. A file with none of them is refused
+/// (MD5 alone does not count), so nothing is cached unverified.
+async fn expected_checksums(
     carrack: &Carrack,
     registry: &Registry,
     path: &str,
-) -> Result<Option<(Checksum, String)>, Error> {
-    if let Some(sha1) = upstream_checksum(carrack, registry, path, Checksum::Sha1).await? {
-        return Ok(Some((Checksum::Sha1, sha1)));
+) -> Result<Vec<(Checksum, String)>, Error> {
+    let (sha1, sha256, sha512) = futures::try_join!(
+        upstream_checksum(carrack, registry, path, Checksum::Sha1),
+        upstream_checksum(carrack, registry, path, Checksum::Sha256),
+        upstream_checksum(carrack, registry, path, Checksum::Sha512),
+    )?;
+    let expected: Vec<(Checksum, String)> =
+        [(Checksum::Sha1, sha1), (Checksum::Sha256, sha256), (Checksum::Sha512, sha512)]
+            .into_iter()
+            .filter_map(|(checksum, value)| value.map(|value| (checksum, value)))
+            .collect();
+    if expected.is_empty() {
+        return Err(Error::upstream(format!(
+            "the upstream publishes no SHA-1, SHA-256, or SHA-512 for {path}; refusing to cache it unverified"
+        )));
     }
-    let sha256 = upstream_checksum(carrack, registry, path, Checksum::Sha256).await?;
-    if sha256.is_none() {
-        tracing::warn!(path, "the upstream publishes no checksum for this file; caching it unverified");
-    }
-    Ok(sha256.map(|sha256| (Checksum::Sha256, sha256)))
+    Ok(expected)
 }
 
 /// Serves a file the cache does not hold yet, or its checksum.
@@ -123,19 +140,12 @@ pub async fn file(
 ) -> Result<Response> {
     let path = format!("{}/{dir}/{file}", coordinates.dir());
     if name.version == dir && is_maven_snapshot(dir) {
-        let full = match checksum {
-            Some(checksum) => format!("{path}.{}", checksum.extension()),
-            None => path.clone(),
-        };
-        let document = cached_document(access, format!("file/{full}"), &full)
-            .await?
-            .ok_or_else(|| MavenError::not_found(&full))?;
-        let response = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, content_type(&full))
-            .body(Body::from(document.body))
-            .expect("valid response");
-        return Ok(cached(response, document.status));
+        // A non-unique snapshot file changes in place upstream, so there is
+        // nothing to verify it against; clients resolve snapshots through
+        // their metadata to timestamped builds, which are cached.
+        return Err(MavenError::not_found(format!(
+            "{path}: caches hold timestamped snapshot builds; resolve {dir} through its maven-metadata.xml"
+        )));
     }
     if let Some(checksum) = checksum {
         // A client asking for a checksum first (Gradle does) gets the
@@ -145,38 +155,50 @@ pub async fn file(
             .ok_or_else(|| MavenError::not_found(&path))?;
         return Ok(cached(text(value), CacheStatus::Miss));
     }
-    // The checksum is read inside the shared fetch, so concurrent requests
+    // The checksums are read inside the shared fetch, so concurrent requests
     // for the file make one round of upstream requests between them.
     let hashes: Arc<Mutex<Hashes>> = Arc::default();
-    let expected: Arc<Mutex<Option<(Checksum, String)>>> = Arc::default();
+    let expected: Arc<Mutex<Vec<(Checksum, String)>>> = Arc::default();
+    let limit = access.carrack.body_limits.maven_file;
     let (carrack, registry, path_) = (access.carrack.clone(), access.registry.clone(), path.clone());
     let (hashing, expecting) = (hashes.clone(), expected.clone());
     let open = move || async move {
-        *expecting.lock().expect("checksum poisoned") = expected_checksum(&carrack, &registry, &path_).await?;
         let response = upstream::send(RegistryFormat::Maven, request(&carrack, &registry, &path_)?).await?;
+        let size = response.content_length();
+        let shown = path_.clone();
+        let too_large =
+            move || Error::upstream(format!("{shown} is larger than CARRACK_MAVEN_FILE_LIMIT ({limit} bytes)"));
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::GONE => Err(Error::not_found(path_)),
-            status if status.is_success() => Ok(Source {
-                size: response.content_length(),
-                body: response
-                    .bytes_stream()
-                    .map_err(|err| Error::upstream(outbound::describe(err)))
-                    .inspect_ok(move |chunk| hashing.lock().expect("hashes poisoned").update(chunk))
-                    .boxed(),
-            }),
+            _ if size.is_some_and(|size| size > limit) => Err(too_large()),
+            status if status.is_success() => {
+                // Only for a file that exists: one without checksums is refused, a missing one is a 404.
+                *expecting.lock().expect("checksum poisoned") = expected_checksums(&carrack, &registry, &path_).await?;
+                let mut read = 0u64;
+                let body = response.bytes_stream().map(move |chunk| {
+                    let chunk = chunk.map_err(|err| Error::upstream(outbound::describe(err)))?;
+                    read += chunk.len() as u64;
+                    if read > limit {
+                        return Err(too_large());
+                    }
+                    hashing.lock().expect("hashes poisoned").update(&chunk);
+                    Ok(chunk)
+                });
+                Ok(Source { size, body: body.boxed() })
+            }
             status => Err(Error::upstream(format!("{} answered {status}", response.url()))),
         }
     };
     let (checked, shown) = (hashes.clone(), path.clone());
     let check = move |digest: &Digest, size: u64| {
-        let Some((checksum, wanted)) = expected.lock().expect("checksum poisoned").take() else { return Ok(()) };
         let file = checked.lock().expect("hashes poisoned").clone().finish(digest, size);
-        match file.checksum(checksum) == wanted {
-            true => Ok(()),
-            false => Err(Error::upstream(format!(
+        let expected = std::mem::take(&mut *expected.lock().expect("checksum poisoned"));
+        match expected.iter().find(|(checksum, wanted)| file.checksum(*checksum) != wanted) {
+            None => Ok(()),
+            Some((checksum, wanted)) => Err(Error::upstream(format!(
                 "the upstream sent {shown} with {} {}, not its published {wanted}; refusing to cache it",
                 checksum.extension(),
-                file.checksum(checksum)
+                file.checksum(*checksum)
             ))),
         }
     };
