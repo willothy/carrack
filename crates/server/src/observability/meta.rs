@@ -20,6 +20,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
+    signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -166,6 +167,15 @@ instrumented! {
     release_lease(name: &str, holder: &str) -> ();
     upstream_entry(registry_id: &str, key: &str) -> Option<UpstreamEntry>;
     put_upstream_entry(entry: &UpstreamEntry) -> ();
+    signature_policy(registry_id: &str) -> Option<SignaturePolicy>;
+    put_signature_policy(registry_id: &str, policy: &SignaturePolicy, audit: &AuditRecord) -> ();
+    delete_signature_policy(registry_id: &str, audit: &AuditRecord) -> bool;
+    signature_verdict(package_id: &str, digest: &Digest) -> Option<SignatureVerdict>;
+    signature_verdicts(package_id: &str) -> Vec<SignatureVerdict>;
+    put_signature_verdict(verdict: &SignatureVerdict) -> ();
+    delete_signature_verdicts(package_id: &str, digests: Option<&[Digest]>) -> ();
+    signature_violations(registry_id: &str, revision: &str, limit: usize) -> Vec<(String, SignatureVerdict)>;
+    manifest_parents(package_id: &str, digest: &Digest) -> Vec<Version>;
     create_invitation(invitation: &Invitation, audit: &AuditRecord) -> ();
     invitation(id: &str) -> Option<Invitation>;
     list_invitations(org_id: &str) -> Vec<Invitation>;

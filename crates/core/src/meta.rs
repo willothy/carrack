@@ -22,6 +22,7 @@ use crate::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
+    signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -284,6 +285,43 @@ pub trait MetaStore: Send + Sync + 'static {
     /// said, not a change anyone made. Deleting the registry deletes its
     /// entries.
     async fn put_upstream_entry(&self, entry: &UpstreamEntry) -> Result<()>;
+
+    // Signature policies (see `crate::signing`) and the verdicts cached
+    // under them.
+
+    async fn signature_policy(&self, registry_id: &str) -> Result<Option<SignaturePolicy>>;
+    /// Creates or replaces a registry's signature policy and drops the
+    /// registry's cached verdicts. Deleting the registry deletes its policy.
+    async fn put_signature_policy(
+        &self,
+        registry_id: &str,
+        policy: &SignaturePolicy,
+        audit: &AuditRecord,
+    ) -> Result<()>;
+    /// Deletes the policy and the registry's verdicts; returns whether there
+    /// was a policy.
+    async fn delete_signature_policy(&self, registry_id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// The cached verdict for a manifest of a package, under any revision.
+    async fn signature_verdict(&self, package_id: &str, digest: &Digest) -> Result<Option<SignatureVerdict>>;
+    /// Every cached verdict of a package, in any order.
+    async fn signature_verdicts(&self, package_id: &str) -> Result<Vec<SignatureVerdict>>;
+    /// Creates or replaces the verdict for `(package_id, digest)`. Not
+    /// audited: it caches a computation. Does nothing when the version no
+    /// longer exists; deleting the version deletes its verdict.
+    async fn put_signature_verdict(&self, verdict: &SignatureVerdict) -> Result<()>;
+    /// Drops a package's cached verdicts for `digests`, or all of them.
+    async fn delete_signature_verdicts(&self, package_id: &str, digests: Option<&[Digest]>) -> Result<()>;
+    /// Unsigned and invalid verdicts of the registry under `revision`, with
+    /// their package names, newest check first.
+    async fn signature_violations(
+        &self,
+        registry_id: &str,
+        revision: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, SignatureVerdict)>>;
+    /// Versions of the package that list `digest` as a `manifest` ref (the
+    /// image indexes containing it), oldest first.
+    async fn manifest_parents(&self, package_id: &str, digest: &Digest) -> Result<Vec<Version>>;
 
     /// Fails with `Error::Conflict` while the org has an invitation for the
     /// same email.

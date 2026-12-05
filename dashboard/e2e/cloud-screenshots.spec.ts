@@ -22,7 +22,7 @@ for (const theme of ['light', 'dark'] as const) {
     await shot('01-unknown-workspace')
 
     await page.goto(`${hosted}/sign-in`)
-    await expect(page.getByRole('button', { name: 'Sign in with Gantry Cloud' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Continue with email' })).toBeVisible()
     await shot('02-cloud-sign-in')
 
     await cloudSignIn(page, hosted)

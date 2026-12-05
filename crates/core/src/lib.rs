@@ -9,6 +9,7 @@
 pub mod audit;
 pub mod auth;
 pub mod blob;
+pub mod client_ip;
 pub mod digest;
 pub mod encryption;
 pub mod error;
@@ -22,6 +23,7 @@ pub mod scim;
 pub mod search;
 pub mod service;
 pub mod session_keys;
+pub mod signing;
 pub mod upstream;
 pub mod webhook;
 

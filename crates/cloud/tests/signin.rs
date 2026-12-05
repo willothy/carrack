@@ -352,3 +352,183 @@ async fn magic_links_are_rate_limited() {
     let response = browser.post_form(&format!("{}/login/email/verify", cloud.url), &[("token", &token)]).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
+
+/// With an allowlist, only listed emails and domains create accounts, by
+/// every method, checked against each provider's verified email; sign-in
+/// links go to no one else; users from before the allowlist still sign in.
+#[tokio::test]
+async fn sign_ups_are_limited_to_the_allowlist() {
+    let (github, base) = FakeGitHub::start().await;
+    let github_config = GitHub {
+        client_id: "gh-client".into(),
+        client_secret: "gh-secret".into(),
+        url: base.parse().unwrap(),
+        api_url: format!("{base}/api/").parse().unwrap(),
+    };
+    let google = Idp::start("google-client", "google-secret").await;
+    let google_config =
+        Google { client_id: "google-client".into(), client_secret: "google-secret".into(), issuer: google.issuer() };
+    let options = Options {
+        github: Some(github_config),
+        google: Some(google_config),
+        signup_allowlist: vec!["ada@example.test".to_owned(), "@corp.test".to_owned()],
+        ..Default::default()
+    };
+    let Some(cloud) = support::cloud(options).await else { return };
+    let signed_in = |email: &str| format!("Signed in as <strong>{email}</strong>");
+
+    // Listed: by email link, GitHub, and Google.
+    cloud.sign_in_by_email(&mut Browser::new(), "Ada@Example.test").await;
+    github.set(7, "bob", json!([{ "email": "bob@corp.test", "primary": true, "verified": true }]));
+    let page = Browser::new().follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("bob@corp.test")));
+    google.set_user("g-1", "carol@corp.test", true);
+    let page = Browser::new().follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("carol@corp.test")));
+
+    // Unlisted: the same page, but no link is mailed.
+    for email in ["eve@example.test", "eve@sub.corp.test"] {
+        let response =
+            cloud.http.post(format!("{}/login/email", cloud.url)).form(&[("email", email)]).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.text().await.unwrap().contains(&format!("If {email} can receive mail")));
+        assert!(cloud.outbox.lock().unwrap().iter().all(|m| m.to != email), "no link to {email}");
+    }
+    // Unlisted by GitHub or Google: refused, even when an unverified listed
+    // address is also on the account.
+    github.set(
+        9,
+        "eve",
+        json!([
+            { "email": "eve@example.test", "primary": true, "verified": true },
+            { "email": "ada2@corp.test", "primary": false, "verified": false },
+        ]),
+    );
+    let mut eve = Browser::new();
+    let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
+    google.set_user("g-2", "mallory@example.test", true);
+    let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
+    google.set_user("g-3", "dave@corp.test", false);
+    let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(eve.cookie.is_none());
+
+    let mut db = <sqlx::PgConnection as sqlx::Connection>::connect(&cloud.db_url()).await.unwrap();
+    let users: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM users ORDER BY email").fetch_all(&mut db).await.unwrap();
+    assert_eq!(users, ["ada@example.test", "bob@corp.test", "carol@corp.test"]);
+
+    // A user from before the allowlist signs in by any method.
+    sqlx::query("INSERT INTO users (id, email, created_at) VALUES ('early', 'eve@example.test', now())")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("eve@example.test")));
+    cloud.sign_in_by_email(&mut Browser::new(), "eve@example.test").await;
+    cloud.cloud.verify_audit().await.unwrap();
+}
+
+/// Dashboards list the configured methods from `/v1/sign-in` and send a
+/// `login_method` hint, which goes straight to that method.
+#[tokio::test]
+async fn dashboards_go_straight_to_a_sign_in_method() {
+    let (github, base) = FakeGitHub::start().await;
+    let config = GitHub {
+        client_id: "gh-client".into(),
+        client_secret: "gh-secret".into(),
+        url: base.parse().unwrap(),
+        api_url: format!("{base}/api/").parse().unwrap(),
+    };
+    let Some(cloud) = support::cloud(Options { github: Some(config), ..Default::default() }).await else { return };
+    let methods: Value =
+        cloud.http.get(format!("{}/v1/sign-in", cloud.url)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(methods, json!({ "methods": ["github", "email"], "sign_ups": "open" }));
+
+    let (_, challenge) = support::pkce();
+    let authorize = |method: &str| {
+        format!(
+            "{}/oauth/authorize?response_type=code&client_id=gantry-dashboard&redirect_uri=http://localhost:3000/cloud/callback&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256&login_method={method}",
+            cloud.url
+        )
+    };
+    let mut browser = Browser::new();
+    let to_login = browser.get(&authorize("github")).await;
+    let location = to_login.headers()["location"].to_str().unwrap().to_owned();
+    assert!(location.starts_with("/login?return_to=%2Foauth%2Fauthorize") && location.ends_with("&method=github"));
+    let to_github = browser.get(&format!("{}{location}", cloud.url)).await;
+    assert!(
+        to_github.headers()["location"].to_str().unwrap().starts_with("/login/github?return_to=%2Foauth%2Fauthorize")
+    );
+
+    let page = browser.follow_to_page(&authorize("email")).await.text().await.unwrap();
+    assert!(page.contains("Continue with email") && page.contains(r#"action="/login/email""#));
+    assert!(!page.contains("/login/github") && !page.contains(r#"action="/login/sso""#));
+    let page = browser.follow_to_page(&authorize("sso")).await.text().await.unwrap();
+    assert!(page.contains(r#"action="/login/sso""#) && !page.contains(r#"action="/login/email""#));
+    let page = browser.follow_to_page(&authorize("other")).await.text().await.unwrap();
+    assert!(page.contains("/login/github") && page.contains(r#"action="/login/email""#));
+
+    // Once signed in, the hint changes nothing: the code comes back at once.
+    github.set(7, "octo", json!([{ "email": "octo@users.test", "primary": true, "verified": true }]));
+    browser.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    let landed = browser.follow(&authorize("email"), "http://localhost:3000/cloud/callback").await;
+    assert!(query(&landed, "code").is_some());
+}
+
+/// Behind a proxy, a client's own X-Forwarded-For entries count for nothing:
+/// sign-in links are limited by the address the proxy saw, and audit events
+/// record it. Both proxy shapes: the last X-Forwarded-For entry, and a header
+/// the proxy sets itself (Fly-Client-IP).
+#[tokio::test]
+async fn spoofed_forwarded_for_neither_dodges_link_limits_nor_fakes_audit_ips() {
+    use gantry_core::client_ip::ClientIp;
+    let shapes = [
+        (ClientIp::ForwardedFor, "x-forwarded-for", "203.0.113.7"),
+        ("fly-client-ip".parse().unwrap(), "fly-client-ip", "203.0.113.7"),
+    ];
+    for (client_ip, header, real) in shapes {
+        let Some(cloud) = support::cloud(Options { client_ip, ..Default::default() }).await else { return };
+        // Each request claims another address in X-Forwarded-For; the proxy's
+        // own entry (or header) names the same client every time.
+        let send = |i: usize, client: &'static str| {
+            let spoofed = format!("198.51.100.{i}");
+            let mut request = cloud
+                .http
+                .post(format!("{}/login/email", cloud.url))
+                .form(&[("email", format!("user{i}@example.test"))]);
+            request = match header {
+                "x-forwarded-for" => request.header("x-forwarded-for", format!("{spoofed}, {client}")),
+                _ => request.header("x-forwarded-for", spoofed).header(header, client),
+            };
+            async move { assert_eq!(request.send().await.unwrap().status(), StatusCode::OK) }
+        };
+        for i in 0..21 {
+            send(i, real).await;
+        }
+        let mailed = |email: &str| cloud.outbox.lock().unwrap().iter().filter(|m| m.to == email).count();
+        assert_eq!(cloud.outbox.lock().unwrap().len(), 20, "{header}: one client gets 20 links an hour");
+        assert_eq!(mailed("user20@example.test"), 0, "{header}: the 21st link is refused");
+        send(21, "203.0.113.8").await;
+        assert_eq!(mailed("user21@example.test"), 1, "{header}: another client has its own limit");
+
+        // The sign-in that creates user0 is audited with the proxy's address.
+        let token = query(&cloud.link_for("user0@example.test"), "token").unwrap();
+        let verify = cloud.http.post(format!("{}/login/email/verify", cloud.url)).form(&[("token", &token)]);
+        let verify = match header {
+            "x-forwarded-for" => verify.header("x-forwarded-for", format!("6.6.6.6, {real}")),
+            _ => verify.header("x-forwarded-for", "6.6.6.6").header(header, real),
+        };
+        assert!(verify.send().await.unwrap().status().is_success());
+        let mut db = <sqlx::PgConnection as sqlx::Connection>::connect(&cloud.db_url()).await.unwrap();
+        let ip: Option<String> = sqlx::query_scalar("SELECT ip FROM audit_events WHERE action = 'user.create'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(ip.as_deref(), Some(real), "{header}: the audit event records the proxy's address");
+    }
+}

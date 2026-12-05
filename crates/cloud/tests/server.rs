@@ -764,3 +764,10 @@ async fn secret_registrations_roll_to_a_key() {
     let assertion = rolled.assertion(&client.client_id, &token_endpoint).unwrap();
     assert_eq!(redeem_with(&cloud, &assertion).await.1, "invalid_grant");
 }
+
+#[tokio::test]
+async fn readyz_checks_the_database() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let response = cloud.http.get(format!("{}/readyz", cloud.url)).send().await.unwrap();
+    assert_eq!((response.status(), response.text().await.unwrap().as_str()), (StatusCode::OK, "ready"));
+}

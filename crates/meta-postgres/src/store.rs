@@ -19,6 +19,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -48,7 +49,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_tombstones.sql")),
     (6, include_str!("../migrations/0006_keys.sql")),
     (7, include_str!("../migrations/0007_webhooks.sql")),
-    (8, include_str!("../migrations/0008_lifecycle.sql")),
+    (8, include_str!("../migrations/0008_signatures.sql")),
+    (9, include_str!("../migrations/0009_lifecycle.sql")),
 ];
 
 /// Revokes the API tokens and sessions bound to `user_id` (in `org_id`, or
@@ -2544,6 +2546,171 @@ impl MetaStore for PostgresMeta {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)
+    }
+
+    async fn signature_policy(&self, registry_id: &str) -> Result<Option<SignaturePolicy>> {
+        let row: Option<rows::SignaturePolicyRow> =
+            sqlx::query_as("SELECT policy, revision, updated_at FROM signature_policies WHERE registry_id = $1")
+                .bind(registry_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        Ok(row.map(rows::signature_policy))
+    }
+
+    async fn put_signature_policy(
+        &self,
+        registry_id: &str,
+        policy: &SignaturePolicy,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO signature_policies (registry_id, policy, revision, updated_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (registry_id) DO UPDATE SET policy = excluded.policy, revision = excluded.revision, \
+             updated_at = excluded.updated_at",
+        )
+        .bind(registry_id)
+        .bind(Json(policy))
+        .bind(&policy.revision)
+        .bind(policy.updated_at.unwrap_or_else(Utc::now))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query("DELETE FROM signature_verdicts WHERE registry_id = $1")
+            .bind(registry_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn delete_signature_policy(&self, registry_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let deleted = sqlx::query("DELETE FROM signature_policies WHERE registry_id = $1")
+            .bind(registry_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+        sqlx::query("DELETE FROM signature_verdicts WHERE registry_id = $1")
+            .bind(registry_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if deleted > 0 {
+            insert_audit(&mut tx, audit).await?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(deleted > 0)
+    }
+
+    async fn signature_verdict(&self, package_id: &str, digest: &Digest) -> Result<Option<SignatureVerdict>> {
+        let sql =
+            concat!("SELECT ", verdict_cols!(), " FROM signature_verdicts s WHERE s.package_id = $1 AND s.digest = $2");
+        sqlx::query_as(sql)
+            .bind(package_id)
+            .bind(digest.as_str())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(rows::signature_verdict)
+            .transpose()
+    }
+
+    async fn signature_verdicts(&self, package_id: &str) -> Result<Vec<SignatureVerdict>> {
+        let sql = concat!("SELECT ", verdict_cols!(), " FROM signature_verdicts s WHERE s.package_id = $1");
+        sqlx::query_as(sql)
+            .bind(package_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(rows::signature_verdict)
+            .collect()
+    }
+
+    async fn put_signature_verdict(&self, verdict: &SignatureVerdict) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO signature_verdicts (package_id, digest, registry_id, version_id, revision, status, details, \
+             checked_at) SELECT $1, $2, $3, id, $4, $5, $6, $7 FROM versions WHERE id = $8 AND package_id = $1 \
+             ON CONFLICT (package_id, digest) DO UPDATE SET version_id = excluded.version_id, \
+             revision = excluded.revision, status = excluded.status, details = excluded.details, \
+             checked_at = excluded.checked_at",
+        )
+        .bind(&verdict.package_id)
+        .bind(verdict.digest.as_str())
+        .bind(&verdict.registry_id)
+        .bind(&verdict.revision)
+        .bind(verdict.status.as_str())
+        .bind(Json(&verdict.details))
+        .bind(verdict.checked_at)
+        .bind(&verdict.version_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn delete_signature_verdicts(&self, package_id: &str, digests: Option<&[Digest]>) -> Result<()> {
+        let query = match digests {
+            None => sqlx::query("DELETE FROM signature_verdicts WHERE package_id = $1").bind(package_id),
+            Some(digests) => sqlx::query("DELETE FROM signature_verdicts WHERE package_id = $1 AND digest = ANY($2)")
+                .bind(package_id)
+                .bind(digests.iter().map(|d| d.to_string()).collect::<Vec<_>>()),
+        };
+        query.execute(&self.pool).await.map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn signature_violations(
+        &self,
+        registry_id: &str,
+        revision: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, SignatureVerdict)>> {
+        let sql = concat!(
+            "SELECT ",
+            verdict_cols!(),
+            ", p.name FROM signature_verdicts s JOIN packages p ON p.id = s.package_id \
+             WHERE s.registry_id = $1 AND s.revision = $2 AND s.status IN ($3, $4) \
+             ORDER BY s.checked_at DESC, s.package_id, s.digest LIMIT $5"
+        );
+        let rows: Vec<(String, String, String, String, String, String, Json<Value>, DateTime<Utc>, String)> =
+            sqlx::query_as(sql)
+                .bind(registry_id)
+                .bind(revision)
+                .bind(VerdictStatus::Unsigned.as_str())
+                .bind(VerdictStatus::Invalid.as_str())
+                .bind(limit as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(package_id, digest, registry_id, version_id, revision, status, details, checked_at, name)| {
+                let row = (package_id, digest, registry_id, version_id, revision, status, details, checked_at);
+                Ok((name, rows::signature_verdict(row)?))
+            })
+            .collect()
+    }
+
+    async fn manifest_parents(&self, package_id: &str, digest: &Digest) -> Result<Vec<Version>> {
+        let sql = concat!(
+            "SELECT ",
+            version_cols!(),
+            " FROM versions v JOIN version_refs r ON r.version_id = v.id \
+             WHERE v.package_id = $1 AND r.kind = 'manifest' AND r.digest = $2 ORDER BY v.created_at, v.id"
+        );
+        sqlx::query_as(sql)
+            .bind(package_id)
+            .bind(digest.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(rows::version)
+            .collect()
     }
 
     async fn create_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<()> {

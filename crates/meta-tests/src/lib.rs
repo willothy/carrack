@@ -19,6 +19,7 @@ mod lifecycle;
 mod orgs;
 mod packages;
 mod search;
+mod signing;
 mod sso;
 mod support;
 mod tokens;
@@ -26,8 +27,8 @@ mod upstream;
 mod webhooks;
 
 pub use self::{
-    audit::*, cloud::*, gc::*, identity::*, keys::*, lifecycle::*, orgs::*, packages::*, search::*, sso::*, tokens::*,
-    upstream::*, webhooks::*,
+    audit::*, cloud::*, gc::*, identity::*, keys::*, lifecycle::*, orgs::*, packages::*, search::*, signing::*, sso::*,
+    tokens::*, upstream::*, webhooks::*,
 };
 
 /// Expands to one test per case. `$open` names an async function returning
@@ -105,6 +106,9 @@ macro_rules! suite {
             concurrent_webhook_claims_take_each_once,
             webhook_secrets_reseal,
             audit_export_cursors_compare_and_swap,
+            signature_policies_replace_and_drop_verdicts,
+            signature_verdicts_follow_their_versions,
+            manifest_parents_are_the_indexes_listing_a_manifest,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {

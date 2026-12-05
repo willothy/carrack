@@ -9,7 +9,7 @@ mod upstream;
 use std::sync::Arc;
 
 use axum::{
-    Router,
+    Json, Router,
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
@@ -19,11 +19,13 @@ use chrono::{Duration, Utc};
 use gantry_core::{Error, auth::hash_secret};
 use gantry_oidc::random_secret;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::{
     Cloud, Origin,
     accounts::{self, Verified},
     db::db_err,
+    error::ApiError,
     pages::{self, escape},
 };
 
@@ -142,16 +144,86 @@ pub fn failure(err: Error) -> Response {
     }
 }
 
+/// `GET /v1/sign-in`: the methods this cloud signs people in with, so a
+/// dashboard can offer them before sending people here: `github` and
+/// `google` when configured, `email` always, and `sso` once a company has
+/// single sign-on on a verified domain; and whether sign-ups are `open` or
+/// limited to the `allowlist`.
+pub async fn methods(State(cloud): State<Arc<Cloud>>) -> Result<Json<Value>, ApiError> {
+    let sso: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM company_domains d JOIN company_sso s ON s.company_id = d.company_id \
+         WHERE d.verified_at IS NOT NULL)",
+    )
+    .fetch_one(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    let methods: Vec<&str> = [
+        cloud.config.github.is_some().then_some("github"),
+        cloud.config.google.is_some().then_some("google"),
+        Some("email"),
+        sso.then_some("sso"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let sign_ups = if cloud.config.signup_allowlist.is_empty() { "open" } else { "allowlist" };
+    Ok(Json(json!({ "methods": methods, "sign_ups": sign_ups })))
+}
+
 #[derive(Deserialize)]
 pub struct LoginParams {
     return_to: Option<String>,
     error: Option<String>,
+    /// Go straight to one method: `github` and `google` redirect to the
+    /// provider, `email` and `sso` show only that form.
+    method: Option<String>,
 }
 
 async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginParams>) -> Response {
     let return_to = escape(&safe_return(params.return_to.as_deref()));
     let encoded: String =
         url::form_urlencoded::byte_serialize(safe_return(params.return_to.as_deref()).as_bytes()).collect();
+    let method = params.method.as_deref().filter(|_| params.error.is_none());
+    match method {
+        Some("github") if cloud.config.github.is_some() => {
+            return Redirect::to(&format!("/login/github?return_to={encoded}")).into_response();
+        }
+        Some("google") if cloud.config.google.is_some() => {
+            return Redirect::to(&format!("/login/google?return_to={encoded}")).into_response();
+        }
+        _ => {}
+    }
+    let email_form = format!(
+        r#"<form method="post" action="/login/email">
+<label for="email">Email</label>
+<input id="email" name="email" type="email" autocomplete="email" required aria-describedby="email-hint"{}>
+<p class="hint" id="email-hint">We'll send you a link to sign in. New here? It creates your account.</p>
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button primary" type="submit">Email me a sign-in link</button>
+</form>"#,
+        if method == Some("email") { " autofocus" } else { "" }
+    );
+    let sso_form = format!(
+        r#"<form method="post" action="/login/sso">
+<label for="sso-email">Work email</label>
+<input id="sso-email" name="email" type="email" autocomplete="email" required aria-describedby="sso-hint"{}>
+<p class="hint" id="sso-hint">For companies that sign in with their own identity provider.</p>
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button" type="submit">Sign in with SSO</button>
+</form>"#,
+        if method == Some("sso") { " autofocus" } else { "" }
+    );
+    match method {
+        Some("email") => {
+            let body = format!(r#"<div class="card">{email_form}</div>"#);
+            return pages::page(StatusCode::OK, "Sign in", "Continue with email", None, &body);
+        }
+        Some("sso") => {
+            let body = format!(r#"<div class="card">{sso_form}</div>"#);
+            return pages::page(StatusCode::OK, "Sign in", "Sign in with SSO", None, &body);
+        }
+        _ => {}
+    }
     let mut body = String::new();
     if let Some(error) = &params.error {
         body.push_str(&format!(r#"<p class="alert" role="alert">{}</p>"#, escape(error)));
@@ -172,24 +244,10 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
         body.push_str(&providers);
         body.push_str(r#"<div class="or" aria-hidden="true">or</div>"#);
     }
-    body.push_str(&format!(
-        r#"<form method="post" action="/login/email">
-<label for="email">Email</label>
-<input id="email" name="email" type="email" autocomplete="email" required aria-describedby="email-hint">
-<p class="hint" id="email-hint">We'll send you a link to sign in.</p>
-<input type="hidden" name="return_to" value="{return_to}">
-<button class="button primary" type="submit">Email me a sign-in link</button>
-</form>
-<div class="or" aria-hidden="true">or</div>
-<form method="post" action="/login/sso">
-<label for="sso-email">Work email</label>
-<input id="sso-email" name="email" type="email" autocomplete="email" required aria-describedby="sso-hint">
-<p class="hint" id="sso-hint">For companies that sign in with their own identity provider.</p>
-<input type="hidden" name="return_to" value="{return_to}">
-<button class="button" type="submit">Continue with company SSO</button>
-</form>
-</div>"#
-    ));
+    body.push_str(&email_form);
+    body.push_str(r#"<div class="or" aria-hidden="true">or</div>"#);
+    body.push_str(&sso_form);
+    body.push_str("</div>");
     pages::page(StatusCode::OK, "Sign in", "Sign in to Gantry", Some("One account for every Gantry registry"), &body)
 }
 

@@ -31,7 +31,7 @@ flowchart LR
 | `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally logged to a bucket or synced to Turso Cloud |
 | `gantry-meta-postgres` | `MetaStore` on Postgres, for several replicas |
 | `gantry-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
-| `gantry-oci` | OCI Distribution v1.1 |
+| `gantry-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
 | `gantry-npm` | The npm registry protocol |
 | `gantry-cargo` | Cargo sparse registry and web API |
 | `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
@@ -773,6 +773,119 @@ A repository `<org>/<registry>/<name>` is package `<name>` in an `oci` registry.
 keyed by digest and stored as blobs; tags are tags; layers are blobs linked to the package. Cross-repository
 mounts link an existing blob without copying it. `/v2/token` implements the Docker bearer handshake.
 
+## Signed images
+
+An OCI registry may have a **signature policy** (`PUT /orgs/{org}/registries/{registry}/signature-policy`, org
+administrators; none by default): manifests in the repositories it covers are served only when a trusted cosign
+signature covers them.
+
+| Field | Meaning |
+| --- | --- |
+| `mode` | `enforce` refuses manifests without a trusted signature; `audit` serves them and records the violation |
+| `repositories` | Glob of repository (package) names the policy covers; default all |
+| `keys` | `{name, pem}` public keys (`cosign.pub`: ECDSA P-256/P-384, RSA, Ed25519); several for rollover |
+| `identities` | Keyless signers: `{issuer, subject}` or `{issuer, subject_regex}` (the whole subject must match) |
+| `trusted_root` | A Sigstore `trusted_root.json` for this policy's keyless signatures, replacing the server's |
+| `revision`, `updated_at` | Set by the server on every save |
+
+**What counts as a signature.** Gantry finds a manifest's signatures where cosign stores them in the same
+repository: referrers (OCI 1.1 `subject`) holding a Sigstore bundle (cosign v3's default: a DSSE in-toto statement
+with predicate `https://sigstore.dev/cosign/sign/v1` naming the digest, or a message signature over it) or cosign's
+simple-signing layers, and the legacy `sha256-<hex>.sig` tag. Attestations and SBOMs are not signatures. A signature
+is trusted when:
+
+- **a key** of the policy verifies it (no transparency log is required: the key is the trust), or
+- **its Fulcio certificate** names a trusted identity (the issuer extension and a subject alternative name), chains to
+  a certificate authority of the trusted root valid at the signing time, has the code-signing usage and the
+  digital-signature key usage, is not itself a CA, and has no critical extension Gantry does not know; the
+  signature is in a transparency log the root names, proven by a signed entry timestamp (SET) or by an RFC 6962
+  inclusion proof with the log's signed checkpoint, and the entry's body (`hashedrekord` or `dsse`, Rekor v1 or
+  v2) records this signature by this certificate over this content; and the signing time comes from a verified SET
+  or an RFC 3161 timestamp from a timestamp authority of the root (Rekor v2 entries carry no SET).
+
+A simple-signing payload that names a `docker-reference` must name this repository (its path in Gantry, or for a
+pull-through cache its path upstream; the registry host is ignored), so a signature made for one repository does not
+admit the same digest in another. An image index's signature covers the manifests it lists, so `cosign sign` of a
+multi-platform image (which signs the index) lets docker pull the platform manifest. Key signatures need no
+transparency log or timestamp, so removing the key from the policy is how they are revoked.
+
+Not checked yet: certificate transparency SCTs embedded in Fulcio certificates; the `signingCertificate` and
+`content-type` signed attributes of RFC 3161 timestamps (the TSA's chain, timeStamping usage, message digest, and
+imprint are checked); and Notation signatures.
+
+**Trust roots, and no network.** Verification runs on what the signature carries: Gantry never calls Rekor, Fulcio,
+or a timestamp authority. Keyless identities are checked against Sigstore's public-good `trusted_root.json`, built
+into the binary; `GANTRY_SIGNATURE_TRUSTED_ROOT` replaces it with a file (a private Sigstore deployment's, from
+`cosign trusted-root create`, or a newer public-good root fetched from Sigstore's TUF repository), and a policy's
+`trusted_root` replaces it for that registry. So air-gapped servers verify like any other.
+
+**Verdicts are cached.** Checking a manifest reads its signatures from the bucket and verifies them; the result is a
+verdict (`signed`, `unsigned`, `invalid`, or `exempt`) in `signature_verdicts`, keyed by package and digest and
+stamped with the policy revision. A pull reads the policy and the verdict (two indexed reads) and verifies only when
+the verdict is missing or from another revision.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant G as Gantry
+  participant M as MetaStore
+  participant B as Bucket
+  C->>G: GET manifest
+  G->>M: signature_policy(registry)
+  G->>M: signature_verdict(package, digest)
+  alt cached for this revision
+    M-->>G: verdict
+  else missing or stale
+    G->>M: referrers, .sig tag, indexes listing it
+    G->>B: signature manifests and layers
+    G->>G: verify offline
+    G->>M: put_signature_verdict
+  end
+  G-->>C: manifest, or 403 DENIED
+```
+
+- **Invalidation.** Saving or deleting a policy drops the registry's verdicts (and the new revision would miss them
+  anyway). Pushing a referrer or a `sha256-<hex>.sig|.att|.sbom` tag drops the package's verdicts and verifies the
+  subject at once, so the first pull after `cosign sign` is as cheap as later ones; deleting a manifest or tag, or a
+  version through the API, drops them too, and deleting a version deletes its own verdict.
+- **What is refused.** Manifest `GET`s, by tag or digest, and a `GET` of a manifest's digest on the blob route. `HEAD`
+  stays open so clients can resolve tags to digests; layers, tag listings, and referrers are served as before. A
+  daemon that already holds a manifest (docker keeps what it pulled) does not fetch it again, so a policy decides new
+  pulls, not copies clients already have.
+- **Signatures stay pullable** so clients can verify them: a manifest is `exempt` only when every layer is exactly a
+  simple-signing payload, a DSSE envelope, or a Sigstore bundle (no larger than 1 MiB) that parses as one, and either
+  it is an OCI 1.1 referrer with the empty config, a signature or attestation `artifactType`, and a `subject` that is
+  a manifest of the repository, or it is cosign's legacy `.sig`/`.att` layout, with cosign's placeholder image config
+  (no OS, architecture, or settings) and documents naming a manifest of the repository. A `subject` alone, a layer
+  type that merely starts like one of those, an image config that could run, an index, and plain SBOM artifacts are
+  never exempt, so a pusher cannot pass off a runnable or extractable payload as a signature.
+- **Pushers.** Under `enforce`, a caller that may push to the repository can `GET` an unsigned manifest *by digest*,
+  because `cosign sign` fetches what it signs that way (sign with `cosign sign <image>@<digest>`); each such pull is an
+  audit event, `signature.bypass`. Pulls by tag are held to the policy whoever makes them, so a read-write deploy token
+  pulling `:latest` is refused like a read-only one.
+- **Refusals** are `403` with the OCI error `DENIED` and a message naming the manifest, the policy's registry, and
+  the mode (`acme/apps/api@sha256:… is not signed: the signature policy of acme/apps (enforce mode) requires …`, or
+  `has no signature … trusts: <why the nearest signature failed>`). Each refused (`signature.deny`), bypassed
+  (`signature.bypass`), or, in audit mode, violating (`signature.violation`) pull is an audit event naming the
+  verdict, at most once a minute per caller, manifest, and revision so retrying clients do not flood the chain. The
+  memory behind that limit holds at most 10 000 entries per replica; past that the older half is forgotten.
+- **Bounded reads.** Signature layers are read only up to 1 MiB, refused by the size the store reports before any
+  read and cut off at the limit whatever the store sends; the descriptor's declared size is never trusted. A
+  pull-through cache reads upstream manifests, referrers indexes, and signature layers the same way: by
+  `Content-Length` first, then streaming, giving up as soon as the limit (4 MiB, or 1 MiB for layers) is passed.
+- **Rolling out.** Start in `audit`; `GET .../signature-policy/violations` lists the manifests checked under the
+  current revision that would be refused, and version listings carry each version's `signature` (`status`,
+  `violating`, `mode`, and the verdict's details: which signature and key or identity matched, or why none did).
+  Listings verify up to 50 versions that have no verdict yet. Then switch to `enforce`.
+- **Rotating keys.** Add the new key next to the old, sign with the new one, then remove the old: images only the
+  old key signed are refused from that save until they are signed again.
+- **Pull-through caches** apply their own registry's policy to what they cache. Checking a cached manifest first
+  fetches its signatures from the upstream (its referrers, through the referrers API or the `sha256-<hex>` referrers
+  tag, and the `.sig` tag) and caches them like any manifest, so clients pulling through the cache can verify them
+  too. A verdict short of `signed` is checked again once it is older than the registry's TTL, so an image signed
+  upstream later becomes pullable. A cached index refers only to platform manifests cached before it, so for caches
+  the 20 newest cached indexes are also read for one listing the manifest.
+
 ## npm mapping
 
 A registry is mounted at `/npm/<org>/<registry>/`, so `.npmrc` holds `registry=https://host/npm/acme/js/` (or
@@ -911,6 +1024,8 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
   fetched again on its next pull.
 - **Listings and search** include cached packages like any others; a cache's `latest_version` is the version it
   cached most recently.
+- **Signature policies** apply to caches too, with signatures fetched from the upstream (see
+  [Signed images](#signed-images)).
 - **Retention** applies to caches as to any registry. Cached npm and cargo versions carry no dist-tags, so
   `keep_latest` and `max_age` decide; a deleted version is fetched again the next time it is asked for.
 
@@ -1007,6 +1122,8 @@ it (and `/auth`) cross-origin.
   (org administrators); `GET /invitations` and `POST /invitations/{id}/accept` for the signed-in person
 - `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
 - `GET /orgs/{org}/audit`, `GET /orgs/{org}/audit/verify`, `GET /audit`; filters below
+- `GET|PUT|DELETE /orgs/{org}/registries/{registry}/signature-policy` and `GET .../signature-policy/violations`
+  (org administrators, OCI registries; see [Signed images](#signed-images))
 - `GET|PUT /orgs/{org}/registries/{registry}/retention`, `POST /orgs/{org}/registries/{registry}/retention/run`
   (org administrators; `?dry_run=true` reports without deleting), and `POST .../retention/preview` with a policy
   in the body, saved or not, which plans it without deleting, recording, or taking the lease
@@ -1032,6 +1149,9 @@ Every response shape only gains fields:
   `platform`, `size`, `total_size`). `gantry_oci::contents` reads the manifest from the bucket for media types and
   platforms and takes sizes from the metadata store; a layer Gantry does not hold (`urls`, non-distributable) has
   `stored: false` and its declared size.
+- Under a signature policy covering the package, OCI versions (listed and shown) add `signature`: the verdict's
+  `status`, whether it is `violating`, the policy's `mode`, `details`, and `checked_at` (see
+  [Signed images](#signed-images)).
 
 Search matches substrings of the **folded name**: ASCII lowercase with `-` and `_` treated alike, which is also
 how cargo matches crate names (`package_by_folded_name`). Each package row stores `folded_name` (indexed with its
@@ -1109,9 +1229,15 @@ flowchart TD
 - Every page carries a nonce-based CSP. Its `connect-src` is `'self'` and the resolved server's origin, plus
   Gantry Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
   `URL` before they reach the header, so a lookup answer cannot inject directives.
-- On a cloud-mode server, sign-in is org-independent: "Sign in with Gantry Cloud" runs PKCE through the server's
-  `GET /auth/login` (no org), the server signs the person in at the cloud, and `POST /auth/token` returns one
-  session that acts in every org they belong to. The org picker (`/orgs`) lists those memberships and the
+- On a cloud-mode server, sign-in is org-independent: PKCE through the server's `GET /auth/login` (no org), the
+  server signs the person in at the cloud, and `POST /auth/token` returns one session that acts in every org they
+  belong to. On the hosted dashboard, the sign-in page first lists the methods the cloud's public `GET /v1/sign-in`
+  reports ("Continue with GitHub", "Continue with email", "Sign in with SSO" once a company has SSO on a verified
+  domain) and signs in at the cloud with the dashboard's own client and a `login_method` hint that skips the cloud's
+  method page; back at `/cloud/callback` it holds a cloud session, so the server's flow passes the cloud without a
+  stop, and while the server cannot be reached the page says so and retries. Signing in never depends on the
+  registry. A linked dashboard keeps one "Sign in with Gantry Cloud" button through its server. Neither offers
+  API-token sign-in; self-hosted orgs keep it, since instance administration needs an instance administrator token. The org picker (`/orgs`) lists those memberships and the
   person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
   server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
 - Org admins manage webhooks under Webhooks: an event picker (whole groups become `token.*`-style patterns, so
@@ -1123,6 +1249,11 @@ flowchart TD
   suspended, and SCIM badges; instance administrators also suspend, reactivate, or delete the account there.
   Provisioning (`/$org/scim`) shows the SCIM base URL, creates and rotates the token (shown once), turns SCIM off,
   and shows the last change the IdP made.
+- Org admins edit an OCI registry's signature policy under its Signatures tab: the mode (off, audit, enforce), the
+  repository glob, public keys (several, for rotation), keyless identities (issuer and an exact or regex subject),
+  and an optional private trusted root, next to the violations under the current revision (refreshed every 10
+  seconds). Turning enforcement on asks for confirmation. Image versions carry a Signed, Unsigned, or Invalid
+  signature badge whose tooltip names the signer or the reason; signatures and other referrers get none.
 - Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
   server that answers their endpoints, so they work in full self-host too.
 - The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code

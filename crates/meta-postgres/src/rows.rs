@@ -13,6 +13,7 @@ use gantry_core::{
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     scim::{ScimGroup, ScimMember, ScimUser},
+    signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -86,6 +87,34 @@ pub type UpstreamEntryRow = (String, String, String, i64, Option<String>, Ts);
 
 pub fn upstream_entry((registry_id, key, digest, size, etag, fetched_at): UpstreamEntryRow) -> Result<UpstreamEntry> {
     Ok(UpstreamEntry { registry_id, key, digest: digest.parse()?, size, etag, fetched_at })
+}
+
+pub type SignaturePolicyRow = (Json<SignaturePolicy>, String, Ts);
+
+pub fn signature_policy((policy, revision, updated_at): SignaturePolicyRow) -> SignaturePolicy {
+    SignaturePolicy { revision, updated_at: Some(updated_at), ..policy.0 }
+}
+
+macro_rules! verdict_cols {
+    () => {
+        "s.package_id, s.digest, s.registry_id, s.version_id, s.revision, s.status, s.details, s.checked_at"
+    };
+}
+pub type VerdictRow = (String, String, String, String, String, String, Json<Value>, Ts);
+
+pub fn signature_verdict(
+    (package_id, digest, registry_id, version_id, revision, status, details, checked_at): VerdictRow,
+) -> Result<SignatureVerdict> {
+    Ok(SignatureVerdict {
+        registry_id,
+        package_id,
+        version_id,
+        digest: digest.parse()?,
+        revision,
+        status: status.parse()?,
+        details: details.0,
+        checked_at,
+    })
 }
 
 macro_rules! package_cols {

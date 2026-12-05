@@ -9,6 +9,7 @@ use gantry_core::{
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     scim::{ScimGroup, ScimMember, ScimUser},
+    signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -391,6 +392,30 @@ pub fn version_ref(row: &Row, at: usize) -> Result<VersionRef> {
 
 pub fn retention_policy(row: &Row) -> Result<RetentionPolicy> {
     json(row, 0)
+}
+
+/// `policy, revision, updated_at`.
+pub fn signature_policy(row: &Row) -> Result<SignaturePolicy> {
+    let mut policy: SignaturePolicy = json(row, 0)?;
+    policy.revision = text(row, 1)?;
+    policy.updated_at = Some(ts(row, 2)?);
+    Ok(policy)
+}
+
+pub const VERDICT_COLS: &str =
+    "s.package_id, s.digest, s.registry_id, s.version_id, s.revision, s.status, s.details, s.checked_at";
+
+pub fn signature_verdict(row: &Row) -> Result<SignatureVerdict> {
+    Ok(SignatureVerdict {
+        package_id: text(row, 0)?,
+        digest: text(row, 1)?.parse()?,
+        registry_id: text(row, 2)?,
+        version_id: text(row, 3)?,
+        revision: text(row, 4)?,
+        status: text(row, 5)?.parse()?,
+        details: json(row, 6)?,
+        checked_at: ts(row, 7)?,
+    })
 }
 
 pub const GC_RUN_COLS: &str =
