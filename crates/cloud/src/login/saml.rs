@@ -22,7 +22,12 @@ use serde::Deserialize;
 use sqlx::types::Json;
 
 use super::{LoginState, begin_unbound, begin_with, failure, finish, take, take_unbound};
-use crate::{Cloud, Origin, accounts::Verified, db::db_err, pages};
+use crate::{
+    Cloud, Origin,
+    accounts::Verified,
+    db::db_err,
+    pages::{self, escape},
+};
 
 /// The cloud as the service provider for `company`.
 pub fn saml_sp(cloud: &Cloud, company: &str) -> ServiceProvider {
@@ -158,7 +163,13 @@ pub async fn acs(
         Err(err) => return failure(err),
     };
     if login.is_none() && !idp.idp_initiated {
-        return pages::error(StatusCode::BAD_REQUEST, "This sign-in is unknown or expired. Start it again.");
+        return pages::error(StatusCode::BAD_REQUEST, super::UNKNOWN_SIGN_IN);
+    }
+    if login.is_none() {
+        return match verify(&cloud, &company, &idp, None, &form.response).await {
+            Ok(verified) => ask_to_continue(&cloud, &company, verified).await,
+            Err(err) => failure(err),
+        };
     }
     let request_id = login.as_ref().map(|l| l.nonce.as_str());
     let return_to = login.as_ref().map_or("/", |l| l.return_to.as_str());
@@ -184,6 +195,65 @@ pub async fn acs(
     match verify(&cloud, &company, &idp, request_id, &form.response).await {
         Ok(verified) => finish(&cloud, &origin, verified, return_to).await,
         Err(err) => failure(err),
+    }
+}
+
+const CONFIRM: &str = "saml-confirm";
+
+/// An IdP-initiated sign-in answers no sign-in started here, so a link or
+/// form could carry someone else's response: before opening a session, the
+/// browser is asked "Continue as X?". The verified identity waits as a
+/// pending sign-in bound to this browser.
+async fn ask_to_continue(cloud: &Cloud, company: &str, verified: Verified) -> Response {
+    let token = random_secret();
+    let email = verified.email.clone();
+    let login = LoginState {
+        method: CONFIRM.into(),
+        company_id: Some(company.to_owned()),
+        nonce: String::new(),
+        verifier: serde_json::to_string(&verified).expect("a serializable identity"),
+        return_to: "/".into(),
+    };
+    let cookie = match begin_with(cloud, &token, &login).await {
+        Ok(cookie) => cookie,
+        Err(err) => return failure(err),
+    };
+    let body = format!(
+        r#"<div class="card"><p>Your company's identity provider is signing you in to Gantry Cloud as <strong>{email}</strong>. Continue only if you started this from your identity provider and this is you.</p>
+<form method="post" action="/login/saml/{company}/confirm">
+<input type="hidden" name="token" value="{token}">
+<button class="button primary" type="submit">Continue as {email}</button>
+</form><a class="button" href="/login">Cancel</a></div>"#,
+        email = escape(&email),
+        company = escape(company),
+    );
+    let mut response = pages::page(StatusCode::OK, "Sign in", &format!("Continue as {email}?"), None, &body);
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response
+}
+
+#[derive(Deserialize)]
+pub struct ConfirmForm {
+    token: String,
+}
+
+/// `POST /login/saml/{company}/confirm`: the browser that was asked
+/// confirms an IdP-initiated sign-in.
+pub async fn confirm(
+    State(cloud): State<Arc<Cloud>>,
+    origin: Origin,
+    Path(company): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
+    let login = match take(&cloud, &form.token, &headers).await {
+        Ok(Some(login)) if login.method == CONFIRM && login.company_id.as_deref() == Some(company.as_str()) => login,
+        Ok(_) => return pages::error(StatusCode::BAD_REQUEST, super::UNKNOWN_SIGN_IN),
+        Err(err) => return failure(err),
+    };
+    match serde_json::from_str::<Verified>(&login.verifier) {
+        Ok(verified) => finish(&cloud, &origin, verified, &login.return_to).await,
+        Err(err) => failure(Error::internal(err)),
     }
 }
 

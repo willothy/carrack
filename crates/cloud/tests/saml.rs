@@ -82,7 +82,22 @@ async fn company_saml_signs_in_and_names_the_sso_domain() {
     assert_eq!(status, StatusCode::OK);
     let unsolicited = response_for(&cloud, &idp, &company, None, "alice@acme.test");
     let mut bob = Browser::new();
-    assert_eq!(post(&cloud, &mut bob, &company, &unsolicited, None).await.status(), StatusCode::SEE_OTHER);
+    // Nobody here started it, so the browser is asked before a session opens.
+    let asked = post(&cloud, &mut bob, &company, &unsolicited, None).await;
+    assert_eq!(asked.status(), StatusCode::OK);
+    assert!(bob.cookie.is_none());
+    let page = asked.text().await.unwrap();
+    assert!(page.contains("Continue as alice@acme.test"), "{page}");
+    let token = page.split(r#"name="token" value=""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let confirm = format!("{}/login/saml/{company}/confirm", cloud.url);
+    let elsewhere = Browser::new().post_form(&confirm, &[("token", &token)]).await;
+    assert_eq!(elsewhere.status(), StatusCode::BAD_REQUEST, "only the browser that was asked can confirm");
+    let mut bob = Browser::new();
+    let asked =
+        post(&cloud, &mut bob, &company, &response_for(&cloud, &idp, &company, None, "alice@acme.test"), None).await;
+    let page = asked.text().await.unwrap();
+    let token = page.split(r#"name="token" value=""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
+    assert_eq!(bob.post_form(&confirm, &[("token", &token)]).await.status(), StatusCode::SEE_OTHER);
     assert!(bob.cookie.is_some());
     let replayed = post(&cloud, &mut Browser::new(), &company, &unsolicited, None).await;
     assert_eq!(replayed.status(), StatusCode::BAD_REQUEST);

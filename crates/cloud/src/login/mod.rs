@@ -52,6 +52,7 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/login/sso/callback", get(upstream::callback))
         .route("/login/saml/{company}/metadata", get(saml::metadata))
         .route("/login/saml/{company}/acs", post(saml::acs))
+        .route("/login/saml/{company}/confirm", post(saml::confirm))
         .route("/login/email", post(email::send))
         .route("/login/email/verify", get(email::confirm).post(email::verify))
 }

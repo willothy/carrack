@@ -65,6 +65,7 @@ pub async fn user(cloud: &Cloud, id: &str) -> Result<Option<User>> {
 
 /// Who an upstream sign-in says the person is. The email must be verified
 /// by whoever asserts it.
+#[derive(Serialize, serde::Deserialize)]
 pub struct Verified {
     /// `github`, `google`, `email`, or `company:<id>`.
     pub provider: String,
