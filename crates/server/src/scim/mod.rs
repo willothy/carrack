@@ -93,7 +93,7 @@ pub(crate) async fn trusted_issuers(state: &ApiState, org: &Org) -> Result<Vec<S
     }
     let meta = &state.gantry.meta;
     let oidc = meta.sso_connection(&org.id).await?.map(|c| c.issuer);
-    let saml = meta.saml_connection(&org.id).await?.map(|c| c.idp_entity_id);
+    let saml = meta.saml_connection(&org.id).await?.map(|c| crate::auth::identity_issuer(org, &c));
     Ok(oidc.into_iter().chain(saml).collect())
 }
 

@@ -11,6 +11,8 @@ mod provision;
 mod saml;
 mod session;
 
+pub(crate) use saml::identity_issuer;
+
 use std::convert::Infallible;
 
 use axum::{

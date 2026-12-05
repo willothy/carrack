@@ -20,6 +20,7 @@ use gantry_core::{
     Ctx, Error,
     auth::hash_secret,
     identity::{SamlConnection, SignIn, SsoState},
+    limits::cpu_bound,
     model::Org,
 };
 use gantry_oidc::random_secret;
@@ -155,7 +156,6 @@ async fn verify(
     request_id: Option<&str>,
     response: &str,
 ) -> Result<Profile, Failure> {
-    let xml = decode_response(response).map_err(Failure::denied)?;
     let certificates = connection
         .certificates
         .iter()
@@ -163,19 +163,35 @@ async fn verify(
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::internal)?;
     let sp = saml_sp(&state.gantry, &org.slug);
-    let expected = Expected {
-        sp_entity_id: &sp.entity_id,
-        acs_url: &sp.acs_url,
-        idp_entity_id: &connection.idp_entity_id,
-        certificates: &certificates,
-        request_id,
-        now: Utc::now(),
-    };
-    let assertion = verify_response(&xml, &expected).map_err(Failure::denied)?;
-    if !state.gantry.meta.record_saml_assertion(&assertion.issuer, &assertion.id, assertion.replay_until).await? {
+    let (response, idp_entity_id, request_id) =
+        (response.to_owned(), connection.idp_entity_id.clone(), request_id.map(str::to_owned));
+    let assertion = cpu_bound(move || {
+        let xml = decode_response(&response)?;
+        let expected = Expected {
+            sp_entity_id: &sp.entity_id,
+            acs_url: &sp.acs_url,
+            idp_entity_id: &idp_entity_id,
+            certificates: &certificates,
+            request_id: request_id.as_deref(),
+            now: Utc::now(),
+        };
+        verify_response(&xml, &expected)
+    })
+    .await?
+    .map_err(Failure::denied)?;
+    let replay_key = identity_issuer(org, connection);
+    if !state.gantry.meta.record_saml_assertion(&replay_key, &assertion.id, assertion.replay_until).await? {
         return Err(Failure::denied("this assertion was already used"));
     }
     profile(connection, &assertion)
+}
+
+/// The issuer users signed in through `connection` are known by: an entity
+/// ID is whatever an org's metadata claims, so it is scoped to the org that
+/// trusts it, and another org claiming the same ID reaches only users of its
+/// own. The replay cache is scoped the same way.
+pub(crate) fn identity_issuer(org: &Org, connection: &SamlConnection) -> String {
+    format!("saml:{}:{}", org.id, connection.idp_entity_id)
 }
 
 /// Who the assertion says the user is, through the connection's attribute
@@ -207,10 +223,12 @@ async fn finish(
     pending: Option<&SsoState>,
 ) -> Result<String, Failure> {
     allowed_domain(state, org, &connection.allowed_domains, &profile.email).await?;
-    let issuer = &connection.idp_entity_id;
-    let sign_in = SignIn { method: "saml".into(), connection: Some(issuer.clone()), sso_domains: Vec::new() };
-    let user = super::provision::provision(&state.gantry, ctx, org, issuer, &sign_in, connection.default_role, profile)
-        .await?;
+    let sign_in =
+        SignIn { method: "saml".into(), connection: Some(connection.idp_entity_id.clone()), sso_domains: Vec::new() };
+    let issuer = identity_issuer(org, connection);
+    let user =
+        super::provision::provision(&state.gantry, ctx, org, &issuer, &sign_in, connection.default_role, profile)
+            .await?;
     let challenge = pending.map_or("", |p| p.code_challenge.as_str());
     Ok(issue_code(state, Some(org.id.clone()), &user, challenge, sign_in).await?)
 }

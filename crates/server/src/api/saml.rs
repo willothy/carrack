@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use gantry_core::{
     Error,
     identity::{Role, SamlConnection},
+    limits::cpu_bound,
     model::Org,
 };
 use gantry_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
@@ -129,9 +130,9 @@ pub(super) async fn put(
                 .map_err(|_| Error::invalid("metadata_url must be an http(s) URL Gantry may reach"))?;
             let http = state.gantry.outbound.client(reqwest::Client::builder(), false);
             let xml = fetch_metadata(&http, &url).await.map_err(Error::invalid)?;
-            (parse_idp_metadata(&xml).map_err(Error::invalid)?, Some(url))
+            (cpu_bound(move || parse_idp_metadata(&xml)).await?.map_err(Error::invalid)?, Some(url))
         }
-        (None, Some(xml), _) => (parse_idp_metadata(&xml).map_err(Error::invalid)?, None),
+        (None, Some(xml), _) => (cpu_bound(move || parse_idp_metadata(&xml)).await?.map_err(Error::invalid)?, None),
         (None, None, Some(existing)) => {
             let certificates = existing
                 .certificates

@@ -15,7 +15,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, Utc};
-use gantry_core::Error;
+use gantry_core::{Error, limits::cpu_bound};
 use gantry_oidc::random_secret;
 use gantry_saml::{Certificate, Expected, ServiceProvider, authn_request, decode_response, verify_response};
 use serde::Deserialize;
@@ -181,7 +181,6 @@ async fn verify(
     response: &str,
 ) -> gantry_core::Result<Verified> {
     let refused = |e: gantry_saml::SamlError| Error::invalid(format!("the sign-in was refused: {e}"));
-    let xml = decode_response(response).map_err(refused)?;
     let certificates = idp
         .certificates
         .iter()
@@ -189,16 +188,24 @@ async fn verify(
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::internal)?;
     let sp = saml_sp(cloud, company);
-    let expected = Expected {
-        sp_entity_id: &sp.entity_id,
-        acs_url: &sp.acs_url,
-        idp_entity_id: &idp.entity_id,
-        certificates: &certificates,
-        request_id,
-        now: Utc::now(),
-    };
-    let assertion = verify_response(&xml, &expected).map_err(refused)?;
-    if !record_assertion(cloud, &assertion.issuer, &assertion.id, assertion.replay_until).await? {
+    let (response, idp_entity_id, request_id) =
+        (response.to_owned(), idp.entity_id.clone(), request_id.map(str::to_owned));
+    let assertion = cpu_bound(move || {
+        let xml = decode_response(&response)?;
+        let expected = Expected {
+            sp_entity_id: &sp.entity_id,
+            acs_url: &sp.acs_url,
+            idp_entity_id: &idp_entity_id,
+            certificates: &certificates,
+            request_id: request_id.as_deref(),
+            now: Utc::now(),
+        };
+        verify_response(&xml, &expected)
+    })
+    .await?
+    .map_err(refused)?;
+    let replay_key = format!("company:{company}:{}", assertion.issuer);
+    if !record_assertion(cloud, &replay_key, &assertion.id, assertion.replay_until).await? {
         return Err(Error::invalid("this sign-in was already used"));
     }
     let email = assertion

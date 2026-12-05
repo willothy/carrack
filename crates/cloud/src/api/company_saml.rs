@@ -9,7 +9,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use gantry_core::Error;
+use gantry_core::{Error, limits::cpu_bound};
 use gantry_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -97,9 +97,9 @@ pub(super) async fn put(cloud: &Cloud, caller: &Caller, id: &str, body: PutSaml)
                 return Err(Error::invalid("metadata_url must be an http(s) URL").into());
             }
             let xml = fetch_metadata(&cloud.http, &url).await.map_err(Error::invalid)?;
-            (parse_idp_metadata(&xml).map_err(Error::invalid)?, Some(url))
+            (cpu_bound(move || parse_idp_metadata(&xml)).await?.map_err(Error::invalid)?, Some(url))
         }
-        (None, Some(xml)) => (parse_idp_metadata(&xml).map_err(Error::invalid)?, None),
+        (None, Some(xml)) => (cpu_bound(move || parse_idp_metadata(&xml)).await?.map_err(Error::invalid)?, None),
         (None, None) => match existing {
             Some((entity_id, sso_url, certificates, metadata_url, ..)) => {
                 let certificates = certificates
