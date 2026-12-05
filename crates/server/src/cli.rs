@@ -20,6 +20,7 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "encryption", heading: "Encryption", prefixes: &["encryption_"] },
         Section { name: "cloud", heading: "Gantry Cloud", prefixes: &["cloud_"] },
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
+        Section { name: "signatures", heading: "Signatures", prefixes: &["signature_"] },
         Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
         Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
         Section { name: "limits", heading: "Limits", prefixes: &[] },

@@ -20,7 +20,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
 cosign=${COSIGN:-cosign}
-port=${PORT:-5163}
+port=${PORT:-5265}
 host="localhost:$port"
 base="http://$host"
 work=$(mktemp -d)
