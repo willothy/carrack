@@ -1,6 +1,12 @@
-# The dashboard as a Node server: docker build -t gantry-dashboard dashboard
-# docker run -p 3000:3000 -e GANTRY_API_URL=https://registry.example.com gantry-dashboard
-FROM node:24-alpine AS build
+# syntax=docker/dockerfile:1.7
+
+# The dashboard as a Node server on distroless:
+#   docker buildx build --platform linux/amd64,linux/arm64 -t gantry-dashboard dashboard
+#   docker run -p 3000:3000 -e GANTRY_API_URL=https://registry.example.com gantry-dashboard
+#
+# The server bundle is plain JavaScript, so it builds once on the build machine and each platform's image only
+# copies it onto that platform's Node.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -9,10 +15,12 @@ RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
 
-FROM node:24-alpine
+FROM gcr.io/distroless/nodejs24-debian12:nonroot
+LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
+      org.opencontainers.image.description="The Gantry dashboard" \
+      org.opencontainers.image.licenses=Apache-2.0
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000
 COPY --from=build /app/.output ./.output
-USER node
 EXPOSE 3000
-CMD ["node", ".output/server/index.mjs"]
+CMD [".output/server/index.mjs"]
