@@ -8,12 +8,51 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   POSTGRES_URL: postgres://gantry:gantry@localhost:5432/gantry
 
 jobs:
+  # What a pull request touches, so it runs only the jobs that depend on it. Everything else (pushes to main) skips
+  # the filter, and every output falls back to true. A change to this file runs every job.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust || 'true' }}
+      dashboard: ${{ steps.filter.outputs.dashboard || 'true' }}
+      site: ${{ steps.filter.outputs.site || 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          # docs/configuration.md is generated, and a Rust test checks it; scripts/ holds the e2e scripts.
+          filters: |
+            rust:
+              - crates/**
+              - Cargo.toml
+              - Cargo.lock
+              - rust-toolchain.toml
+              - rustfmt.toml
+              - docs/configuration.md
+              - scripts/**
+              - .github/workflows/ci.yml
+            dashboard:
+              - dashboard/**
+              - .github/workflows/ci.yml
+            site:
+              - site/**
+              - .github/workflows/ci.yml
+
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     # A non-C collation, so tests catch queries that lean on the server's
     # default ordering.
@@ -56,6 +95,8 @@ jobs:
   # behave like S3's, so fencing is tested for real. Service containers cannot
   # take a command, so MinIO starts in a step.
   meta-log:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
       GANTRY_TEST_S3_URL: s3://gantry-test
@@ -90,6 +131,8 @@ jobs:
 
   # gantry-cloud, a hosted and a linked registry server, docker, and npm.
   cloud-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -103,6 +146,8 @@ jobs:
   # Webhooks and audit export with docker, npm, and cargo publishes: signed
   # deliveries with a retry, and exported objects that verify offline.
   webhooks-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -136,6 +181,8 @@ jobs:
   # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
   # suite passes with redirects on.
   redirects:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
       AWS_ENDPOINT: http://127.0.0.1:9121
@@ -170,6 +217,8 @@ jobs:
           GANTRY_STORAGE_REDIRECTS: "on"
 
   oci-conformance:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -207,6 +256,8 @@ jobs:
           GANTRY_META_LOG: bucket
 
   dashboard:
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -228,6 +279,8 @@ jobs:
       - run: pnpm build:vercel
 
   site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -251,3 +304,17 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test
+
+  # The one check to require in branch protection. It always runs and fails only when a job it covers failed or was
+  # cancelled; a job the pull request does not need is skipped, which passes.
+  ci-ok:
+    if: always()
+    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, redirects, oci-conformance, dashboard, site]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "$RESULTS"
+          [ "$FAILED" = false ]

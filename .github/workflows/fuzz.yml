@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - crates/**
+      - Cargo.toml
       - fuzz/**
       - scripts/fuzz.sh
       - .github/workflows/fuzz.yml
