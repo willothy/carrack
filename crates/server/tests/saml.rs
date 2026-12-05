@@ -75,7 +75,7 @@ async fn start() -> Harness {
         base,
         replica,
         admin,
-        http: Client::builder().redirect(Policy::none()).build().unwrap(),
+        http: Client::builder().redirect(Policy::none()).cookie_store(true).build().unwrap(),
         dns,
         idp: TestIdp::rsa("https://idp.acme.test"),
         gantry: gantry.clone(),
@@ -355,6 +355,14 @@ async fn idp_initiated_sign_in_is_opt_in_and_assertions_replay_on_no_replica() {
     assert!(location.as_str().starts_with(&redirect));
     let params: HashMap<_, _> = location.query_pairs().into_owned().collect();
     assert_eq!((params["idp_initiated"].as_str(), params["org"].as_str()), ("true", "acme"));
+    // The dashboard asks whom the code signs in before redeeming it.
+    let inspect =
+        |code: &str| h.http.post(format!("{}/auth/token/inspect", h.base)).json(&json!({ "code": code })).send();
+    let inspected: Value = inspect(&params["code"]).await.unwrap().json().await.unwrap();
+    assert_eq!(
+        (inspected["user"]["email"].as_str(), inspected["org"]["slug"].as_str()),
+        (Some("ada@acme.test"), Some("acme"))
+    );
     let (status, session) = h.redeem(&params["code"], None).await;
     assert_eq!(status, StatusCode::OK, "{session}");
 
@@ -560,4 +568,19 @@ async fn scim_adds_people_known_through_the_saml_connection() {
     // instead of provisioning a pending user.
     assert!(status.is_success(), "{created}");
     assert_eq!(created["id"], me["user"]["id"]);
+}
+
+#[tokio::test]
+async fn a_sign_in_finishes_only_in_the_browser_that_started_it() {
+    let h = start().await;
+    let (relay_state, request_id, _) = h.start_sign_in().await;
+    let (sp, acs) = h.sp();
+    let mut template = ResponseTemplate::new(&h.idp, &sp, &acs, Some(&request_id));
+    Harness::as_user("mallory@acme.test", &[])(&mut template);
+    let form = [("SAMLResponse", encode(&template.signed_assertion(&h.idp))), ("RelayState", relay_state)];
+    // Another browser (no binding cookie) posts the response.
+    let elsewhere = Client::builder().redirect(Policy::none()).build().unwrap();
+    let reply = elsewhere.post(format!("{}/auth/acme/saml/acs", h.base)).form(&form).send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    assert!(reply.text().await.unwrap().contains("started in another browser"));
 }

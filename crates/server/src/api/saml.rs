@@ -224,6 +224,6 @@ async fn test(
         .saml_connection(&org.id)
         .await?
         .ok_or_else(|| Error::invalid("testing needs a saved SAML connection"))?;
-    let url = start_saml(&state, &org, &connection, &redirect_uri, "test".into(), String::new(), true).await?;
+    let url = start_saml(&state, &org, &connection, &redirect_uri, "test".into(), String::new(), None).await?;
     Ok(Json(json!({ "url": url.as_str() })))
 }

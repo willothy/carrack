@@ -1,5 +1,6 @@
 //! Dashboard sessions: `POST /auth/token` redeems a sign-in code for a
-//! session, and `POST /auth/logout` revokes the calling session.
+//! session, `POST /auth/token/inspect` says whom an IdP-initiated code signs
+//! in, and `POST /auth/logout` revokes the calling session.
 
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::{Duration, Utc};
@@ -24,6 +25,34 @@ pub struct Redeem {
     /// Required unless the code came from an IdP-initiated SAML sign-in,
     /// which no dashboard started.
     code_verifier: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Inspect {
+    code: String,
+}
+
+/// Whom an IdP-initiated sign-in code would sign in, and to which org,
+/// without redeeming it, so the dashboard can ask "Continue as X to Y?"
+/// first: a link carrying someone else's code would otherwise sign the
+/// browser in as them. Codes a dashboard started (with PKCE) are refused;
+/// the code stays redeemable until it expires.
+pub async fn inspect(State(state): State<ApiState>, Json(body): Json<Inspect>) -> Result<Json<Value>, ApiError> {
+    let meta = &state.gantry.meta;
+    let unknown = || Error::invalid("the code is invalid, expired, or already used");
+    let code = meta.take_sso_code(&hash_secret(&body.code)).await?.ok_or_else(unknown)?;
+    meta.create_sso_code(&code).await?;
+    if !code.code_challenge.is_empty() {
+        return Err(Error::invalid("only IdP-initiated sign-in codes can be inspected").into());
+    }
+    let user = meta.user(&code.user_id).await?.ok_or_else(unknown)?;
+    let org = match &code.org_id {
+        Some(org_id) => meta.org_by_id(org_id).await?,
+        None => None,
+    };
+    Ok(Json(
+        json!({ "user": { "email": user.email, "name": user.name }, "org": org.map(|o| json!({ "slug": o.slug, "name": o.name })) }),
+    ))
 }
 
 pub async fn redeem(

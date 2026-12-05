@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::{
     Form,
     extract::{Path, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, Utc};
@@ -21,7 +21,7 @@ use gantry_saml::{Certificate, Expected, ServiceProvider, authn_request, decode_
 use serde::Deserialize;
 use sqlx::types::Json;
 
-use super::{LoginState, begin_with, failure, finish, take};
+use super::{LoginState, begin_unbound, begin_with, failure, finish, take, take_unbound};
 use crate::{Cloud, Origin, accounts::Verified, db::db_err, pages};
 
 /// The cloud as the service provider for `company`.
@@ -69,7 +69,8 @@ pub async fn is_saml(cloud: &Cloud, company: &str) -> gantry_core::Result<bool> 
 /// Sends the browser to the company's IdP with an AuthnRequest.
 pub async fn start(cloud: &Cloud, company: String, return_to: String) -> Response {
     match authn_url(cloud, company, return_to, SIGN_IN).await {
-        Ok(Some(url)) => Redirect::to(&url).into_response(),
+        Ok(Some((url, Some(cookie)))) => ([(header::SET_COOKIE, cookie)], Redirect::to(&url)).into_response(),
+        Ok(Some((url, None))) => Redirect::to(&url).into_response(),
         Ok(None) => pages::error(StatusCode::BAD_REQUEST, "This company no longer has SSO."),
         Err(err) => failure(err),
     }
@@ -81,18 +82,21 @@ pub async fn start(cloud: &Cloud, company: String, return_to: String) -> Respons
 /// it maps to, or `sso_test=error` and `error_description`. Nobody is
 /// signed in. `None` when the company has no SAML IdP.
 pub async fn test_url(cloud: &Cloud, company: String, return_to: String) -> gantry_core::Result<Option<String>> {
-    authn_url(cloud, company, return_to, TEST).await
+    Ok(authn_url(cloud, company, return_to, TEST).await?.map(|(url, _)| url))
 }
 
 const SIGN_IN: &str = "saml";
 const TEST: &str = "saml-test";
 
+/// The IdP URL for a sign-in or test, and for a sign-in the `Set-Cookie`
+/// value binding it to this browser. A test starts from the API, signs
+/// nobody in, and is recorded under its RelayState alone.
 async fn authn_url(
     cloud: &Cloud,
     company: String,
     return_to: String,
     method: &str,
-) -> gantry_core::Result<Option<String>> {
+) -> gantry_core::Result<Option<(String, Option<HeaderValue>)>> {
     let Some(idp) = idp(cloud, &company).await? else { return Ok(None) };
     let relay_state = random_secret();
     let request = authn_request(&saml_sp(cloud, &company), &idp.sso_url, &relay_state).map_err(Error::invalid)?;
@@ -103,8 +107,14 @@ async fn authn_url(
         verifier: String::new(),
         return_to,
     };
-    begin_with(cloud, &relay_state, &login).await?;
-    Ok(Some(request.url.to_string()))
+    let cookie = match method {
+        TEST => {
+            begin_unbound(cloud, &relay_state, &login).await?;
+            None
+        }
+        _ => Some(begin_with(cloud, &relay_state, &login).await?),
+    };
+    Ok(Some((request.url.to_string(), cookie)))
 }
 
 pub async fn metadata(State(cloud): State<Arc<Cloud>>, Path(company): Path<String>) -> Response {
@@ -126,6 +136,7 @@ pub async fn acs(
     State(cloud): State<Arc<Cloud>>,
     origin: Origin,
     Path(company): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Response {
     let idp = match idp(&cloud, &company).await {
@@ -134,7 +145,10 @@ pub async fn acs(
         Err(err) => return failure(err),
     };
     let login = match form.relay_state.as_deref().filter(|r| !r.is_empty() && r.len() <= 512) {
-        Some(relay_state) => take(&cloud, relay_state).await,
+        Some(relay_state) => match take(&cloud, relay_state, &headers).await {
+            Ok(None) => take_unbound(&cloud, relay_state).await.map(|login| login.filter(|l| l.method == TEST)),
+            taken => taken,
+        },
         None => Ok(None),
     };
     let login = match login {

@@ -574,6 +574,8 @@ export function createClient(apiUrl: string, options: Options = {}) {
     /** `code_verifier` is omitted only for IdP-initiated SAML sign-ins, which no dashboard started. */
     exchangeCode: (body: { code: string; code_verifier?: string }) =>
       call<{ token: string; expires_at: string; user: User }>('POST', '/auth/token', body),
+    inspectCode: (code: string) =>
+      call<{ user: { email: string; name: string | null }; org: { slug: string; name: string | null } | null }>('POST', '/auth/token/inspect', { code }),
     logout: () => call<void>('POST', '/auth/logout'),
   }
 }

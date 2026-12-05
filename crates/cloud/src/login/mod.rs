@@ -14,7 +14,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -31,6 +31,10 @@ use crate::{
     error::ApiError,
     pages::{self, escape},
 };
+
+/// What a callback answers when it finds no sign-in to finish.
+const UNKNOWN_SIGN_IN: &str =
+    "This sign-in is unknown, expired, or was started in another browser. Start it again in this one.";
 
 /// How long a person may spend at an upstream IdP.
 const LOGIN_TTL: Duration = Duration::minutes(10);
@@ -78,22 +82,51 @@ pub struct LoginState {
     pub return_to: String,
 }
 
-/// Records a sign-in waiting for its upstream callback; returns its state.
-pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<String> {
+/// The cookie that binds a sign-in to the browser that started it.
+const BINDING_COOKIE: &str = "gantry_login";
+
+/// Records a sign-in waiting for its upstream callback, bound to this
+/// browser; returns its state and the `Set-Cookie` value for the binding.
+pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<(String, HeaderValue)> {
     let state = random_secret();
-    begin_with(cloud, &state, login).await?;
-    Ok(state)
+    let cookie = begin_with(cloud, &state, login).await?;
+    Ok((state, cookie))
 }
 
-/// Records a sign-in under a `state` the caller chose.
-pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<()> {
+/// Records a sign-in under a `state` the caller chose, bound to this browser
+/// against login CSRF: it is stored under an id that needs both `state`
+/// (which the IdP sends back) and the secret in [`BINDING_COOKIE`], whose
+/// `Set-Cookie` value this returns, so a response finished in another
+/// browser finds nothing. SAML responses arrive as cross-site POSTs, so with
+/// secure cookies the binding is `SameSite=None`; otherwise `Lax`, which
+/// same-site POSTs in development still carry.
+pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<HeaderValue> {
+    let binding = random_secret();
+    store(cloud, &bound_id(state, &binding), login).await?;
+    let attributes = if cloud.config.secure_cookies() { "SameSite=None; Secure" } else { "SameSite=Lax" };
+    let cookie =
+        format!("{BINDING_COOKIE}={binding}; Path=/login; Max-Age={}; HttpOnly; {attributes}", LOGIN_TTL.num_seconds());
+    Ok(HeaderValue::from_str(&cookie).expect("a valid cookie"))
+}
+
+/// Records a sign-in under `state` alone, for a test sign-in started from the
+/// API that signs nobody in.
+pub async fn begin_unbound(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<()> {
+    store(cloud, &hash_secret(state), login).await
+}
+
+fn bound_id(state: &str, binding: &str) -> String {
+    hash_secret(&format!("{state}.{binding}"))
+}
+
+async fn store(cloud: &Cloud, id: &str, login: &LoginState) -> gantry_core::Result<()> {
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("DELETE FROM login_states WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
     sqlx::query(
         "INSERT INTO login_states (id, method, company_id, nonce, verifier, return_to, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
-    .bind(hash_secret(state))
+    .bind(id)
     .bind(&login.method)
     .bind(&login.company_id)
     .bind(&login.nonce)
@@ -106,13 +139,33 @@ pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantr
     tx.commit().await.map_err(db_err)
 }
 
-/// Takes a pending sign-in, so its state works once.
-pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+/// Takes a pending sign-in started in this browser, so its state works
+/// once. Without the browser's binding cookie there is nothing to take.
+pub async fn take(cloud: &Cloud, state: &str, headers: &HeaderMap) -> gantry_core::Result<Option<LoginState>> {
+    let binding = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(BINDING_COOKIE)?.strip_prefix('='))
+        .filter(|value| !value.is_empty());
+    match binding {
+        Some(binding) => take_id(cloud, &bound_id(state, binding)).await,
+        None => Ok(None),
+    }
+}
+
+/// Takes a sign-in recorded with [`begin_unbound`].
+pub async fn take_unbound(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+    take_id(cloud, &hash_secret(state)).await
+}
+
+async fn take_id(cloud: &Cloud, id: &str) -> gantry_core::Result<Option<LoginState>> {
     let row: Option<(String, Option<String>, String, String, String)> = sqlx::query_as(
         "DELETE FROM login_states WHERE id = $1 AND expires_at > now() \
          RETURNING method, company_id, nonce, verifier, return_to",
     )
-    .bind(hash_secret(state))
+    .bind(id)
     .fetch_optional(&cloud.db)
     .await
     .map_err(db_err)?;

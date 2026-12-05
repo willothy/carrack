@@ -50,8 +50,13 @@ async fn start(orgs: &[&str]) -> Harness {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let h =
-        Harness { base, admin, http: Client::builder().redirect(Policy::none()).build().unwrap(), dns, _meta: guard };
+    let h = Harness {
+        base,
+        admin,
+        http: Client::builder().redirect(Policy::none()).cookie_store(true).build().unwrap(),
+        dns,
+        _meta: guard,
+    };
     for org in orgs {
         let (status, body) = h.api(Method::POST, "/api/v1/orgs", &h.admin, Some(json!({ "slug": org }))).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");

@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { createClient, signInErrors } from '@/lib/api'
 import { useTarget } from '@/lib/context'
@@ -32,7 +33,23 @@ function Callback() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [error, setError] = useState<{ message: string; detail?: string; org?: string | null } | null>(null)
+  // An IdP-initiated sign-in waits for the person to confirm who it signs in, and where.
+  const [confirm, setConfirm] = useState<{ code: string; org: string; email: string; orgName: string } | null>(null)
+  const [redeeming, setRedeeming] = useState(false)
   const started = useRef(false)
+
+  const redeemIdpInitiated = (code: string, org: string) => {
+    setRedeeming(true)
+    createClient(apiUrl)
+      .exchangeCode({ code })
+      .then(({ token, expires_at }) => identify(createClient(apiUrl, { token }), token, expires_at, mode !== 'self-hosted'))
+      .then((credential) => {
+        addCredential(apiUrl, credential)
+        queryClient.clear()
+        return navigate({ to: '/$org', params: { org }, replace: true })
+      })
+      .catch((err: unknown) => setError({ message: err instanceof Error ? err.message : 'Sign-in failed.', org }))
+  }
 
   useEffect(() => {
     if (started.current) return
@@ -42,13 +59,13 @@ function Callback() {
       const org = search.org
       if (search.error) return setError({ message: signInErrors[search.error] ?? 'Single sign-on failed.', detail: search.error_description, org })
       if (!search.code) return setError({ message: 'The server did not return a sign-in code.', org })
+      // Nobody here started this sign-in, so a link could carry someone else's code: ask before redeeming it.
+      const code = search.code
       createClient(apiUrl)
-        .exchangeCode({ code: search.code })
-        .then(({ token, expires_at }) => identify(createClient(apiUrl, { token }), token, expires_at, mode !== 'self-hosted'))
-        .then((credential) => {
-          addCredential(apiUrl, credential)
-          queryClient.clear()
-          return navigate({ to: '/$org', params: { org }, replace: true })
+        .inspectCode(code)
+        .then(({ user, org: target }) => {
+          if (target?.slug !== org) throw new Error('This sign-in is for a different organization.')
+          setConfirm({ code, org, email: user.email, orgName: target.name || target.slug })
         })
         .catch((err: unknown) => setError({ message: err instanceof Error ? err.message : 'Sign-in failed.', org }))
       return
@@ -80,6 +97,26 @@ function Callback() {
         <Link to="/sign-in" search={{ org: error.org ?? undefined }} className="text-sm font-medium text-primary-text hover:underline">
           Back to sign in
         </Link>
+      </Centered>
+    )
+  }
+  if (confirm) {
+    return (
+      <Centered title={`Continue as ${confirm.email}?`}>
+        <p className="text-sm text-muted-foreground">
+          Your identity provider is signing you in to <span className="font-medium text-foreground">{confirm.orgName}</span> as{' '}
+          <span className="font-medium text-foreground">{confirm.email}</span>. Continue only if you started this from your identity provider and this
+          is you.
+        </p>
+        <div className="flex gap-2">
+          <Button variant="outline" onClick={() => navigate({ to: '/sign-in', search: { org: confirm.org }, replace: true })}>
+            Cancel
+          </Button>
+          <Button disabled={redeeming} onClick={() => redeemIdpInitiated(confirm.code, confirm.org)}>
+            {redeeming && <Spinner />}
+            Continue to {confirm.orgName}
+          </Button>
+        </div>
       </Centered>
     )
   }

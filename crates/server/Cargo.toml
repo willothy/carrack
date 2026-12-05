@@ -58,6 +58,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+reqwest = { workspace = true, features = ["cookies"] }
 gantry-meta-tests.workspace = true
 gantry-saml = { workspace = true, features = ["testing"] }
 miniz_oxide.workspace = true

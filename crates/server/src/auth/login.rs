@@ -6,16 +6,17 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::header,
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{Duration, Utc};
-use gantry_core::{Error, auth::hash_secret, identity::SsoState};
+use gantry_core::{Error, identity::SsoState};
 use gantry_oidc::{AuthorizationRequest, Oidc, random_secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{back_to, callback_url};
+use super::{back_to, bind_browser, bound_id, callback_url};
 use crate::{api::ApiState, api::error::ApiError};
 
 /// How long the browser may spend at the IdP.
@@ -135,9 +136,11 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
                 && let Some(saml) = state.gantry.meta.saml_connection(&org.id).await?
             {
                 let (client_state, challenge) = (params.state.clone(), params.code_challenge.clone());
-                return match super::saml::start(state, org, &saml, &redirect_uri, client_state, challenge, false).await
-                {
-                    Ok(url) => Ok(Redirect::to(url.as_str()).into_response()),
+                let (binding, cookie) = bind_browser(&state.gantry);
+                let started =
+                    super::saml::start(state, org, &saml, &redirect_uri, client_state, challenge, Some(&binding)).await;
+                return match started {
+                    Ok(url) => Ok(([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response()),
                     Err(err) => {
                         tracing::warn!(org = org.slug, error = %err, "cannot start SAML sign-in");
                         fail("server_error", "the sign-in could not be started")
@@ -175,8 +178,9 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
             return fail("temporarily_unavailable", "the identity provider is unreachable");
         }
     };
+    let (binding, cookie) = bind_browser(&state.gantry);
     let pending = SsoState {
-        id: hash_secret(&idp_state),
+        id: bound_id(&idp_state, &binding),
         org_id: upstream.org_id,
         nonce,
         idp_verifier: verifier,
@@ -187,5 +191,5 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
         expires_at: Utc::now() + SIGN_IN_TTL,
     };
     state.gantry.meta.create_sso_state(&pending).await?;
-    Ok(Redirect::to(url.as_str()).into_response())
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response())
 }

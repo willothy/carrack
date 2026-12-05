@@ -12,7 +12,7 @@
 use axum::{
     Form,
     extract::{Path, State},
-    http::header,
+    http::{HeaderMap, header},
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
@@ -28,7 +28,10 @@ use gantry_saml::{Assertion, Certificate, Expected, authn_request, decode_respon
 use serde::Deserialize;
 use url::Url;
 
-use super::{Client, Failure, allowed_domain, back_to, issue_code, login::SIGN_IN_TTL, provision::Profile, saml_sp};
+use super::{
+    Client, Failure, allowed_domain, back_to, bound_id, browser_binding, issue_code, login::SIGN_IN_TTL,
+    provision::Profile, saml_sp,
+};
 use crate::api::{ApiState, error::ApiError};
 
 /// `GET /auth/{org}/saml/metadata`: the SP metadata to import at the IdP. It
@@ -41,6 +44,10 @@ pub async fn metadata(State(state): State<ApiState>, Path(org): Path<String>) ->
 /// Starts a sign-in (or, with `test`, a connection test) through the org's
 /// SAML connection: records it and returns the IdP URL to send the browser
 /// to.
+/// `binding` ties a sign-in to the browser that started it
+/// (`super::bind_browser`). A test sign-in has none: it starts from the
+/// dashboard's API call, signs nobody in, and only reports what the IdP
+/// asserted.
 pub(crate) async fn start(
     state: &ApiState,
     org: &Org,
@@ -48,13 +55,14 @@ pub(crate) async fn start(
     redirect_uri: &Url,
     client_state: String,
     code_challenge: String,
-    test: bool,
+    binding: Option<&str>,
 ) -> Result<Url, Error> {
     let relay_state = random_secret();
     let request =
         authn_request(&saml_sp(&state.gantry, &org.slug), &connection.sso_url, &relay_state).map_err(Error::invalid)?;
+    let test = binding.is_none();
     let pending = SsoState {
-        id: hash_secret(&relay_state),
+        id: binding.map_or_else(|| hash_secret(&relay_state), |binding| bound_id(&relay_state, binding)),
         org_id: Some(org.id.clone()),
         nonce: request.id,
         idp_verifier: String::new(),
@@ -84,14 +92,21 @@ pub async fn acs(
     State(state): State<ApiState>,
     Client(ctx): Client,
     Path(slug): Path<String>,
+    headers: HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Result<Response, ApiError> {
     let meta = &state.gantry.meta;
     let org = meta.org_by_slug(&slug).await?.ok_or_else(|| Error::not_found(format!("org {slug}")))?;
     let connection =
         meta.saml_connection(&org.id).await?.ok_or_else(|| Error::invalid("this org has no SAML connection"))?;
+    // A sign-in is found only with the cookie of the browser that started
+    // it; a test sign-in, which signs nobody in, by its RelayState alone.
     let pending = match form.relay_state.as_deref().filter(|r| !r.is_empty() && r.len() <= 512) {
-        Some(relay_state) => meta.take_sso_state(&hash_secret(relay_state)).await?,
+        Some(relay_state) => match browser_binding(&headers) {
+            Some(binding) => meta.take_sso_state(&bound_id(relay_state, binding)).await?,
+            None => None,
+        }
+        .or(meta.take_sso_state(&hash_secret(relay_state)).await?.filter(|pending| pending.test)),
         None => None,
     }
     .filter(|pending| pending.org_id.as_deref() == Some(org.id.as_str()));
@@ -105,7 +120,8 @@ pub async fn acs(
             .ok_or_else(|| Error::invalid("IdP-initiated sign-in has no allowed redirect URI configured"))?,
         None => {
             return Err(Error::invalid(
-                "this sign-in is unknown or expired; start it again from Gantry (IdP-initiated sign-in is off)",
+                "this sign-in is unknown, expired, or was started in another browser; start it again from Gantry \
+                 (IdP-initiated sign-in is off)",
             )
             .into());
         }

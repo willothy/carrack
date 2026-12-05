@@ -18,7 +18,7 @@ use std::convert::Infallible;
 use axum::{
     Router,
     extract::FromRequestParts,
-    http::{header, request::Parts},
+    http::{HeaderMap, HeaderValue, header, request::Parts},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -45,9 +45,47 @@ pub(crate) fn router(state: ApiState) -> Router {
         .route("/auth/{org}/saml/metadata", get(saml::metadata))
         .route("/auth/{org}/saml/acs", post(saml::acs))
         .route("/auth/token", post(session::redeem))
+        .route("/auth/token/inspect", post(session::inspect))
         .route("/auth/logout", post(session::logout))
         .route("/auth/oidc/exchange", post(exchange::exchange))
         .with_state(state)
+}
+
+/// The cookie that binds a sign-in to the browser that started it.
+const BINDING_COOKIE: &str = "gantry_sign_in";
+
+/// Binds a sign-in to this browser (against login CSRF): returns the secret
+/// to keep in [`BINDING_COOKIE`] and the `Set-Cookie` value for it. The
+/// sign-in is stored under [`bound_id`], which needs both what the IdP sends
+/// back (`state` or `RelayState`) and the cookie, so a response finished in
+/// another browser finds nothing. A SAML response arrives as a cross-site
+/// POST, so over https the cookie is `SameSite=None; Secure`; over plain
+/// http (development) it is `Lax`, which same-site POSTs still carry.
+fn bind_browser(gantry: &Gantry) -> (String, HeaderValue) {
+    let secret = random_secret();
+    let same_site = if gantry.config.public_url.scheme() == "https" { "None; Secure" } else { "Lax" };
+    let cookie = format!(
+        "{BINDING_COOKIE}={secret}; Path=/auth; Max-Age={}; HttpOnly; SameSite={same_site}",
+        login::SIGN_IN_TTL.num_seconds()
+    );
+    (secret, HeaderValue::from_str(&cookie).expect("a valid cookie"))
+}
+
+/// The stored id of a sign-in started with `state` in the browser holding
+/// `binding`.
+fn bound_id(state: &str, binding: &str) -> String {
+    hash_secret(&format!("{state}.{binding}"))
+}
+
+/// The [`BINDING_COOKIE`] the browser sent.
+fn browser_binding(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(BINDING_COOKIE)?.strip_prefix('='))
+        .filter(|value| !value.is_empty())
 }
 
 /// The redirect URI to register at the IdP.

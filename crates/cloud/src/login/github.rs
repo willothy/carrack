@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use gantry_core::Error;
@@ -35,8 +35,8 @@ pub async fn start(State(cloud): State<Arc<Cloud>>, Query(params): Query<StartPa
         verifier: String::new(),
         return_to: safe_return(params.return_to.as_deref()),
     };
-    let state = match begin(&cloud, &login).await {
-        Ok(state) => state,
+    let (state, cookie) = match begin(&cloud, &login).await {
+        Ok(started) => started,
         Err(err) => return failure(err),
     };
     let mut url = github.url.join("login/oauth/authorize").expect("a valid GitHub URL");
@@ -45,7 +45,7 @@ pub async fn start(State(cloud): State<Arc<Cloud>>, Query(params): Query<StartPa
         .append_pair("redirect_uri", &callback_url(&cloud))
         .append_pair("scope", "read:user user:email")
         .append_pair("state", &state);
-    Redirect::to(url.as_str()).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response()
 }
 
 #[derive(Deserialize)]
@@ -58,15 +58,16 @@ pub struct CallbackParams {
 pub async fn callback(
     State(cloud): State<Arc<Cloud>>,
     origin: Origin,
+    headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Response {
     let login = match params.state.as_deref() {
-        Some(state) => take(&cloud, state).await,
+        Some(state) => take(&cloud, state, &headers).await,
         None => Ok(None),
     };
     let login = match login {
         Ok(Some(login)) if login.method == "github" => login,
-        Ok(_) => return pages::error(StatusCode::BAD_REQUEST, "This sign-in is unknown or expired. Start it again."),
+        Ok(_) => return pages::error(StatusCode::BAD_REQUEST, super::UNKNOWN_SIGN_IN),
         Err(err) => return failure(err),
     };
     if params.error.is_some() {

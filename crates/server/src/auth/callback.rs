@@ -4,11 +4,11 @@
 
 use axum::{
     extract::{Query, State},
+    http::HeaderMap,
     response::Response,
 };
 use gantry_core::{
     Ctx, Error,
-    auth::hash_secret,
     identity::{SignIn, SsoState, User},
 };
 use gantry_oidc::{Claims, Expected};
@@ -16,7 +16,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use super::{Client, Failure, allowed_domain, back_to, callback_url, issue_code, provision::Profile};
+use super::{
+    Client, Failure, allowed_domain, back_to, bound_id, browser_binding, callback_url, issue_code, provision::Profile,
+};
 use crate::api::{ApiState, error::ApiError};
 
 #[derive(Deserialize)]
@@ -29,13 +31,16 @@ pub struct CallbackParams {
 pub async fn callback(
     State(state): State<ApiState>,
     Client(ctx): Client,
+    headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Result<Response, ApiError> {
-    let pending = match &params.state {
-        Some(idp_state) => state.gantry.meta.take_sso_state(&hash_secret(idp_state)).await?,
-        None => None,
+    let pending = match (&params.state, browser_binding(&headers)) {
+        (Some(idp_state), Some(binding)) => state.gantry.meta.take_sso_state(&bound_id(idp_state, binding)).await?,
+        _ => None,
     };
-    let pending = pending.ok_or_else(|| Error::invalid("this sign-in is unknown or expired; start it again"))?;
+    let pending = pending.ok_or_else(|| {
+        Error::invalid("this sign-in is unknown, expired, or was started in another browser; start it again")
+    })?;
     let redirect_uri = Url::parse(&pending.redirect_uri).map_err(Error::internal)?;
     Ok(match sign_in(&state, &ctx, &pending, params).await {
         Ok(code) => back_to(&redirect_uri, &[("code", &code), ("state", &pending.client_state)]),
