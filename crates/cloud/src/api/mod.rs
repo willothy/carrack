@@ -30,6 +30,7 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/v1/tenants/{slug}/registration-token", post(tenants::rotate))
         .route("/v1/servers/register", post(register::register))
         .route("/v1/servers/keys", post(register::roll_keys))
+        .route("/v1/servers/sessions", post(register::session_status))
         .route("/v1/companies", get(companies::list).post(companies::create))
         .route("/v1/companies/{id}", get(companies::show))
         .route("/v1/companies/{id}/sso", put(companies::put_sso))
