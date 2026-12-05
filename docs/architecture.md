@@ -1162,6 +1162,16 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
   `upload_rock/<id>`. luarocks.org's integer version id is derived from the version id (31 bits of its SHA-256), so it
   needs no storage; the rock's file name names the version and the id has to match it. `api/tool_version` echoes the
   caller's version. The request log replaces the key with `<key>` (`carrack_luarocks::redact_path`).
+- **Before reading a body.** The key (or the `Authorization` header of a `PUT`) is checked first, then the
+  package's grant wherever the request names the package: a `PUT`'s path, and an `upload_rock` rock's file name
+  (with the version id), checked from the field's headers before its content. Only `upload` reads its rockspec
+  first, since the package is named inside it. Multipart fields are an allow-list, each once, read in chunks and
+  refused past their cap (rockspec 1 MiB, signature 64 KiB, rock 64 MiB), and an upload slot is taken before any
+  body is read. Names, versions, and architectures from paths, file names, and queries must match luarocks.org's
+  grammar (letters, digits, `.`, `_`, `-`, no `..`) and org and registry segments must be slugs before anything is
+  looked up, stored, or put in an upstream URL. Rocks are read in memory only, with at most 20 000 entries and no
+  name twice (the zip directory's own count must match what the reader indexed); the rockspec entry is read up to
+  1 MiB. Cached files stop streaming at the same caps whatever the upstream's `Content-Length` says.
 - **Authentication.** LuaRocks cannot send a header when it downloads, so private registries take the token as the
   password of the server URL (Basic, sent by LuaSocket, curl, and wget), and 401s carry `WWW-Authenticate: Basic`.
   Downloads need `read`, uploads `write`.
