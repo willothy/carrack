@@ -34,9 +34,19 @@ source until the first release publishes `ghcr.io/willothy/gantry`.
 
 ## Deploy
 
-The Vercel project `gantry-site` (team `willothy`) has Root Directory `site` and is connected to
-`willothy/gantry`, so every push to `main` that changes `site/` deploys to production, and pull requests get
-previews ([vercel.json](vercel.json) skips builds that do not touch `site/`). `gantry.willothy.dev` is a CNAME
-to Vercel in the `willothy.dev` Cloudflare zone, DNS only (not proxied), so Vercel issues the certificate.
+The Vercel project `gantry-site` (team `willothy`) has Root Directory `site` and the Astro preset; it needs no
+environment variables. `gantry.willothy.dev` is a CNAME to Vercel (`5427ffe013d54420.vercel-dns-016.com`) in the
+`willothy.dev` Cloudflare zone, DNS only (not proxied), so Vercel issues the certificate.
 
-To deploy by hand from a checkout: `cd site && vercel deploy --prod` (after `vercel link --project gantry-site`).
+The project is not connected to the repository yet: a connected project builds every branch, and branches without
+`site/` fail with "Root Directory does not exist" and post a failing status on their commits. Until every open
+branch has `site/`, deploy from a clean checkout of `main`:
+
+```sh
+git clone --depth 1 https://github.com/willothy/gantry /tmp/gantry-site && cd /tmp/gantry-site
+vercel link --project gantry-site --scope willothy --yes
+vercel deploy --prod --scope willothy
+```
+
+Once it is safe to connect, `vercel api "/v9/projects/gantry-site/link?teamId=<team id>" -X POST -f type=github -f repo=willothy/gantry`
+makes pushes to `main` deploy to production; [vercel.json](vercel.json) then skips builds that do not touch `site/`.

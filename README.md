@@ -456,8 +456,8 @@ PORT=3481 GANTRY_CLOUD_URL=http://localhost:5581 GANTRY_CLOUD_PRIMARY_HOST=local
 ## Homepage
 
 `site/` is the public homepage at [gantry.willothy.dev](https://gantry.willothy.dev): a static Astro site that
-reuses the dashboard's theme (`pnpm check` fails when the copies differ), deployed by the Vercel project
-`gantry-site` from `main`. See [site/README.md](site/README.md).
+reuses the dashboard's theme (`pnpm check` fails when the copies differ), deployed to the Vercel project
+`gantry-site`. See [site/README.md](site/README.md).
 
 ```sh
 cd site && pnpm install && pnpm dev      # http://localhost:5301
