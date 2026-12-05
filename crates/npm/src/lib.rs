@@ -4,8 +4,10 @@
 //! in `.npmrc`. Each npm package is a package, each published version is a
 //! version whose metadata is the version manifest npm sent, dist-tags are
 //! tags, and tarballs are blobs linked to the package. Deprecation edits the
-//! version metadata; unpublishing deletes the version.
+//! version metadata; unpublishing deletes the version and keeps its number
+//! taken.
 
+mod access;
 mod auth;
 mod dist_tags;
 mod error;
@@ -13,6 +15,8 @@ mod integrity;
 mod names;
 mod packument;
 mod publish;
+mod search;
+mod security;
 mod tarballs;
 mod upstream;
 
@@ -82,15 +86,28 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         let proxy = registry.upstream.is_some();
         match (&parts.method, route) {
             (_, Route::Ping) => Ok(Json(json!({})).into_response()),
+            (&Method::GET, Route::Login) => Err(access::owners(&h)),
             (_, Route::Login) => Err(auth::login_unsupported(&gantry, org, &registry)),
             (&Method::GET, Route::Whoami) => h.whoami(),
-            (&Method::GET, Route::Packument(name)) if proxy => h.proxy_packument(&name, h.wants_abbreviated()).await,
+            (&Method::GET, Route::Search) => h.search().await,
+            (&Method::POST, Route::Advisories) => h.audit_packages(security::ADVISORIES, body).await,
+            (&Method::POST, Route::QuickAudit) => h.audit_packages(security::QUICK_AUDIT, body).await,
+            (&Method::GET, Route::Visibility(name)) => h.visibility(&name).await,
+            (_, Route::Visibility(_) | Route::Access) => Err(access::access(&h)),
+            (_, Route::Stars) => Err(access::stars()),
+            // `npm owner ls` reads the maintainers of the package document.
+            (&Method::GET, Route::Packument(..)) if parts.headers.get("npm-command").is_some_and(|c| c == "owner") => {
+                Err(access::owners(&h))
+            }
+            (&Method::GET, Route::Packument(name, _)) if proxy => h.proxy_packument(&name, h.wants_abbreviated()).await,
+            (&Method::GET, Route::Version(name, spec)) if proxy => h.proxy_version(&name, &spec).await,
             (&Method::GET, Route::DistTags(name, None)) if proxy => h.proxy_dist_tags(&name).await,
-            (&Method::GET, Route::Packument(name)) => h.get_packument(&name).await,
-            (&Method::PUT, Route::Packument(name)) => h.put_packument(&name, body).await,
-            (&Method::DELETE, Route::Packument(name)) => h.delete_package(&name).await,
-            (&Method::GET, Route::Tarball(name, file)) => h.get_tarball(&name, &file).await,
-            (&Method::DELETE, Route::Tarball(name, file)) => h.delete_tarball(&name, &file).await,
+            (&Method::GET, Route::Packument(name, _)) => h.get_packument(&name).await,
+            (&Method::PUT, Route::Packument(name, rev)) => h.put_packument(&name, rev.as_deref(), body).await,
+            (&Method::DELETE, Route::Packument(name, rev)) => h.delete_package(&name, rev.as_deref()).await,
+            (&Method::GET, Route::Version(name, spec)) => h.get_version(&name, &spec).await,
+            (&Method::GET, Route::Tarball(name, file, _)) => h.get_tarball(&name, &file).await,
+            (&Method::DELETE, Route::Tarball(name, file, rev)) => h.delete_tarball(&name, &file, rev.as_deref()).await,
             (&Method::GET, Route::DistTags(name, None)) => h.list_dist_tags(&name).await,
             (&Method::PUT, Route::DistTags(name, Some(tag))) => h.put_dist_tag(&name, &tag, body).await,
             (&Method::DELETE, Route::DistTags(name, Some(tag))) => h.delete_dist_tag(&name, &tag).await,
@@ -115,12 +132,22 @@ struct Handler<'a> {
 impl Handler<'_> {
     /// Anonymous callers get 401 so npm asks for credentials; known callers get 403.
     fn require(&self, name: &str, action: Action) -> Result<()> {
-        if self.ctx.principal.can(self.registry, Some(name), action) {
+        self.allow(Some(name), action, name)
+    }
+
+    /// For registry-wide requests (search, audits): reading needs a read
+    /// grant on any of the registry's packages.
+    fn require_registry(&self, action: Action) -> Result<()> {
+        self.allow(None, action, &format!("{}/{}", self.org, self.registry.slug))
+    }
+
+    fn allow(&self, package: Option<&str>, action: Action, what: &str) -> Result<()> {
+        if self.ctx.principal.can(self.registry, package, action) {
             return Ok(());
         }
         Err(match self.ctx.principal {
             Principal::Anonymous => NpmError::unauthorized(),
-            Principal::Token(_) => NpmError::forbidden(format!("this token cannot {action:?} {name}")),
+            Principal::Token(_) => NpmError::forbidden(format!("this token cannot {action:?} {what}")),
         })
     }
 
