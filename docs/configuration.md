@@ -1,0 +1,246 @@
+# Configuration
+
+Both binaries, `gantry` (the registry server) and `gantry-cloud`, read their settings from command-line flags,
+environment variables, and an optional TOML file. Each setting is defined once, in the binary's clap
+definitions; the reference below is generated from them (a test fails when it is out of date, and
+`GANTRY_UPDATE_DOCS=1 cargo test` regenerates it).
+
+## Precedence
+
+For every setting, the first of these that is set wins:
+
+1. the flag (`--gc-interval 2h`);
+2. the environment variable (`GANTRY_GC_INTERVAL=2h`);
+3. for a secret, its `_FILE` variable (`GANTRY_DATABASE_PASSWORD_FILE=/run/secrets/db-password`);
+4. the config file;
+5. the built-in default.
+
+## The config file
+
+`--config gantry.toml`, or `GANTRY_CONFIG=gantry.toml` (`GANTRY_CLOUD_CONFIG` for `gantry-cloud`). Settings live
+in sections; a key is the setting's flag without its section's prefix, with `_` for `-`. Lists are TOML arrays (or
+one comma-separated string). Unknown sections and keys are errors, so a typo does not silently fall back to a
+default.
+
+```toml
+[server]
+listen = "0.0.0.0:8080"
+public_url = "https://registry.example.com"
+dashboard_origins = ["https://dashboard.example.com"]
+
+[storage]
+url = "s3://acme-gantry/registry"   # credentials from the workload identity, see docs/secrets.md
+
+[metadata]
+database_url = "postgres://gantry@db.internal/gantry"
+database_password = "file:/run/secrets/gantry-db-password"
+
+[gc]
+interval = "1h"
+
+[auth]
+session_key_rotation = "24h"
+
+[encryption]
+kms_key = ["awskms:alias/gantry"]
+
+[outbound]
+allow_cidrs = ["10.20.0.0/16"]
+```
+
+`gantry config check` (and `gantry-cloud config check`) validates the flags, environment, and file together, reads
+every secret they reference, refuses combinations that cannot work, and prints the effective settings with where
+each came from. Secrets show where they are read from, never their value:
+
+```console
+$ gantry config check --config gantry.toml
+# gantry.toml is valid. Effective settings:
+
+[server]
+listen = "0.0.0.0:8080"  # config file
+public_url = "https://registry.example.com"  # GANTRY_PUBLIC_URL
+...
+[metadata]
+database_url = "<redacted>"  # config file
+database_password = "file:/run/secrets/gantry-db-password"  # config file
+```
+
+## Secrets
+
+Settings marked *Secret* below take their value inline, or a reference:
+
+| Written as | Read from |
+| --- | --- |
+| `file:/run/secrets/db-password` | the file (its trailing line break dropped) |
+| `env:DB_PASSWORD` | another environment variable |
+| anything else | the value itself |
+
+A reference works in a flag, an environment variable, or the file. Every secret's variable also has a `_FILE`
+form: `GANTRY_DATABASE_PASSWORD_FILE=/run/secrets/db-password` is `GANTRY_DATABASE_PASSWORD=file:/run/secrets/db-password`.
+
+**Reloading.** A secret read from a file is read again every 5 seconds, and settings marked *Reloads* take a changed
+value without a restart. Kubernetes and Docker secret updates (a symlink or file swapped in place) are picked up the
+same way. The log records each reload by setting and path, never the value; an empty or unreadable file keeps the
+previous value and logs a warning.
+
+| Setting | On reload |
+| --- | --- |
+| `GANTRY_DATABASE_URL`, `GANTRY_DATABASE_PASSWORD` (and the cloud's) | New Postgres connections use the new credentials; open ones keep theirs until they close |
+| `GANTRY_TURSO_AUTH_TOKEN` | The next sync request sends the new token |
+| `GANTRY_ENCRYPTION_KEY`, `GANTRY_ENCRYPTION_KEYS` | The keyring is rebuilt; an invalid file keeps the previous keyring |
+| `GANTRY_VAULT_TOKEN` | The next Vault request uses the new token (point it at Vault Agent's sink file) |
+| `GANTRY_CLOUD_CLIENT_SECRET` | The hosted server signs in with the new secret |
+| `GANTRY_CLOUD_PRIMARY_CLIENT_SECRET`, `GANTRY_CLOUD_GITHUB_CLIENT_SECRET`, `GANTRY_CLOUD_GOOGLE_CLIENT_SECRET` | The cloud uses the new secret |
+
+Secrets read once at startup (`GANTRY_BOOTSTRAP_TOKEN`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, `GANTRY_CLOUD_SMTP_URL`)
+still take references. See [docs/secrets.md](secrets.md) for which secrets can be avoided altogether, and how to
+rotate each kind.
+
+## `gantry` reference
+
+<!-- BEGIN gantry reference -->
+
+### `[server]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `listen` | `GANTRY_LISTEN` | `0.0.0.0:8080` | Address to listen on. |
+| `public_url` | `GANTRY_PUBLIC_URL` | `http://localhost:8080` | The URL clients reach this server at. |
+| `data_dir` | `GANTRY_DATA_DIR` | `./data` | Local directory for the metadata database. |
+| `default_org` | `GANTRY_DEFAULT_ORG` |  | Create this org on startup if it does not exist. |
+| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Use X-Forwarded-For for client IPs. Enable only behind a trusted proxy. |
+| `dashboard_origins` | `GANTRY_DASHBOARD_ORIGINS` |  | Comma-separated dashboard origins allowed to call /api and /auth from browsers and to receive SSO sign-in results. |
+| `log_json` | `GANTRY_LOG_JSON` | `false` | Log as JSON lines instead of human-readable text. |
+
+### `[storage]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `url` | `GANTRY_STORAGE_URL` |  | Where blobs live: s3://bucket/prefix, gs://bucket/prefix, az://container/prefix, file:///path, or memory://. Defaults to <data-dir>/objects on local disk. Cloud credentials come from the usual AWS_*, GOOGLE_*, or AZURE_* variables, or the platform's workload identity (see docs/secrets.md). |
+
+### `[metadata]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `database_url` | `GANTRY_DATABASE_URL` |  | Metadata in Postgres (postgres://user:pass@host/db), shared by every replica. Unset, metadata lives in <data-dir>/meta.db (embedded Turso), which allows a single replica. Reloads: new connections use the new URL. Secret: takes `file:` and `env:` references, or `GANTRY_DATABASE_URL_FILE`. |
+| `database_password` | `GANTRY_DATABASE_PASSWORD` |  | The Postgres password, replacing any in GANTRY_DATABASE_URL. Reloads: new connections use the new password. Secret: takes `file:` and `env:` references, or `GANTRY_DATABASE_PASSWORD_FILE`. |
+| `database_max_connections` | `GANTRY_DATABASE_MAX_CONNECTIONS` | `16` | Most Postgres connections each replica opens. |
+| `turso_database_url` | `GANTRY_TURSO_DATABASE_URL` |  | Sync the embedded database to this Turso Cloud database (libsql://... or https://...); TURSO_DATABASE_URL also works. Every write is pushed before it is acknowledged, and an empty data directory is restored from it. Only one replica may run against it. |
+| `turso_auth_token` | `GANTRY_TURSO_AUTH_TOKEN` |  | Auth token for the Turso Cloud database; TURSO_AUTH_TOKEN also works. Reloads: the next sync request sends the new token. Secret: takes `file:` and `env:` references, or `GANTRY_TURSO_AUTH_TOKEN_FILE`. |
+| `log` | `GANTRY_META_LOG` |  | Make the embedded database durable in object storage: `bucket` keeps a change log under meta/ in the storage bucket, or give a storage URL of its own. Every write is in the log before it is acknowledged, and an empty data directory is restored from it. Only one replica may write to a log (a second is fenced); not with Postgres or Turso Cloud. |
+| `log_snapshot_every` | `GANTRY_META_LOG_SNAPSHOT_EVERY` | `1000` | Snapshot the metadata log after this many segments (one per write), deleting the segments the snapshot covers. |
+
+### `[gc]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `interval` | `GANTRY_GC_INTERVAL` | `1h` | How often garbage collection runs, like 1h or 30m; 0 disables the schedule (POST /api/v1/gc still works). |
+| `grace` | `GANTRY_GC_GRACE` | `24h` | Blobs and objects created or last referenced within this period are never collected, which protects uploads and pushes in progress. |
+| `upload_ttl` | `GANTRY_UPLOAD_TTL` | `24h` | Upload sessions idle for longer than this are deleted with their parts. |
+| `test_mode` | `GANTRY_GC_TEST_MODE` | `false` | Allow a grace period or upload TTL under an hour, down to zero. For tests only: collection can then fail pushes and uploads in progress. |
+
+### `[auth]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `bootstrap_token` | `GANTRY_BOOTSTRAP_TOKEN` |  | An instance administrator token from `gantry token generate`, for automation. Without it, the first start of an empty server logs a one-time setup URL and token instead. Revoke it once setup is done. Secret: takes `file:` and `env:` references, or `GANTRY_BOOTSTRAP_TOKEN_FILE`. |
+| `bootstrap_token_expires` | `GANTRY_BOOTSTRAP_TOKEN_EXPIRES` |  | When the bootstrap token expires: an RFC 3339 time, or a period like 24h from when the token is created (its first start). |
+| `session_key_rotation` | `GANTRY_SESSION_KEY_ROTATION` | `24h` | How long each key signing protocol sessions (docker's bearer tokens) signs before a new one takes over. Replaced keys verify only until the sessions they signed expire. Replicas sharing a database rotate once, under a lease, and pick up new keys without a restart. |
+
+### `[encryption]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `key` | `GANTRY_ENCRYPTION_KEY` |  | Base64 of a 32-byte key that encrypts stored secrets (`openssl rand -base64 32`), with key id `default`. Prefer GANTRY_ENCRYPTION_KEYS or GANTRY_KMS_KEY. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_ENCRYPTION_KEY_FILE`. |
+| `keys` | `GANTRY_ENCRYPTION_KEYS` |  | The keyring: comma-separated `id=base64` keys of 32 bytes. Every key decrypts; the active one encrypts. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_ENCRYPTION_KEYS_FILE`. |
+| `active_key` | `GANTRY_ENCRYPTION_ACTIVE_KEY` |  | The id of the key that encrypts. Default: the first KMS data key, else the first key of GANTRY_ENCRYPTION_KEYS, else `default`. |
+| `kms_key` | `GANTRY_KMS_KEY` |  | Envelope encryption: comma-separated KMS keys that wrap data keys, the first wrapping new ones: `awskms:<key id, ARN, or alias/name>` or `vault:<transit key>` (`vault:<mount>/<key>` for another mount). The wrapped data keys are stored in the metadata database. |
+| `kms_endpoint` | `GANTRY_KMS_ENDPOINT` |  | The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS). |
+| `vault_token` | `GANTRY_VAULT_TOKEN` |  | A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at Vault Agent's sink file with `file:`; it reloads. Secret: takes `file:` and `env:` references, or `GANTRY_VAULT_TOKEN_FILE`. |
+| `vault_kubernetes_role` | `GANTRY_VAULT_KUBERNETES_ROLE` |  | Sign in to Vault with Kubernetes auth as this role, using the pod's service account token, instead of a Vault token. |
+
+### `[cloud]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `url` | `GANTRY_CLOUD_URL` |  | Sign in through Gantry Cloud (https://cloud.gantry.dev) for every org, instead of per-org SSO. Needs GANTRY_CLOUD_REGISTRATION_TOKEN, or GANTRY_CLOUD_PRIMARY with client credentials. |
+| `registration_token` | `GANTRY_CLOUD_REGISTRATION_TOKEN` |  | The registration token of a tenant created in Gantry Cloud. The server registers its public URL and a public key with it on startup, and keeps the private key, encrypted with the keyring. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_REGISTRATION_TOKEN_FILE`. |
+| `primary` | `GANTRY_CLOUD_PRIMARY` | `false` | This is the hosted Gantry server: it signs in with the static client credentials below, and any signed-in user may create an org. |
+| `client_id` | `GANTRY_CLOUD_CLIENT_ID` |  | The hosted server's OIDC client id at Gantry Cloud. |
+| `client_secret` | `GANTRY_CLOUD_CLIENT_SECRET` |  | The hosted server's OIDC client secret at Gantry Cloud. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_CLIENT_SECRET_FILE`. |
+
+### `[outbound]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `allow_cidrs` | `GANTRY_OUTBOUND_ALLOW_CIDRS` |  | Comma-separated CIDRs that requests to user-configured URLs (upstreams, OIDC issuers) may reach besides public addresses, such as an internal Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none. |
+
+<!-- END gantry reference -->
+
+## `gantry-cloud` reference
+
+<!-- BEGIN gantry-cloud reference -->
+
+### `[server]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `listen` | `GANTRY_CLOUD_LISTEN` | `0.0.0.0:8080` | Address to listen on. |
+| `public_url` | `GANTRY_CLOUD_PUBLIC_URL` |  | Where people and registry servers reach the cloud; also the OIDC issuer (https://cloud.gantry.dev). |
+| `tenant_domain` | `GANTRY_CLOUD_TENANT_DOMAIN` |  | Tenants' dashboards live at <slug>.<this domain> (gantry.dev). |
+| `dev` | `GANTRY_CLOUD_DEV` | `false` | Development: log sign-in links instead of mailing them, let dashboards on http://localhost sign in, and drop Secure from cookies. |
+| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Use X-Forwarded-For for client addresses. Only behind a trusted proxy. |
+| `key_rotation` | `GANTRY_CLOUD_KEY_ROTATION` | `30d` | How long each ID token signing key signs before the next takes over. |
+| `log_json` | `GANTRY_LOG_JSON` | `false` | Log as JSON lines instead of human-readable text. |
+
+### `[database]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `url` | `GANTRY_CLOUD_DATABASE_URL` |  | The cloud's Postgres database (postgres://user:pass@host/db). Reloads: new connections use the new URL. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_DATABASE_URL_FILE`. |
+| `password` | `GANTRY_CLOUD_DATABASE_PASSWORD` |  | The Postgres password, replacing any in the URL. Reloads: new connections use the new password. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_DATABASE_PASSWORD_FILE`. |
+| `max_connections` | `GANTRY_CLOUD_DATABASE_MAX_CONNECTIONS` | `16` | Most Postgres connections each replica opens. |
+
+### `[encryption]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `key` | `GANTRY_ENCRYPTION_KEY` |  | Base64 of a 32-byte key that encrypts stored secrets (`openssl rand -base64 32`), with key id `default`. Prefer GANTRY_ENCRYPTION_KEYS or GANTRY_KMS_KEY. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_ENCRYPTION_KEY_FILE`. |
+| `keys` | `GANTRY_ENCRYPTION_KEYS` |  | The keyring: comma-separated `id=base64` keys of 32 bytes. Every key decrypts; the active one encrypts. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_ENCRYPTION_KEYS_FILE`. |
+| `active_key` | `GANTRY_ENCRYPTION_ACTIVE_KEY` |  | The id of the key that encrypts. Default: the first KMS data key, else the first key of GANTRY_ENCRYPTION_KEYS, else `default`. |
+| `kms_key` | `GANTRY_KMS_KEY` |  | Envelope encryption: comma-separated KMS keys that wrap data keys, the first wrapping new ones: `awskms:<key id, ARN, or alias/name>` or `vault:<transit key>` (`vault:<mount>/<key>` for another mount). The wrapped data keys are stored in the metadata database. |
+| `kms_endpoint` | `GANTRY_KMS_ENDPOINT` |  | The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS). |
+| `vault_token` | `GANTRY_VAULT_TOKEN` |  | A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at Vault Agent's sink file with `file:`; it reloads. Secret: takes `file:` and `env:` references, or `GANTRY_VAULT_TOKEN_FILE`. |
+| `vault_kubernetes_role` | `GANTRY_VAULT_KUBERNETES_ROLE` |  | Sign in to Vault with Kubernetes auth as this role, using the pod's service account token, instead of a Vault token. |
+
+### `[login]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `github_client_id` | `GANTRY_CLOUD_GITHUB_CLIENT_ID` |  | GitHub OAuth app for "Continue with GitHub". |
+| `github_client_secret` | `GANTRY_CLOUD_GITHUB_CLIENT_SECRET` |  | Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_GITHUB_CLIENT_SECRET_FILE`. |
+| `github_url` | `GANTRY_CLOUD_GITHUB_URL` | `https://github.com` |  |
+| `github_api_url` | `GANTRY_CLOUD_GITHUB_API_URL` | `https://api.github.com` |  |
+| `google_client_id` | `GANTRY_CLOUD_GOOGLE_CLIENT_ID` |  | Google OAuth client for "Continue with Google". |
+| `google_client_secret` | `GANTRY_CLOUD_GOOGLE_CLIENT_SECRET` |  | Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_GOOGLE_CLIENT_SECRET_FILE`. |
+| `google_issuer` | `GANTRY_CLOUD_GOOGLE_ISSUER` | `https://accounts.google.com` |  |
+| `smtp_url` | `GANTRY_CLOUD_SMTP_URL` |  | SMTP server for sign-in links: smtps://user:pass@host or smtp://host:port. Unset, links are only logged, which needs GANTRY_CLOUD_DEV. Read at startup. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_SMTP_URL_FILE`. |
+| `mail_from` | `GANTRY_CLOUD_MAIL_FROM` | `Gantry <no-reply@gantry.dev>` |  |
+
+### `[primary]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `host` | `GANTRY_CLOUD_PRIMARY_HOST` |  | The hosted dashboard's host (app.gantry.dev). |
+| `api_url` | `GANTRY_CLOUD_PRIMARY_API_URL` |  | The hosted registry server's URL, and its OIDC client below. |
+| `registry_url` | `GANTRY_CLOUD_PRIMARY_REGISTRY_URL` |  | Defaults to the API URL. |
+| `client_id` | `GANTRY_CLOUD_PRIMARY_CLIENT_ID` |  |  |
+| `client_secret` | `GANTRY_CLOUD_PRIMARY_CLIENT_SECRET` |  | Reloads: the hosted server's client takes the new secret. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_PRIMARY_CLIENT_SECRET_FILE`. |
+
+### `[outbound]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `allow_cidrs` | `GANTRY_OUTBOUND_ALLOW_CIDRS` |  | Comma-separated CIDRs that outbound requests (company IdPs, GitHub, registry servers registering) may reach besides public addresses. |
+
+<!-- END gantry-cloud reference -->

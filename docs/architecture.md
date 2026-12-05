@@ -35,6 +35,7 @@ flowchart LR
 | `gantry-npm` | The npm registry protocol |
 | `gantry-cargo` | Cargo sparse registry and web API |
 | `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
+| `gantry-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
 | `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
 | `gantry-cloud` | The `gantry-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
@@ -315,7 +316,7 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 | User-bound API token | `gty_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
 | User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Gantry Cloud; 12 hours |
 | Trusted publishing token | `gty_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
-| Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake) |
+| Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake); HMAC-signed with a rotating key, 15 minutes |
 
 - **Grants** are a registry glob, a package glob, and actions (`read`, `write`, `delete`, `admin`). `admin` on
   all registries makes an org administrator. Only a SHA-256 of a token's secret is stored. Tokens can expire and
@@ -351,8 +352,8 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 ### SSO
 
 Each org has at most one OIDC connection (issuer, client id and secret, scopes, an optional groups claim,
-allowed email domains, and the role new users get). The client secret is encrypted with AES-256-GCM under
-`GANTRY_ENCRYPTION_KEY`, bound to the org id, and never returned. The dashboard and Gantry each run PKCE: the
+allowed email domains, and the role new users get). The client secret is sealed with the encryption keyring
+(see [Keys and secrets](#keys-and-secrets)), bound to the org id, and never returned. The dashboard and Gantry each run PKCE: the
 dashboard proves it started the sign-in it redeems, and Gantry proves the same to the IdP.
 
 ```mermaid
@@ -474,13 +475,17 @@ Access tokens are `gtc_` rows: the dashboard's (scope `cloud`, 12 hours) reach t
 ### Tenants and registration
 
 A tenant maps a slug to a linked server. Its owner gets a registration token (`gtr_`, 24 hours, single use,
-rotatable). The server posts it with its public URL to `/v1/servers/register`; before answering, the cloud calls
+rotatable). The server posts it with its public URL and a public key set to `/v1/servers/register`; before answering, the cloud calls
 `GET {public_url}/cloud/challenge?nonce=…` and requires `HMAC-SHA256(token, nonce)`, which only the token's holder
 can compute, so a tenant cannot claim a URL it does not serve. The callback goes through `gantry_outbound`, so it
 cannot reach the cloud's private network or metadata addresses. The server then gets an OIDC client (redirect URI
-`{public_url}/auth/callback`), stores it sealed with its own encryption key, and adds the tenant's dashboard
-origin to its CORS and redirect allowlist. Registering again with a rotated token moves the tenant and replaces
-the client secret. `GET /v1/tenants/{slug}` is the public lookup of active tenants (cached 60 seconds).
+`{public_url}/auth/callback`) that authenticates with `private_key_jwt` (RFC 7523): the cloud keeps the public key
+set, the server keeps its ES256 private key sealed with its keyring, and each token request carries an assertion
+signed with it (`iss` and `sub` the client id, `aud` the token endpoint or issuer, `exp` at most five minutes away,
+and a `jti` the cloud records so the assertion is accepted once). The server adds the tenant's dashboard origin to
+its CORS and redirect allowlist. `POST /v1/servers/keys` replaces a server's key set, authenticated by an assertion
+from its current key; a server registered with a client secret before keys rolls to a key on its next start, which
+retires the secret. Registering again with a rotated token moves the tenant and makes a new key. `GET /v1/tenants/{slug}` is the public lookup of active tenants (cached 60 seconds).
 
 ### The server in cloud mode
 
@@ -554,7 +559,7 @@ A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` 
 keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), or a cargo
 sparse index (crates.io). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
-`GANTRY_ENCRYPTION_KEY` (AES-256-GCM, bound to the registry id) and the API only reports `has_password`.
+the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
 What a cache keeps falls in two kinds:
 
@@ -636,6 +641,32 @@ private network and read the answer back through the cache or an error message. 
 A refused request is an upstream failure (502, or stale content for caches) and names the address and the setting
 that would allow it.
 
+## Keys and secrets
+
+Settings come from flags, environment variables, and an optional TOML file, in that order; clap defines each once
+(`gantry-config` turns the file into defaults and generates [docs/configuration.md](configuration.md)). Secret
+settings take `file:` and `env:` references and `*_FILE` variables; files are polled every 5 seconds, and the
+consumers that matter for rotation take a new value in place: the Postgres pool's connect options, Turso's
+per-request token callback, the keyring, Vault tokens, and cloud client secrets. [docs/secrets.md](secrets.md) has
+the rotation runbooks.
+
+- **Encryption keyring.** Sealed values are AES-256-GCM with the owning row's id as associated data. Version 2 of
+  the stored format names its key (`2`, the id's length, the id, the nonce, the ciphertext); version 1, from before
+  keyrings, names none and is tried with every key. Keys are local (`GANTRY_ENCRYPTION_KEYS`,
+  `GANTRY_ENCRYPTION_KEY` as id `default`) or data keys wrapped by AWS KMS or Vault transit (`GANTRY_KMS_KEY`),
+  stored wrapped with `MetaStore::secret` (on the cloud, `kms_data_keys`) so replicas share one. `gantry keys
+  rotate` (or `POST /api/v1/keys/rotate`) lists every sealed value (`MetaStore::sealed_secrets`) and re-seals those
+  not under the active key with a compare-and-swap (`MetaStore::reseal_secret`), each audited.
+- **Session signing keys.** `gts_` sessions name their key (`kid`). Keys live in `session_keys`; the newest
+  unreplaced one signs. Each replica checks every minute and, when the signing key is older than
+  `GANTRY_SESSION_KEY_ROTATION`, takes the `session-keys` lease and adds one (`MetaStore::add_session_key`), which
+  gives the replaced key a `verify_until` of now plus the longest session (an hour) plus the reload interval, and
+  deletes keys past theirs. A session naming an unknown key makes the replica reload at once (at most once a
+  second), so a key another replica just made verifies everywhere.
+- **First-run setup.** A server with no instance administrator token ever and no org members logs a one-time
+  setup token (`TokenKind::Setup`, an hour). It is never a credential; `/setup` revokes it (the revoke is the
+  single use) and creates an instance administrator token, then revokes every other setup token.
+
 ## Management API
 
 All under `/api/v1`, authenticated with an API token or a session. Browsers on `GANTRY_DASHBOARD_ORIGINS` may call
@@ -660,6 +691,7 @@ it (and `/auth`) cross-origin.
   (org administrators; `?dry_run=true` reports without deleting), and `POST .../retention/preview` with a policy
   in the body, saved or not, which plans it without deleting, recording, or taking the lease
 - `POST /gc` (`?dry_run=true`) and `GET /gc/runs` (instance administrators); 409 while another run holds the lease
+- `POST /keys/rotate` (instance administrators): re-seals stored secrets under the active key
 
 ### Listings, search, and sizes
 
