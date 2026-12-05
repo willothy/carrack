@@ -319,3 +319,19 @@ async fn reserved_org_slugs_are_refused() {
         assert!(body["error"]["message"].as_str().unwrap().contains("reserved"));
     }
 }
+
+/// Sign-in rules are for Gantry Cloud sign-ins: a self-hosted server shows
+/// none and refuses to save them, since the org's identity provider owns them.
+#[tokio::test]
+async fn self_hosted_orgs_have_no_sign_in_rules() {
+    let server = start().await;
+    let security = server.get("/api/v1/orgs/acme/security").await;
+    assert_eq!(
+        (security["require_two_factor"].clone(), security["allowed_methods"].clone()),
+        (json!(false), Value::Null)
+    );
+    let rules = json!({ "require_two_factor": true, "allowed_methods": null });
+    let (status, body) = server.request(Method::PUT, "/api/v1/orgs/acme/security", &server.admin, Some(rules)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"]["message"].as_str().unwrap().contains("identity provider"), "{body}");
+}

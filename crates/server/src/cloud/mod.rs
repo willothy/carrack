@@ -4,8 +4,9 @@
 //! Authorization (members, teams, roles, tokens) stays here.
 
 use std::{
-    sync::{Arc, RwLock},
-    time::Duration,
+    collections::HashMap,
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -20,6 +21,7 @@ use gantry_core::{
     encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey},
     identity::CloudLink,
     outbound::Policy,
+    security::CloudSessions,
 };
 use gantry_oidc::{ClientAuth, Oidc};
 use hmac::{Hmac, Mac};
@@ -35,6 +37,9 @@ mod key;
 
 /// The longest wait between registration attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// How long the cloud's answer about a cloud session holds: signing one out
+/// at the cloud ends the sessions it opened here within this long.
+const SESSION_CHECK_TTL: Duration = Duration::from_secs(60);
 
 /// How this server reaches Gantry Cloud.
 #[derive(Clone, Debug)]
@@ -97,6 +102,10 @@ pub struct CloudMode {
     /// Talks to the cloud only, which the operator configured, so it may
     /// reach any address (a cloud on the private network included).
     pub(crate) oidc: Oidc,
+    /// The cloud's latest answers about cloud sessions, by session id, and
+    /// how long each holds.
+    sessions: Mutex<HashMap<String, (Instant, bool)>>,
+    session_check_ttl: Duration,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +127,20 @@ impl CloudMode {
             credentials: Credentials::Secret(secret.clone()),
             dashboard_origin: None,
         });
-        Self { config, client: RwLock::new(client), oidc: Oidc::new(&Policy::new(any)) }
+        Self {
+            config,
+            client: RwLock::new(client),
+            oidc: Oidc::new(&Policy::new(any)),
+            sessions: Mutex::default(),
+            session_check_ttl: SESSION_CHECK_TTL,
+        }
+    }
+
+    /// How long the cloud's answer about a cloud session holds (a minute by
+    /// default).
+    pub fn with_session_check_ttl(mut self, ttl: Duration) -> Self {
+        self.session_check_ttl = ttl;
+        self
     }
 
     /// The client to sign in with, once registered.
@@ -305,6 +327,50 @@ impl CloudMode {
         let mut mac = Hmac::<Sha256>::new_from_slice(token.as_bytes()).expect("HMAC takes any key");
         mac.update(nonce.as_bytes());
         Some(hex::encode(mac.finalize().into_bytes()))
+    }
+}
+
+impl CloudMode {
+    /// Asks the cloud whether the session `sid`, which signed in to this
+    /// server, is still signed in.
+    async fn session_active(&self, sid: &str) -> Result<bool, String> {
+        let client = self.client().ok_or("not registered with Gantry Cloud")?;
+        let url = self.config.url.join("v1/servers/sessions").map_err(|e| e.to_string())?;
+        let mut body = json!({ "sid": sid });
+        let mut request = reqwest::Client::new().post(url).timeout(Duration::from_secs(10));
+        match &client.credentials {
+            Credentials::Secret(secret) => request = request.basic_auth(&client.client_id, Some(secret)),
+            Credentials::Key(key) => {
+                body["client_assertion_type"] = json!(ASSERTION_TYPE);
+                body["client_assertion"] =
+                    json!(key.assertion(&client.client_id, &client.issuer).map_err(|e| e.to_string())?);
+            }
+        }
+        let answer: Value = answer(request.json(&body).send().await.map_err(|e| e.to_string())?).await?;
+        answer["active"].as_bool().ok_or_else(|| "the cloud's answer has no active".to_owned())
+    }
+}
+
+#[async_trait::async_trait]
+impl CloudSessions for CloudMode {
+    async fn live(&self, sid: &str) -> bool {
+        let now = Instant::now();
+        if let Some((at, live)) = self.sessions.lock().expect("session cache poisoned").get(sid)
+            && now.duration_since(*at) < self.session_check_ttl
+        {
+            return *live;
+        }
+        let live = match self.session_active(sid).await {
+            Ok(live) => live,
+            Err(err) => {
+                tracing::warn!(error = err, "could not ask Gantry Cloud whether a session is live; keeping it");
+                return true;
+            }
+        };
+        let mut sessions = self.sessions.lock().expect("session cache poisoned");
+        sessions.retain(|_, (at, _)| now.duration_since(*at) < self.session_check_ttl);
+        sessions.insert(sid.to_owned(), (now, live));
+        live
     }
 }
 

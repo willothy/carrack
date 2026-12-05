@@ -242,7 +242,7 @@ async fn finish(
 ) -> Result<String, Failure> {
     allowed_domain(state, org, &connection.allowed_domains, &profile.email).await?;
     let sign_in =
-        SignIn { method: "saml".into(), connection: Some(connection.idp_entity_id.clone()), sso_domains: Vec::new() };
+        SignIn { method: "saml".into(), connection: Some(connection.idp_entity_id.clone()), ..Default::default() };
     let issuer = identity_issuer(org, connection);
     let user =
         super::provision::provision(&state.gantry, ctx, org, &issuer, &sign_in, connection.default_role, profile)

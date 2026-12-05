@@ -11,6 +11,7 @@ mod invitations;
 mod keys;
 mod me;
 mod members;
+mod org_security;
 mod orgs;
 mod packages;
 mod registries;
@@ -57,6 +58,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(me::routes())
         .merge(sessions::routes())
         .merge(orgs::routes())
+        .merge(org_security::routes())
         .merge(registries::routes())
         .merge(packages::routes())
         .merge(tokens::routes())

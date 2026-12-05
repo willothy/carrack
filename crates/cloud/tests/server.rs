@@ -54,7 +54,8 @@ async fn registry(listener: tokio::net::TcpListener, base: String, config: Cloud
     let gantry = Arc::new(Gantry::new(Arc::new(meta), blobs, config_g).await.unwrap().with_encryption_key(key()));
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let cloud = Arc::new(CloudMode::new(config));
+    // Every request asks the cloud whether its cloud session is still live.
+    let cloud = Arc::new(CloudMode::new(config).with_session_check_ttl(std::time::Duration::ZERO));
     let settings = Settings {
         dashboard_origins: vec![DASHBOARD.parse().unwrap()],
         encryption_key: Some(key()),
@@ -951,4 +952,127 @@ async fn the_server_and_the_cloud_seed_the_same_avatar() {
     if let Some(admin) = admin.get("user") {
         assert_eq!(admin["avatar_seed"], admin["id"]);
     }
+}
+
+/// Signing a cloud session out ends the server sessions it opened (GANT-31
+/// F3): the server's session carries the cloud session's id (`sid`) and the
+/// server asks the cloud whether it is still signed in.
+#[tokio::test]
+async fn signing_a_cloud_session_out_ends_the_server_sessions_it_opened() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, _) = linked(&cloud).await;
+    let mut stolen = Browser::new();
+    cloud.sign_in_by_email(&mut stolen, "ada@example.test").await;
+    let server_session = server.session(&mut stolen, "/auth/login").await;
+    assert_eq!(server.call(Method::GET, "/api/v1/me", &server_session, None).await.0, StatusCode::OK);
+
+    let mut owner = Browser::new();
+    cloud.sign_in_by_email(&mut owner, "ada@example.test").await;
+    let token = cloud.dashboard_token(&mut owner).await;
+    let (status, body) = cloud.api(Method::POST, "/v1/me/sessions/revoke-others", &token, None).await;
+    assert_eq!((status, body["revoked"].as_i64()), (StatusCode::OK, Some(1)));
+    assert_eq!(stolen.get(&format!("{}/v1/me", cloud.url)).await.status(), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(
+        server.call(Method::GET, "/api/v1/me", &server_session, None).await.0,
+        StatusCode::UNAUTHORIZED,
+        "the server session outlives the cloud session that opened it"
+    );
+    let audit = server.admin(Method::GET, "/api/v1/audit?action=token.revoke", None).await;
+    assert_eq!(audit[0]["details"]["reason"], "cloud.session.ended", "{audit}");
+    // The owner's own session is untouched.
+    let owners = server.session(&mut owner, "/auth/login").await;
+    assert_eq!(server.call(Method::GET, "/api/v1/me", &owners, None).await.0, StatusCode::OK);
+}
+
+/// A server learns whether a cloud session is signed in only for sessions
+/// that signed in to it, and only with its client credentials.
+#[tokio::test]
+async fn servers_ask_only_about_sessions_that_signed_in_to_them() {
+    let (listener, base) = listener().await;
+    let options = Options { primary_api: Some(base.clone()), ..Default::default() };
+    let Some(cloud) = support::cloud(options).await else { return };
+    let config = CloudConfig {
+        url: cloud.url.parse().unwrap(),
+        registration_token: None,
+        primary: Some((PRIMARY_CLIENT.into(), PRIMARY_SECRET.into())),
+    };
+    let (server, _) = registry(listener, base, config).await;
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let token = cloud.dashboard_token(&mut ada).await;
+    let (_, sessions) = cloud.api(Method::GET, "/v1/me/sessions", &token, None).await;
+    let sid = sessions.as_array().unwrap().iter().find(|s| s["current"] == true).unwrap()["id"].clone();
+    let status = |secret: &'static str| {
+        let (http, url, sid) = (cloud.http.clone(), format!("{}/v1/servers/sessions", cloud.url), sid.clone());
+        async move {
+            let response = http
+                .post(url)
+                .basic_auth(PRIMARY_CLIENT, Some(secret))
+                .json(&json!({ "sid": sid }))
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    assert_eq!(status("wrong").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(PRIMARY_SECRET).await, (StatusCode::OK, json!({ "active": false })), "not signed in to it yet");
+    server.session(&mut ada, "/auth/login").await;
+    assert_eq!(status(PRIMARY_SECRET).await, (StatusCode::OK, json!({ "active": true })));
+    let (code, _) =
+        cloud.api(Method::DELETE, &format!("/v1/me/sessions/{}", sid.as_str().unwrap()), &token, None).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(status(PRIMARY_SECRET).await, (StatusCode::OK, json!({ "active": false })), "signed out");
+}
+
+/// An org's sign-in rules hold Gantry Cloud sessions to how they signed in to
+/// the cloud (the ID token's `amr`), on every request, and an administrator
+/// cannot save rules that would keep their own session out.
+#[tokio::test]
+async fn org_sign_in_rules_hold_cloud_sessions_to_how_they_signed_in() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, _) = linked(&cloud).await;
+    server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_owned();
+    server.admin(Method::PUT, &format!("/api/v1/orgs/acme/members/{user_id}"), Some(json!({ "role": "admin" }))).await;
+    let blocked = || async {
+        let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+        let org = server.call(Method::GET, "/api/v1/orgs/acme", &session, None).await.0;
+        (me["memberships"][0]["blocked"].clone(), org)
+    };
+    assert_eq!(blocked().await, (Value::Null, StatusCode::OK));
+
+    // Ada signed in with an email link and no second factor: saving rules
+    // that would keep her out is refused to her...
+    let rules = |require_two_factor: bool, allowed: Value| {
+        Some(json!({ "require_two_factor": require_two_factor, "allowed_methods": allowed }))
+    };
+    let (status, body) =
+        server.call(Method::PUT, "/api/v1/orgs/acme/security", &session, rules(true, Value::Null)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) =
+        server.call(Method::PUT, "/api/v1/orgs/acme/security", &session, rules(false, json!(["email"]))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["allowed_methods"], json!(["email"]));
+
+    // ...and takes hold of her session at its next request when another
+    // administrator saves them.
+    server.admin(Method::PUT, "/api/v1/orgs/acme/security", rules(true, Value::Null)).await;
+    assert_eq!(blocked().await, (json!("two_factor_required"), StatusCode::NOT_FOUND));
+    server.admin(Method::PUT, "/api/v1/orgs/acme/security", rules(false, json!(["github", "sso"]))).await;
+    assert_eq!(blocked().await, (json!("sign_in_method"), StatusCode::NOT_FOUND));
+    let (status, _) = server
+        .call(Method::PUT, "/api/v1/orgs/acme/security", &server.admin.clone(), rules(false, json!(["fax"])))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    server.admin(Method::PUT, "/api/v1/orgs/acme/security", rules(false, Value::Null)).await;
+    assert_eq!(blocked().await, (Value::Null, StatusCode::OK));
+
+    let audit = server.admin(Method::GET, "/api/v1/orgs/acme/audit?action=org.security.update", None).await;
+    assert_eq!(audit.as_array().unwrap().len(), 4, "{audit}");
 }
