@@ -43,6 +43,7 @@ pub enum RegistryFormat {
     Oci,
     Npm,
     Cargo,
+    Go,
 }
 
 impl RegistryFormat {
@@ -51,6 +52,7 @@ impl RegistryFormat {
             Self::Oci => "oci",
             Self::Npm => "npm",
             Self::Cargo => "cargo",
+            Self::Go => "go",
         }
     }
 }
@@ -63,6 +65,7 @@ impl FromStr for RegistryFormat {
             "oci" => Ok(Self::Oci),
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
+            "go" => Ok(Self::Go),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }
@@ -128,8 +131,9 @@ pub struct Registry {
 
 /// The registry a pull-through cache fetches from: an OCI registry's base URL
 /// (`https://registry-1.docker.io`), an npm registry
-/// (`https://registry.npmjs.org`), or a cargo sparse index
-/// (`https://index.crates.io`).
+/// (`https://registry.npmjs.org`), a cargo sparse index
+/// (`https://index.crates.io`), or a Go module proxy
+/// (`https://proxy.golang.org`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Upstream {
     pub url: String,
