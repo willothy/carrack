@@ -159,7 +159,9 @@ pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> 
     let db = match &access.config.sumdb {
         Some(db) if access.registry.upstream.is_some() && db.verifier.name == name => db,
         _ => {
-            return Err(GoError::not_found(format!("not found: this registry does not proxy checksum database {name}")));
+            return Err(GoError::not_found(format!(
+                "not found: this registry does not proxy checksum database {name}"
+            )));
         }
     };
     access.authorize(None, Action::Read)?;

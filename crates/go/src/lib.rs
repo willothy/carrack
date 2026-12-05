@@ -13,7 +13,7 @@ mod access;
 mod checksum;
 mod download;
 mod error;
-mod gomod;
+pub mod gomod;
 mod list;
 mod metadata;
 pub mod modzip;
@@ -22,7 +22,7 @@ mod publish;
 pub mod sumdb;
 mod upstream;
 pub mod version;
-mod zip;
+pub mod zip;
 
 use std::sync::Arc;
 

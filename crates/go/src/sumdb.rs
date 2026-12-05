@@ -9,7 +9,10 @@
 //! database's tiles, gives that root, so a database that showed different
 //! lines to different people would have to sign two trees.
 
-use std::{collections::HashMap, future::Future};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    future::Future,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -203,14 +206,16 @@ where
         let tile_index = first >> TILE_HEIGHT;
         let width = ((tree.size >> (tile_level * TILE_HEIGHT)) - (tile_index << TILE_HEIGHT)).min(1 << TILE_HEIGHT);
         let tile = Tile { level: tile_level, index: tile_index, width };
-        if !tiles.contains_key(&tile) {
-            let data = fetch(tile).await?;
-            if (data.len() as u64) < width * 32 {
-                return Err(format!("{} holds {} bytes, not {}", tile.path(), data.len(), width * 32));
+        let data = match tiles.entry(tile) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let data = fetch(tile).await?;
+                if (data.len() as u64) < width * 32 {
+                    return Err(format!("{} holds {} bytes, not {}", tile.path(), data.len(), width * 32));
+                }
+                entry.insert(data)
             }
-            tiles.insert(tile, data);
-        }
-        let data = &tiles[&tile];
+        };
         let start = (first - (tile_index << TILE_HEIGHT)) as usize;
         let mut row: Vec<Hash> =
             (start..start + (1 << height)).map(|i| data[i * 32..(i + 1) * 32].try_into().expect("32 bytes")).collect();
@@ -301,7 +306,7 @@ mod tests {
             let mut levels: Vec<Vec<Hash>> = vec![records.iter().map(|r| record_hash(r)).collect()];
             while levels.last().unwrap().len() > 1 {
                 let below = levels.last().unwrap();
-                levels.push(below.chunks_exact(2).map(|p| node_hash(&p[0], &p[1])).collect());
+                levels.push(below.as_chunks::<2>().0.iter().map(|[l, r]| node_hash(l, r)).collect());
             }
             fn root(levels: &[Vec<Hash>], lo: u64, hi: u64) -> Hash {
                 let size = hi - lo;
