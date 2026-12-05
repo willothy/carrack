@@ -579,3 +579,5 @@ function normalizeMember(row: unknown): Member {
 export function isOrgAdminGrant(grant: Grant): boolean {
   return grant.registries === '*' && grant.packages === '*' && grant.actions.includes('admin')
 }
+
+// throwaway filter test
