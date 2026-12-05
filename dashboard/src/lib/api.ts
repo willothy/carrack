@@ -47,6 +47,44 @@ export type Version = {
   created_by: string | null
   /** Bytes in storage: the artifact, the blobs it references, and an OCI index's manifests, each blob once. */
   total_size?: number
+  /** OCI only, when the registry's signature policy covers the package. */
+  signature?: SignatureState
+}
+
+export type SignatureMode = 'enforce' | 'audit'
+export type TrustedKey = { name: string; pem: string }
+export type TrustedIdentity = { issuer: string; subject?: string; subject_regex?: string }
+export type SignaturePolicy = {
+  mode: SignatureMode
+  repositories?: string
+  keys: TrustedKey[]
+  identities: TrustedIdentity[]
+  /** A Sigstore trusted_root.json replacing the server's for keyless signatures. */
+  trusted_root?: Record<string, unknown>
+  revision?: string
+  updated_at?: string
+}
+export type VerdictStatus = 'signed' | 'unsigned' | 'invalid' | 'exempt'
+/** What a verdict found: the signature and signer that matched, or why none did. */
+export type VerdictDetails = {
+  source?: { via: 'referrer' | 'tag'; manifest: string; media_type: string }
+  signer?: { key?: string; identity?: TrustedIdentity; subject?: string; issuer?: string; signed_at?: string }
+  index?: string
+  errors?: { source: { via: string; manifest: string }; error: string }[]
+  reason?: string
+}
+export type SignatureState = {
+  status: VerdictStatus
+  /** Refused under enforce; served but recorded under audit. */
+  violating: boolean
+  mode: SignatureMode
+  details: VerdictDetails
+  checked_at: string
+}
+export type SignatureViolations = {
+  revision: string
+  mode: SignatureMode
+  violations: { package: string; digest: string; status: VerdictStatus; details: VerdictDetails; checked_at: string }[]
 }
 
 /** An OCI image's config or layer. `stored` is false for foreign layers Gantry does not hold. */
@@ -415,6 +453,14 @@ export function createClient(apiUrl: string, options: Options = {}) {
       call<RetentionPreview>('POST', `${org(o)}/registries/${seg(r)}/retention/preview`, policy),
     runRetention: (o: string, r: string, dryRun: boolean) =>
       call<GcReport>('POST', `${org(o)}/registries/${seg(r)}/retention/run?dry_run=${dryRun}`),
+
+    signaturePolicy: (o: string, r: string) => call<SignaturePolicy>('GET', `${org(o)}/registries/${seg(r)}/signature-policy`),
+    saveSignaturePolicy: (o: string, r: string, policy: SignaturePolicy) =>
+      call<SignaturePolicy>('PUT', `${org(o)}/registries/${seg(r)}/signature-policy`, policy),
+    deleteSignaturePolicy: (o: string, r: string) => call<void>('DELETE', `${org(o)}/registries/${seg(r)}/signature-policy`),
+    /** Manifests checked under the current policy revision that it refuses (or, in audit mode, would). */
+    signatureViolations: (o: string, r: string) =>
+      call<SignatureViolations>('GET', `${org(o)}/registries/${seg(r)}/signature-policy/violations?limit=200`),
 
     gcRuns: (before?: string) => call<GcRun[]>('GET', `${v1}/gc/runs?limit=50${before ? `&before=${seg(before)}` : ''}`),
     runGc: (dryRun: boolean) => call<GcReport>('POST', `${v1}/gc?dry_run=${dryRun}`),

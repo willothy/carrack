@@ -2,7 +2,7 @@
 
 use chrono::TimeDelta;
 use gantry_config::Secret;
-use gantry_core::encryption::EncryptionKey;
+use gantry_core::{client_ip::ClientIp, encryption::EncryptionKey};
 use gantry_outbound::dns::Dns;
 use url::Url;
 
@@ -33,10 +33,14 @@ pub struct Config {
     /// Development: dashboards on `http://localhost:*` may sign in and call
     /// the API, and the session cookie is not `Secure`.
     pub dev: bool,
-    /// Use `X-Forwarded-For` for client addresses in audit events.
-    pub trust_proxy_headers: bool,
+    /// Where client addresses (audit events, sign-in link limits) come from.
+    pub client_ip: ClientIp,
     /// How long a signing key signs before the next one takes over.
     pub key_rotation: TimeDelta,
+    /// Who may create an account: lowercase emails (`ada@example.com`) and
+    /// domains (`@example.com`). Empty, anyone may. Existing users always
+    /// sign in.
+    pub signup_allowlist: Vec<String>,
 }
 
 pub struct GitHub {
@@ -74,6 +78,15 @@ impl Config {
     /// A tenant's dashboard origin.
     pub fn tenant_dashboard(&self, slug: &str) -> Option<String> {
         self.tenant_domain.as_ref().map(|domain| format!("https://{slug}.{domain}"))
+    }
+
+    /// Whether `email` (lowercase) may create an account.
+    pub fn may_sign_up(&self, email: &str) -> bool {
+        self.signup_allowlist.is_empty()
+            || self.signup_allowlist.iter().any(|entry| match entry.strip_prefix('@') {
+                Some(domain) => email.rsplit_once('@').is_some_and(|(_, d)| d == domain),
+                None => entry == email,
+            })
     }
 
     pub fn secure_cookies(&self) -> bool {

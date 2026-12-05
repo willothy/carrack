@@ -104,6 +104,11 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                     .map_err(db_err)?;
             let user = match by_email {
                 Some(user) => user,
+                None if !cloud.config.may_sign_up(&email) => {
+                    return Err(Error::Forbidden(format!(
+                        "{email} isn't on the Gantry early-access list yet, so it can't create an account."
+                    )));
+                }
                 None => {
                     let user = User {
                         id: new_id(),

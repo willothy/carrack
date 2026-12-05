@@ -55,6 +55,8 @@ pub struct Settings {
     pub draining: health::Draining,
     /// Answers the TXT lookups that verify an org's email domains.
     pub dns: gantry_outbound::dns::Dns,
+    /// The trusted root OCI signature policies verify keyless signatures with.
+    pub signatures: Arc<gantry_oci::Signatures>,
 }
 
 impl Settings {
@@ -71,8 +73,11 @@ pub fn app(gantry: Arc<Gantry>) -> Router {
 }
 
 pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
-    let formats: Vec<Box<dyn Format>> =
-        vec![Box::new(gantry_oci::Oci), Box::new(gantry_npm::Npm), Box::new(gantry_cargo::Cargo)];
+    let formats: Vec<Box<dyn Format>> = vec![
+        Box::new(gantry_oci::Oci::new(settings.signatures.clone())),
+        Box::new(gantry_npm::Npm),
+        Box::new(gantry_cargo::Cargo),
+    ];
     let health =
         health::Health { gantry: gantry.clone(), cloud: settings.cloud.clone(), draining: settings.draining.clone() };
     let limiter = Arc::new(limits::Limiter::new(gantry.clone(), settings.limits.clone()));

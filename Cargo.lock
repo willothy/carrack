@@ -1590,13 +1590,23 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "der",
+ "ed25519-dalek",
  "futures",
  "gantry-core",
+ "hex",
+ "p256",
+ "p384",
+ "regex",
  "reqwest 0.12.28",
+ "rsa",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "spki",
  "tracing",
  "url",
+ "x509-cert",
 ]
 
 [[package]]

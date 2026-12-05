@@ -95,6 +95,16 @@ export async function exchangeCloudCode(cloudUrl: string, code: string, verifier
   return { token: body.access_token, expiresAt: body.expires_in ? Date.now() + body.expires_in * 1000 : null }
 }
 
+/** A sign-in method Gantry Cloud has configured, from its public `GET /v1/sign-in`. */
+export type SignInMethod = 'github' | 'google' | 'email' | 'sso'
+
+/** `sign_ups` is `allowlist` while only listed people may create accounts. */
+export type SignInOptions = { methods: SignInMethod[]; sign_ups: 'open' | 'allowlist' }
+
+export function signInOptions(cloudUrl: string): Promise<SignInOptions> {
+  return call<SignInOptions>(cloudUrl, 'GET', '/v1/sign-in')
+}
+
 export function createCloudClient(cloudUrl: string, token: string) {
   const seg = encodeURIComponent
   const authed = <T>(method: string, path: string, json?: unknown) => call<T>(cloudUrl, method, path, { token, json })

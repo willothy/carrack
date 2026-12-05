@@ -1,0 +1,8 @@
+{
+  "mediaType": "application/vnd.dev.cosign.simplesigning.v1+json",
+  "size": 246,
+  "digest": "sha256:18b3d61b001787b279b8e968c27ada36bf225a64c70250ea6b8c0cbcfca40c4d",
+  "annotations": {
+    "dev.cosignproject.cosign/signature": "MEYCIQD0XVq/+CgkcHIRZTOtmf5f9kbIa/yv9CT3NRUaAHzUJQIhAKze2LlVuydHSR5mBGY/X0n2JOuMLi25NdtSIz6wmwCj"
+  }
+}

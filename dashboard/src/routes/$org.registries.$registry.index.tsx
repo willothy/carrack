@@ -6,6 +6,7 @@ import { Mono } from '@/components/copy'
 import { FormatBadge, VisibilityLabel } from '@/components/registry'
 import { RetentionEditor } from '@/components/retention'
 import { SetupInstructions } from '@/components/setup'
+import { SignaturePolicyEditor } from '@/components/signatures'
 import { EmptyState, ErrorState, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
 import { Button } from '@/components/ui/button'
@@ -19,11 +20,12 @@ import { useOrg } from '@/lib/context'
 import { shortDigest } from '@/lib/format'
 import { queries } from '@/lib/queries'
 
-type Tab = 'packages' | 'setup' | 'retention'
+type Tab = 'packages' | 'setup' | 'retention' | 'signatures'
+const tabs: Tab[] = ['setup', 'retention', 'signatures']
 
 export const Route = createFileRoute('/$org/registries/$registry/')({
   validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
-    tab: search.tab === 'setup' || search.tab === 'retention' ? search.tab : undefined,
+    tab: tabs.includes(search.tab as Tab) ? (search.tab as Tab) : undefined,
   }),
   head: ({ params }) => ({ meta: [{ title: `${params.registry} · Gantry` }] }),
   component: RegistryPage,
@@ -67,6 +69,7 @@ function RegistryPage() {
           <TabsTrigger value="packages">Packages</TabsTrigger>
           <TabsTrigger value="setup">Setup</TabsTrigger>
           {scope.isAdmin && <TabsTrigger value="retention">Retention</TabsTrigger>}
+          {scope.isAdmin && registry.data.format === 'oci' && <TabsTrigger value="signatures">Signatures</TabsTrigger>}
         </TabsList>
         <TabsContent value="packages">
           <Packages registry={registry.data} />
@@ -77,6 +80,11 @@ function RegistryPage() {
         {scope.isAdmin && (
           <TabsContent value="retention">
             <RetentionEditor registry={registry.data} />
+          </TabsContent>
+        )}
+        {scope.isAdmin && registry.data.format === 'oci' && (
+          <TabsContent value="signatures">
+            <SignaturePolicyEditor registry={registry.data} />
           </TabsContent>
         )}
       </Tabs>

@@ -52,10 +52,14 @@ test('an org admin sets up company SSO at Gantry Cloud from the org SSO page', a
   await expect(page.getByRole('heading', { name: 'Company single sign-on' })).toBeVisible()
   await expect(page.getByText(/Gantry Cloud signs people in to this server/)).toBeVisible()
 
-  // The console talks to Gantry Cloud with ada's cloud account; her cloud session passes without a prompt.
-  await page.getByRole('button', { name: 'Connect to Gantry Cloud' }).click()
+  // The console talks to Gantry Cloud with ada's cloud token: the one hosted sign-in got, or a new one from her cloud
+  // session, which passes without a prompt.
+  const connect = page.getByRole('button', { name: 'Connect to Gantry Cloud' })
+  const name = page.getByLabel('Company name')
+  await expect(connect.or(name)).toBeVisible()
+  if (await connect.isVisible()) await connect.click()
   await expect(page).toHaveURL(`${hosted}/acme/sso`)
-  await page.getByLabel('Company name').fill('Acme')
+  await name.fill('Acme')
   await page.getByRole('button', { name: 'Add company' }).click()
   await expect(page.getByText('Created Acme')).toBeVisible()
 

@@ -8,7 +8,8 @@ with the real npm and cargo CLIs. People sign in with OIDC or SAML 2.0 SSO (whic
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io. Gantry
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
+registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Gantry
 Cloud (`gantry-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
 [docs/architecture.md](docs/architecture.md) for the design.
@@ -134,6 +135,37 @@ Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry re
 (cloud metadata), and other special ranges when the URL is saved and again on every connection and redirect. To
 proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10.20.0.0/16`.
 
+### Signed images
+
+An OCI registry can require cosign signatures on pull. Start in audit mode, see what would be refused, then enforce:
+
+```sh
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/signature-policy \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' -d "$(jq -n --rawfile pem cosign.pub '{
+    mode: "audit",                       # or "enforce"
+    repositories: "prod/*",              # optional; default every repository
+    keys: [{name: "ci-2026", pem: $pem}],
+    identities: [{issuer: "https://token.actions.githubusercontent.com",
+                  subject_regex: "https://github\\.com/acme/.*/\\.github/workflows/release\\.yml@refs/tags/.*"}]
+  }')"
+curl https://registry.example.com/api/v1/orgs/acme/registries/containers/signature-policy/violations \
+  -H "Authorization: Bearer $GANTRY_TOKEN"
+
+cosign sign --key cosign.key registry.example.com/acme/containers/prod/api@sha256:…   # by digest; or keyless in CI
+```
+
+Both cosign layouts count: v3 bundles stored as OCI 1.1 referrers and legacy `sha256-<digest>.sig` tags, signed with
+a key the policy lists or keyless by a Fulcio identity it trusts (logged in Rekor, checked through the signed entry
+timestamp or inclusion proof, and timestamped). Verification is offline, against Sigstore's public-good trust root
+built into Gantry or `GANTRY_SIGNATURE_TRUSTED_ROOT` (a private or air-gapped Sigstore), and its verdict is cached
+per manifest and policy revision, so a pull costs two metadata reads. An unsigned pull gets `DENIED` naming the
+policy and an audit event (`signature.deny`, or `signature.violation` in audit mode); signatures and attestations
+of images in the repository stay pullable so clients can verify. Accounts that can push may fetch an unsigned image
+by digest in order to sign it (so sign with `cosign sign <image>@<digest>`), audited as `signature.bypass`; by tag
+they are refused like anyone. Pull-through caches fetch the upstream's signatures and apply their own policy. The dashboard
+edits the policy under the registry's settings and badges each image version. Details in
+[docs/architecture.md](docs/architecture.md#signed-images).
+
 ### SSO, teams, and trusted publishing
 
 Set an encryption key (`GANTRY_ENCRYPTION_KEYS=k1=$(openssl rand -base64 32)`, or `GANTRY_KMS_KEY`) and
@@ -227,6 +259,12 @@ backoff until the cloud accepts. No secret is shared: the server proves itself w
 
 The hosted server is the same binary with `GANTRY_CLOUD_PRIMARY=true` and static client credentials; there, any
 signed-in person may create an org. Run the cloud itself with `gantry-cloud` (Postgres, see below).
+
+To keep sign-ups closed, set `GANTRY_CLOUD_SIGNUP_ALLOWLIST` on the cloud to the emails (`ada@example.com`) and
+domains (`@example.com`) that may create accounts: every sign-in method checks the provider's verified email against
+it, existing accounts keep signing in, and sign-in links go only to listed addresses and existing accounts. The cloud
+answers `/healthz` (liveness) and `/readyz` (its database answers). The hosted platform Gantry runs is described in
+[docs/operations/cloud-production.md](docs/operations/cloud-production.md).
 
 ### Retention and garbage collection
 
@@ -377,6 +415,7 @@ cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker,
 cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, node, cargo, jq; ports 5211, 5212, 5215
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
 cargo build -p gantry-server -p gantry-cloud && scripts/saml-e2e.sh    # docker, jq; ports 5242-5247, Keycloak 8481
+cargo build -p gantry-server && scripts/signing-e2e.sh       # docker, cosign v3, jq, the internet (cgr.dev); port 5265
 ```
 
 Releases are cut by pushing a `v*` tag; [docs/releasing.md](docs/releasing.md) covers the version, the changelog
@@ -411,7 +450,7 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
-invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, retention
+invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, signature policies with signed/unsigned badges on image versions, retention
 policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
 build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
 calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's
@@ -423,10 +462,12 @@ The dashboard runs in one of three shapes (see [docs/architecture.md](docs/archi
 - **Full self-hosted** (`GANTRY_API_URL`): one Gantry server. People sign in with an API token or, when their org
   has it configured, the org's single sign-on.
 - **Gantry Cloud, hosted** (the host is `GANTRY_CLOUD_PRIMARY_HOST`): the Gantry-run server from Gantry Cloud.
-  People sign in once with Gantry Cloud, pick an org, accept invitations, create orgs, and register self-hosted
-  servers in the Self-host area.
+  People sign in (or create their account) at Gantry Cloud with the methods it has configured, before the registry is
+  involved, then pick an org, accept invitations, create orgs, and register self-hosted servers in the Self-host area.
+  There is no API-token sign-in: tokens are for clients and automation.
 - **Gantry Cloud, linked** (the host is `<slug>.GANTRY_CLOUD_TENANT_DOMAIN`): a customer's own server that registered
-  with Gantry Cloud, looked up in the cloud's tenant registry (cached for 60 seconds). Unknown hosts get a 404 page.
+  with Gantry Cloud, looked up in the cloud's tenant registry (cached for 60 seconds). People sign in through the server's Gantry Cloud
+  client. Unknown hosts get a 404 page.
 
 | Variable | Meaning |
 | --- | --- |

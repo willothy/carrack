@@ -108,12 +108,13 @@ export async function cloudEmailSignIn(page: Page, email: string) {
 }
 
 /**
- * Signs in through Gantry Cloud from a cloud-mode dashboard and lands on the org picker. A browser that already
- * has a cloud session (ada's storage state) passes the cloud without a prompt.
+ * Signs in through Gantry Cloud from a cloud-mode dashboard and lands on the org picker: by email on the hosted
+ * dashboard, which signs in at the cloud first, or with the linked server's own button. A browser that already has a
+ * cloud session (ada's storage state) passes the cloud without a prompt.
  */
 export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com') {
   await page.goto(`${base}/sign-in`)
-  const button = page.getByRole('button', { name: 'Sign in with Gantry Cloud' })
+  const button = page.getByRole('button', { name: base === hosted ? 'Continue with email' : 'Sign in with Gantry Cloud' })
   await expect(button).toBeEnabled({ timeout: 30_000 })
   // A click before hydration is lost, so retry until the page leaves sign-in.
   await expect(async () => {

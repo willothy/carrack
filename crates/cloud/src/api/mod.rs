@@ -22,6 +22,7 @@ pub fn router() -> Router<Arc<Cloud>> {
     Router::new()
         .route("/v1/me", get(me::me))
         .route("/v1/primary", get(tenants::primary))
+        .route("/v1/sign-in", get(crate::login::methods))
         .route("/v1/tenants", get(tenants::list).post(tenants::create))
         .route("/v1/tenants/{slug}", get(tenants::lookup).delete(tenants::remove))
         .route("/v1/tenants/{slug}/status", get(tenants::status))

@@ -600,3 +600,10 @@ async fn enforcement_refuses_user_tokens_not_authorized_through_company_sso() {
     assert_eq!((status, authorized["needs_sso_authorization"].clone()), (StatusCode::OK, json!(false)), "{authorized}");
     assert_eq!(server.call(Method::GET, packages, &email_token, None).await.0, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn readyz_checks_the_database() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let response = cloud.http.get(format!("{}/readyz", cloud.url)).send().await.unwrap();
+    assert_eq!((response.status(), response.text().await.unwrap().as_str()), (StatusCode::OK, "ready"));
+}

@@ -20,6 +20,7 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "encryption", heading: "Encryption", prefixes: &["encryption_"] },
         Section { name: "cloud", heading: "Gantry Cloud", prefixes: &["cloud_"] },
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
+        Section { name: "signatures", heading: "Signatures", prefixes: &["signature_"] },
         Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
         Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
         Section { name: "limits", heading: "Limits", prefixes: &[] },
@@ -127,9 +128,19 @@ pub struct ServeArgs {
     /// Create this org on startup if it does not exist.
     #[arg(help_heading = "Server", long, env = "GANTRY_DEFAULT_ORG")]
     pub default_org: Option<String>,
-    /// Use X-Forwarded-For for client IPs. Enable only behind a trusted proxy.
+    /// Take client IPs from the last X-Forwarded-For entry, the one the proxy
+    /// in front added. Enable only behind a trusted proxy that every request
+    /// passes; GANTRY_CLIENT_IP_HEADER chooses another source.
     #[arg(help_heading = "Server", long, env = "GANTRY_TRUST_PROXY_HEADERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub trust_proxy_headers: bool,
+    /// Where client IPs (rate limits, token CIDRs, audit events) come from: a
+    /// header the proxy in front sets itself (Fly-Client-IP,
+    /// CF-Connecting-IP, X-Real-IP), x-forwarded-for for its last entry, or
+    /// peer for the TCP connection. Default: Fly-Client-IP on Fly.io
+    /// (FLY_APP_NAME is set), else x-forwarded-for with
+    /// GANTRY_TRUST_PROXY_HEADERS, else peer.
+    #[arg(help_heading = "Server", long, env = "GANTRY_CLIENT_IP_HEADER")]
+    pub client_ip_header: Option<gantry_core::client_ip::ClientIp>,
     /// Comma-separated dashboard origins allowed to call /api and /auth from
     /// browsers and to receive SSO sign-in results.
     #[arg(help_heading = "Server", long, env = "GANTRY_DASHBOARD_ORIGINS", value_delimiter = ',')]
@@ -269,6 +280,14 @@ pub struct ServeArgs {
     /// Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none.
     #[arg(help_heading = "Outbound requests", long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
     pub outbound_allow_cidrs: Vec<IpNet>,
+
+    /// A Sigstore trusted_root.json to verify keyless signatures against,
+    /// replacing the public-good root built into Gantry: a private Sigstore
+    /// deployment's (`cosign trusted-root create`), or a newer public-good
+    /// root from Sigstore's TUF repository. Read at startup; verification never
+    /// makes network calls. A registry's signature policy may carry its own.
+    #[arg(help_heading = "Signatures", long, env = "GANTRY_SIGNATURE_TRUSTED_ROOT")]
+    pub signature_trusted_root: Option<PathBuf>,
 
     /// How long a webhook delivery is retried after it is enqueued (or
     /// redelivered) before it is given up as failed.
