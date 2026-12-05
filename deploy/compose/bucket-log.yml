@@ -3,6 +3,7 @@
 # exits), so never scale this service; on an orchestrator, replace it with a Recreate rollout.
 #
 #   mkdir -p secrets && openssl rand -base64 32 > secrets/encryption-key
+#   echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)" >> .env
 #   docker compose -f deploy/compose/bucket-log.yml up -d
 #   docker compose -f deploy/compose/bucket-log.yml logs gantry | grep setup_token   # then open /setup
 
@@ -38,7 +39,7 @@ services:
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-gantry}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-gantrygantry}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
       # Passed through from the shell or .env only when set.
       GANTRY_DEFAULT_ORG:
 

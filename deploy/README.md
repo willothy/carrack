@@ -41,6 +41,7 @@ cd deploy/compose
 mkdir -p secrets
 openssl rand -base64 32 > secrets/encryption-key       # every variant
 openssl rand -hex 24 > secrets/postgres-password       # postgres-minio.yml
+echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)" >> .env   # postgres-minio.yml and bucket-log.yml
 export GANTRY_PUBLIC_URL=https://registry.example.com  # default http://localhost:8080
 
 docker compose -f docker-compose.yml up -d                       # one Gantry, one volume
@@ -64,7 +65,7 @@ encryption key.
 | `GANTRY_DEFAULT_ORG` | | Passed through when set |
 | `GANTRY_SECRETS_DIR` | `./secrets` | Where the secret files are, relative to the compose file |
 | `GANTRY_IMAGE`, `GANTRY_DASHBOARD_IMAGE`, `GANTRY_TAG` | ghcr.io images, `latest` | Which images to run |
-| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | `gantry`, `gantrygantry` | MinIO's keys, which Gantry's S3 client reads from its environment (it takes no files); change them outside a laptop |
+| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | `gantry`, none (required) | MinIO's keys, which Gantry's S3 client reads from its environment (it takes no files), so the password is a variable; keep it in `.env` so `down` finds it too |
 
 - **`docker-compose.yml`**: everything (metadata and blobs) is on the `gantry-data` volume, so back it up. Point
   `GANTRY_STORAGE_URL` at a bucket to keep blobs out of it.
@@ -80,7 +81,9 @@ encryption key.
 blob, tarball, and `.crate` downloads with a 307 to a presigned MinIO URL, so the bytes go from MinIO to the client
 and the Gantry replicas carry only metadata. Clients must reach MinIO, so the `redirects` profile publishes it
 (`minio-public`, port `MINIO_PUBLIC_PORT`, default 9000) through a proxy that keeps MinIO's own `Host` header, which
-the URLs are signed for. Point `GANTRY_STORAGE_PUBLIC_BASE_URL` at it, on a host name other than Gantry's (npm keeps
+the URLs are signed for. The proxy passes only presigned downloads (`GET` or `HEAD` under `/gantry/blobs/`, signed in
+the query, without an `Authorization` header); other reads get 403 and every other method 405, so nothing can write
+to or list the bucket through it, even with MinIO's keys. Point `GANTRY_STORAGE_PUBLIC_BASE_URL` at it, on a host name other than Gantry's (npm keeps
 its token when a redirect stays on the same host name, and the bucket refuses a request with two credentials):
 
 ```sh

@@ -2,6 +2,7 @@
 # requests across the replicas. Replicas keep nothing local, so scale them freely:
 #
 #   mkdir -p secrets && openssl rand -base64 32 > secrets/encryption-key && openssl rand -hex 24 > secrets/postgres-password
+#   echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)" >> .env
 #   docker compose -f deploy/compose/postgres-minio.yml up -d --scale gantry=3
 #   docker compose -f deploy/compose/postgres-minio.yml logs gantry | grep setup_token   # then open /setup
 
@@ -54,7 +55,7 @@ services:
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-gantry}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-gantrygantry}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
       # Passed through from the shell or .env only when set.
       GANTRY_DEFAULT_ORG:
 
