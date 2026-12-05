@@ -1,0 +1,2 @@
+{"name": "foo", "vers": "1.0.0", "deps": [], "cksum": "45920b55f18cfc89fe579413306f67332ccfbb1a8bce0210590a7fdfa38aa7a2", "features": {}}
+{"name": "foo", "vers": "1.1.0", "deps": [], "cksum": "0000000000000000000000000000000000000000000000000000000000000000", "features": {}, "yanked": true}

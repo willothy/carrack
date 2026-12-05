@@ -1,0 +1,1 @@
+{"name": "pkg", "dist-tags": {"latest": "1.0.0"}, "versions": {"1.0.0": {"name": "pkg", "version": "1.0.0", "dist": {"integrity": "sha512-gABBL2wA3nWWXEdEtJm2lmCCZOUm5AhHQ5uPI2qQY2lIZck6HgvNYbb+7c36A8J1w9kDxn23SXBLsIvp3muCVQ==", "tarball": "http://UPSTREAM/pkg/-/pkg-1.0.0.tgz"}}}, "time": {"1.0.0": "2026-01-01T00:00:00Z"}}
