@@ -149,6 +149,7 @@ test('the hosted shell reaches account settings and an org’s Security page', a
   await expect(page.getByRole('heading', { name: 'Security', level: 1 })).toBeVisible()
   await expect(page.getByRole('link', { name: /Single sign-on/ })).toHaveAttribute('href', '/acme/sso')
   await expect(page.getByRole('link', { name: /Provisioning/ })).toHaveAttribute('href', '/acme/scim')
+  await expect(page.getByText(/Could not reach/)).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Account' }).click()
   await page.getByRole('menuitem', { name: 'Account settings' }).click()
