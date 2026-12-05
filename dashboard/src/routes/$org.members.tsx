@@ -5,6 +5,7 @@ import { type ReactElement, useId, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm'
 import { Mono } from '@/components/copy'
+import { Domains, Invitations } from '@/components/invitations'
 import { emptyGrant, GrantsEditor, grantsError, GrantSummary } from '@/components/grants'
 import { EmptyState, InlineError, PageHeader, QueryFailure, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
@@ -18,14 +19,17 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { Grant, Member, Role, Team } from '@/lib/api'
-import { useOrg } from '@/lib/context'
+import { type Grant, isMissingEndpoint, type Member, type Role, type Team } from '@/lib/api'
+import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
-type Tab = 'members' | 'teams'
+type Tab = 'members' | 'teams' | 'invitations' | 'domains'
+const tabs: Tab[] = ['members', 'teams', 'invitations', 'domains']
 
 export const Route = createFileRoute('/$org/members')({
-  validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({ tab: search.tab === 'teams' ? 'teams' : undefined }),
+  validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
+    tab: tabs.includes(search.tab as Tab) && search.tab !== 'members' ? (search.tab as Tab) : undefined,
+  }),
   head: () => ({ meta: [{ title: 'Members · Gantry' }] }),
   component: MembersPage,
 })
@@ -35,22 +39,49 @@ const roles = [
   { value: 'admin', label: 'Admin' },
 ]
 
+/** Invitations and auto-join domains are for org admins, on servers that have them. */
 function MembersPage() {
+  const scope = useOrg()
+  const { mode } = useTarget()
   const { tab = 'members' } = Route.useSearch()
   const navigate = useNavigate({ from: Route.fullPath })
+  const invitations = useQuery({ ...queries.invitations(scope), enabled: scope.isAdmin })
+  const domains = useQuery({ ...queries.domains(scope), enabled: scope.isAdmin })
+  const available = (query: { isPending: boolean; isError: boolean; error: unknown }) => scope.isAdmin && !query.isPending && !(query.isError && isMissingEndpoint(query.error))
+  const description =
+    mode === 'self-hosted'
+      ? 'People who sign in with single sign-on. Admins manage the org; members get access through their teams.'
+      : 'People who joined through an invitation or an auto-join domain. Admins manage the org; members get access through their teams.'
   return (
     <>
-      <PageHeader title="Members" description="People who sign in with single sign-on. Admins manage the org; members get access through their teams." />
-      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'teams' ? 'teams' : undefined }, replace: true })} className="gap-5">
+      <PageHeader title="Members" description={description} />
+      <Tabs value={tab} onValueChange={(next) => navigate({ search: { tab: next === 'members' ? undefined : (next as Tab) }, replace: true })} className="gap-5">
         <TabsList variant="line">
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="teams">Teams</TabsTrigger>
+          {available(invitations) && (
+            <TabsTrigger value="invitations">
+              Invitations
+              {invitations.data && invitations.data.length > 0 && (
+                <Badge variant="secondary" className="ml-1 h-4 px-1 tabular-nums">
+                  {invitations.data.length}
+                </Badge>
+              )}
+            </TabsTrigger>
+          )}
+          {available(domains) && <TabsTrigger value="domains">Auto-join domains</TabsTrigger>}
         </TabsList>
         <TabsContent value="members">
           <Members />
         </TabsContent>
         <TabsContent value="teams">
           <Teams />
+        </TabsContent>
+        <TabsContent value="invitations">
+          <Invitations />
+        </TabsContent>
+        <TabsContent value="domains">
+          <Domains />
         </TabsContent>
       </Tabs>
     </>
@@ -59,6 +90,7 @@ function MembersPage() {
 
 function Members() {
   const scope = useOrg()
+  const { mode } = useTarget()
   const queryClient = useQueryClient()
   const members = useQuery(queries.members(scope))
   const setRole = useMutation({
@@ -71,7 +103,9 @@ function Members() {
   if (members.data.length === 0) {
     return (
       <EmptyState icon={<UsersIcon />} title="No members yet">
-        People join the org the first time they sign in with single sign-on.
+        {mode === 'self-hosted'
+          ? 'People join the org the first time they sign in with single sign-on, or when they accept an invitation.'
+          : 'People join when they accept an invitation, or sign in with an email at an auto-join domain.'}
       </EmptyState>
     )
   }
@@ -134,6 +168,7 @@ function Members() {
 
 function RemoveMember({ member }: { member: Member }) {
   const scope = useOrg()
+  const { mode } = useTarget()
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const remove = useMutation({
@@ -154,7 +189,11 @@ function RemoveMember({ member }: { member: Member }) {
       open={open}
       onOpenChange={setOpen}
       title={`Remove ${member.user.email}?`}
-      description="They lose access to the org and its registries. Signing in again with single sign-on adds them back with the default role."
+      description={
+        mode === 'self-hosted'
+          ? 'They lose access to the org and its registries. Signing in again with single sign-on adds them back with the default role.'
+          : 'They lose access to the org and its registries. They need a new invitation to come back, unless their email domain auto-joins.'
+      }
       confirm="Remove member"
       pending={remove.isPending}
       error={remove.error}

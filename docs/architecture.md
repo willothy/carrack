@@ -720,6 +720,60 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /
 `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
 `GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
+## Dashboard
+
+The dashboard (`dashboard/`, TanStack Start) is one build that serves all three deployment shapes from
+`handoffs/cloud-contract.md`. It holds no data: the browser calls the resolved Gantry server's API directly with the
+signed-in credential, kept in the tab's `sessionStorage`. Its server side only decides, per request, which Gantry
+server the page talks to (`src/server/target.ts`):
+
+| Shape | Configuration | Host | Server | Sign-in |
+| --- | --- | --- | --- | --- |
+| Full self-hosted | `GANTRY_API_URL` | any | that URL | the org's own SSO, or an API token |
+| Hosted | `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_PRIMARY_HOST` | the primary host | Gantry Cloud's `GET /v1/primary` | Gantry Cloud |
+| Linked self-hosted | plus `GANTRY_CLOUD_TENANT_DOMAIN` | `<slug>.<tenant domain>` | Gantry Cloud's `GET /v1/tenants/{slug}` | Gantry Cloud |
+
+```mermaid
+flowchart TD
+  req[Request] --> api{GANTRY_API_URL?}
+  api -- yes --> self[Full self-hosted]
+  api -- no --> primary{host = primary host?}
+  primary -- yes --> hosted[GET /v1/primary]
+  primary -- no --> tenant{host = slug.tenant domain?}
+  tenant -- yes --> lookup[GET /v1/tenants/slug]
+  tenant -- no --> unknown[404: no workspace here]
+  lookup -- 404 --> unknown
+  hosted --> page[Page with CSP connect-src = self, server, and on the primary host the cloud]
+  lookup --> page
+  self --> page
+```
+
+- Lookups are cached in the dashboard's server for 60 seconds, unknown slugs for 10 (so a newly registered server
+  appears soon), and failures not at all; one in-flight request is shared per key. An unreachable cloud is a 503
+  page, an unknown host a 404 page that links to the primary host.
+- Every page carries a nonce-based CSP. Its `connect-src` is `'self'` and the resolved server's origin, plus
+  Gantry Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
+  `URL` before they reach the header, so a lookup answer cannot inject directives.
+- On a cloud-mode server, sign-in is org-independent: "Sign in with Gantry Cloud" runs PKCE through the server's
+  `GET /auth/login` (no org), the server signs the person in at the cloud, and `POST /auth/token` returns one
+  session that acts in every org they belong to. The org picker (`/orgs`) lists those memberships and the
+  person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
+  server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
+- Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
+  server that answers their endpoints, so they work in full self-host too.
+- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
+  flow (public client `gantry-dashboard`, scope `cloud`, redirect `/cloud/callback`); someone already signed in to
+  the cloud passes through without a prompt. It creates tenants, shows the one-time registration token with a
+  `docker run` command (`GANTRY_PUBLIC_URL`, `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, a generated
+  `GANTRY_ENCRYPTION_KEY`, and the image from `GANTRY_SERVER_IMAGE`), and polls `GET /v1/tenants/{slug}/status`
+  until the server registers and the tenant moves from pending to active.
+- A linked server's `/auth/sso` says `enabled: false` until it has registered; the sign-in page waits and says so
+  instead of offering a sign-in that would fail. Signing out revokes the dashboard's cloud token (`/oauth/revoke`).
+- The `cloud` Playwright project runs against the real cloud and servers from `dashboard/scripts/dev-cloud.sh`,
+  signing in with dev-mode email links; the Self-host test starts a real server with the token and key from the
+  `docker run` command and waits for it to register. The `self-hosted` project runs against
+  `dashboard/scripts/dev-gantry.sh`.
+
 ## Roadmap
 
 1. Core, Turso metadata, OCI, management API
@@ -728,5 +782,5 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /
 4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo
-7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode (this phase); then SCIM, SAML,
-   webhooks
+7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
+   target resolution, cloud sign-in, invitations, and Self-host area (this phase); then SCIM, SAML, webhooks

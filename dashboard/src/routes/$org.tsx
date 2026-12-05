@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Navigate, Outlet, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link, Navigate, Outlet, useNavigate } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { Shell } from '@/components/shell'
 import { createClient, isMissingEndpoint } from '@/lib/api'
 import { OrgContext, type OrgScope, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
+import { Centered } from './__root'
 
 /** Everything under an org needs the tab's credential, so it renders in the browser only. */
 export const Route = createFileRoute('/$org')({
@@ -15,7 +16,7 @@ export const Route = createFileRoute('/$org')({
 
 function OrgLayout() {
   const { org: slug } = Route.useParams()
-  const { apiUrl } = useTarget()
+  const { apiUrl, mode } = useTarget()
   const navigate = useNavigate()
   const credentials = useCredentials(apiUrl)
   const credential = credentialFor(credentials, slug)
@@ -33,7 +34,20 @@ function OrgLayout() {
     return { org: membership.org, role: membership.role, isAdmin: membership.role === 'admin', client, credential }
   }, [apiUrl, credential, navigate, slug])
 
-  if (!scope) return <Navigate to="/sign-in" search={{ org: slug }} replace />
+  if (!scope) {
+    // On a cloud-mode server one session covers every org, so signing in again would not help.
+    if (mode !== 'self-hosted' && credentials.some((c) => c.kind === 'user')) {
+      return (
+        <Centered title={`You are not a member of ${slug}`}>
+          <p className="text-sm text-muted-foreground">Ask one of its administrators to invite you. Invitations show up with your organizations.</p>
+          <Link to="/orgs" className="text-sm font-medium text-primary-text hover:underline">
+            Your organizations
+          </Link>
+        </Centered>
+      )
+    }
+    return <Navigate to="/sign-in" search={{ org: slug }} replace />
+  }
   return (
     <OrgContext.Provider value={scope}>
       <OrgShell scope={scope} />
@@ -41,18 +55,22 @@ function OrgLayout() {
   )
 }
 
-/** Phase 3 screens appear only when the server answers their endpoints. */
+/**
+ * Phase 3 screens appear only when the server answers their endpoints. On a cloud-mode server everyone signs in
+ * through Gantry Cloud, so there is no per-org single sign-on to configure.
+ */
 function OrgShell({ scope }: { scope: OrgScope }) {
   const queryClient = useQueryClient()
+  const cloud = useTarget().mode !== 'self-hosted'
   const members = useQuery(queries.members(scope))
-  const sso = useQuery({ ...queries.sso(scope), enabled: scope.isAdmin })
+  const sso = useQuery({ ...queries.sso(scope), enabled: scope.isAdmin && !cloud })
   const trust = useQuery({ ...queries.trustPolicies(scope), enabled: scope.isAdmin })
   const available = (query: { isError: boolean; error: unknown; isPending: boolean }) => !query.isPending && !(query.isError && isMissingEndpoint(query.error))
   return (
     <Shell
       features={{
         members: available(members),
-        sso: scope.isAdmin && available(sso),
+        sso: scope.isAdmin && !cloud && available(sso),
         trust: scope.isAdmin && available(trust),
       }}
       onSignOut={async () => {

@@ -21,10 +21,10 @@ export const Route = createFileRoute('/sso/callback')({
 
 function Callback() {
   const search = Route.useSearch()
-  const { apiUrl } = useTarget()
+  const { apiUrl, mode } = useTarget()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [error, setError] = useState<{ message: string; detail?: string; org?: string } | null>(null)
+  const [error, setError] = useState<{ message: string; detail?: string; org?: string | null } | null>(null)
   const started = useRef(false)
 
   useEffect(() => {
@@ -38,21 +38,23 @@ function Callback() {
     if (!search.code) return setError({ message: 'The server did not return a sign-in code.', org: pending.org })
     createClient(apiUrl)
       .exchangeCode({ code: search.code, code_verifier: pending.verifier })
-      .then(({ token, expires_at }) => identify(createClient(apiUrl, { token }), token, expires_at))
+      .then(({ token, expires_at }) => identify(createClient(apiUrl, { token }), token, expires_at, mode !== 'self-hosted'))
       .then((credential) => {
         addCredential(apiUrl, credential)
         queryClient.clear()
+        // A Gantry Cloud sign-in started without an org lands on the org picker.
+        if (!pending.org) return navigate({ to: '/orgs', replace: true })
         return navigate({ to: '/$org', params: { org: pending.org }, replace: true })
       })
       .catch((err: unknown) => setError({ message: err instanceof Error ? err.message : 'Sign-in failed.', org: pending.org }))
-  }, [apiUrl, navigate, queryClient, search])
+  }, [apiUrl, mode, navigate, queryClient, search])
 
   if (error) {
     return (
-      <Centered title="Single sign-on did not complete">
+      <Centered title={mode === 'self-hosted' ? 'Single sign-on did not complete' : 'Sign-in did not complete'}>
         <p className="text-sm text-muted-foreground">{error.message}</p>
         {error.detail && <p className="font-mono text-xs text-muted-foreground">{error.detail}</p>}
-        <Link to="/sign-in" search={{ org: error.org }} className="text-sm font-medium text-primary-text hover:underline">
+        <Link to="/sign-in" search={{ org: error.org ?? undefined }} className="text-sm font-medium text-primary-text hover:underline">
           Back to sign in
         </Link>
       </Centered>

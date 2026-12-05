@@ -5,11 +5,12 @@ import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import type { ReactNode } from 'react'
 import { GantryMark } from '@/components/brand'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { TargetContext } from '@/lib/context'
 import { themeScript } from '@/lib/theme'
-import { resolveTarget } from '@/server/target'
+import { resolveTarget, type TargetFailure } from '@/server/target'
 import css from '../styles.css?url'
 
 const getTarget = createServerFn().handler(() => resolveTarget(getRequest()))
@@ -59,13 +60,7 @@ function RootDocument({ children }: { children: ReactNode }) {
 function Root() {
   const resolved = Route.useLoaderData()
   const { queryClient } = Route.useRouteContext()
-  if (!resolved.ok) {
-    return (
-      <Centered title="This dashboard is not connected to a Gantry server">
-        <p className="text-sm text-muted-foreground">{resolved.error}</p>
-      </Centered>
-    )
-  }
+  if (!resolved.ok) return <Unresolved failure={resolved} />
   return (
     <TargetContext.Provider value={resolved.target}>
       <QueryClientProvider client={queryClient}>
@@ -75,6 +70,41 @@ function Root() {
         </TooltipProvider>
       </QueryClientProvider>
     </TargetContext.Provider>
+  )
+}
+
+function Unresolved({ failure }: { failure: TargetFailure }) {
+  if (failure.reason === 'unconfigured') {
+    return (
+      <Centered title="This dashboard is not connected to a Gantry server">
+        <p className="text-sm text-muted-foreground">{failure.error}</p>
+      </Centered>
+    )
+  }
+  if (failure.reason === 'unavailable') {
+    return (
+      <Centered title="Gantry Cloud is unreachable">
+        <p className="text-sm text-muted-foreground">
+          The dashboard could not look up <span className="font-mono text-foreground">{failure.host}</span>. Try again in a moment.
+        </p>
+        <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
+          Try again
+        </Button>
+      </Centered>
+    )
+  }
+  return (
+    <Centered title="There is no workspace here">
+      <p className="text-sm text-muted-foreground">
+        Nothing is registered at <span className="font-mono text-foreground">{failure.host}</span>. Check the address, or find your
+        organizations on Gantry Cloud.
+      </p>
+      {failure.primaryUrl && (
+        <a href={failure.primaryUrl} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+          Go to {new URL(failure.primaryUrl).host}
+        </a>
+      )}
+    </Centered>
   )
 }
 
