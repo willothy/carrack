@@ -3,10 +3,15 @@
 use axum::{
     Json,
     body::Body,
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use carrack_core::{Digest, auth::Action, model::Version};
+use carrack_core::{
+    Digest,
+    auth::Action,
+    model::Version,
+    upstream::{CACHE_HEADER, CacheStatus},
+};
 
 use crate::{GoError, Result, access::Access, metadata::Metadata, upstream};
 
@@ -34,15 +39,19 @@ pub async fn get(access: &Access, module: &str, version: &str, file: File) -> Re
         }
         return Err(missing(access, module, version).await?);
     };
-    match file {
-        File::Info => info_of(&found),
-        File::Mod => go_mod(access, &metadata(&found)?.go_mod).await,
+    let mut response = match file {
+        File::Info => info_of(&found)?,
+        File::Mod => go_mod(access, &metadata(&found)?.go_mod).await?,
         File::Zip => {
             let digest =
                 found.digest.as_ref().ok_or_else(|| GoError::not_found(format!("not found: {module}@{version}")))?;
-            zip(access, digest).await
+            zip(access, digest).await?
         }
+    };
+    if access.registry.upstream.is_some() {
+        response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(CacheStatus::Hit.as_str()));
     }
+    Ok(response)
 }
 
 /// 410 for a deleted version, whose number can never return, and 404
