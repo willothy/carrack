@@ -345,11 +345,11 @@ async fn readyz_fails_when_postgres_fails() {
 #[tokio::test]
 async fn failed_authentication_is_rate_limited_in_each_format() {
     let limits = Limits { auth_failure_rate: Some("3/1m".parse().unwrap()), ..Default::default() };
-    let cases: [(&str, fn(&Value) -> Option<&str>); 4] = [
-        ("/v2/token?scope=repository:acme/containers/app:pull", |body| body["errors"][0]["code"].as_str()),
-        ("/npm/acme/js/-/whoami", |body| body["error"].as_str()),
-        ("/cargo/acme/crates/api/v1/crates?q=x", |body| body["errors"][0]["detail"].as_str()),
-        ("/api/v1/orgs", |body| body["error"]["code"].as_str()),
+    let cases = [
+        ("/v2/token?scope=repository:acme/containers/app:pull", "/errors/0/code"),
+        ("/npm/acme/js/-/whoami", "/error"),
+        ("/cargo/acme/crates/api/v1/crates?q=x", "/errors/0/detail"),
+        ("/api/v1/orgs", "/error/code"),
     ];
     for (path, message) in cases {
         // Each format on a server of its own: a client IP that runs out is
@@ -365,7 +365,7 @@ async fn failed_authentication_is_rate_limited_in_each_format() {
         let retry_after: u64 = response.headers()[header::RETRY_AFTER].to_str().unwrap().parse().unwrap();
         assert!((1..=20).contains(&retry_after), "{path}: Retry-After {retry_after}");
         let body: Value = response.json().await.unwrap();
-        let message = message(&body).unwrap_or_else(|| panic!("{path}: {body}"));
+        let message = body.pointer(message).and_then(Value::as_str).unwrap_or_else(|| panic!("{path}: {body}"));
         assert!(
             message == "TOOMANYREQUESTS" || message == "rate_limited" || message.contains("too many failed"),
             "{path}: {body}"
