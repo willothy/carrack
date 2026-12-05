@@ -102,11 +102,13 @@ export function EventPicker({ value, onChange, all }: { value: Set<string>; onCh
             <label className="flex items-center gap-2.5 border-b px-3 py-2">
               <Checkbox
                 checked={checked === events.length && events.length > 0}
-                indeterminate={checked > 0 && checked < events.length}
                 onCheckedChange={(on) => toggle(events, on)}
                 aria-label={`All ${group.label.toLowerCase()} events`}
               />
               <span className="text-sm font-medium">{group.label}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {checked}/{events.length}
+              </span>
               <span className="ml-auto text-xs text-muted-foreground">{group.description}</span>
             </label>
             <div className="flex flex-col py-1">
