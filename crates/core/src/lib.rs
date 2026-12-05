@@ -21,6 +21,7 @@ pub mod model;
 pub mod search;
 pub mod service;
 pub mod session_keys;
+pub mod signing;
 pub mod upstream;
 pub mod webhook;
 
