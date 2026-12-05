@@ -12,8 +12,10 @@ use base64::{
 };
 use gantry_core::{
     Gantry,
+    audit::{Actor, AuditRecord},
+    auth::TokenKind,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::{GantryConfig, NewToken},
 };
 use gantry_outbound::dns::Dns;
 use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
@@ -36,6 +38,7 @@ struct Harness {
     http: Client,
     dns: Arc<Mutex<HashMap<String, Vec<String>>>>,
     idp: TestIdp,
+    gantry: Arc<Gantry>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
@@ -75,6 +78,7 @@ async fn start() -> Harness {
         http: Client::builder().redirect(Policy::none()).build().unwrap(),
         dns,
         idp: TestIdp::rsa("https://idp.acme.test"),
+        gantry: gantry.clone(),
         _meta: guard,
     };
     for (path, body) in [
@@ -118,6 +122,62 @@ impl Harness {
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let (status, body) = self.api(Method::PUT, "/api/v1/orgs/acme/sso", &self.admin, Some(body)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Verifies acme.test through DNS and turns enforcement on.
+    async fn enforce(&self) {
+        let body = json!({ "domain": "acme.test" });
+        let (status, domain) = self.api(Method::POST, "/api/v1/orgs/acme/sso/domains", &self.admin, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{domain}");
+        let (name, value) =
+            (domain["txt_record"]["name"].as_str().unwrap(), domain["txt_record"]["value"].as_str().unwrap());
+        self.dns.lock().await.insert(name.to_owned(), vec![value.to_owned()]);
+        let verify = "/api/v1/orgs/acme/sso/domains/acme.test/verify";
+        assert_eq!(self.api(Method::POST, verify, &self.admin, None).await.0, StatusCode::OK);
+        let on = Some(json!({ "enforced": true }));
+        let (status, policy) = self.api(Method::PUT, "/api/v1/orgs/acme/sso/enforcement", &self.admin, on).await;
+        assert_eq!(status, StatusCode::OK, "{policy}");
+    }
+
+    /// Creates a token reading the containers registry; returns its id and
+    /// secret.
+    async fn token(&self, credential: &str, user_bound: bool) -> (String, String) {
+        let body = json!({
+            "name": "ci",
+            "user_bound": user_bound,
+            "grants": [{ "registries": "containers", "actions": ["read"] }],
+        });
+        let (status, created) = self.api(Method::POST, "/api/v1/orgs/acme/tokens", credential, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        (created["token"]["id"].as_str().unwrap().to_owned(), created["secret"].as_str().unwrap().to_owned())
+    }
+
+    /// Mints a credential for `user_id` with no record of how it came to
+    /// be, as tokens created before sign-ins were recorded have.
+    async fn unrecorded(&self, kind: TokenKind, user_id: &str) -> (String, String) {
+        let org = self.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+        let new = NewToken {
+            kind,
+            org_id: Some(org.id.clone()),
+            user_id: Some(user_id.to_owned()),
+            name: "legacy".into(),
+            description: None,
+            grants: vec![serde_json::from_value(json!({ "registries": "containers", "actions": ["read"] })).unwrap()],
+            instance_admin: false,
+            allowed_cidrs: vec![],
+            expires_at: None,
+        };
+        let audit = AuditRecord {
+            org_id: Some(org.id),
+            actor: Actor::system(),
+            action: "token.create".into(),
+            target: String::new(),
+            details: json!({}),
+            ip: None,
+            user_agent: None,
+        };
+        let (token, secret) = self.gantry.mint_token(new, None, audit).await.unwrap();
+        (token.id, secret)
     }
 
     fn sp(&self) -> (String, String) {
@@ -404,4 +464,73 @@ async fn enforcement_shuts_out_sessions_signed_in_another_way() {
     let actions: Vec<&str> = audit.as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
     assert_eq!(actions.iter().filter(|a| **a == "sso.enforcement.update").count(), 3, "{actions:?}");
     assert!(actions.contains(&"sso.domain.verify") && actions.contains(&"sso.domain.add"));
+}
+
+#[tokio::test]
+async fn enforcement_refuses_user_tokens_not_authorized_through_sso() {
+    let h = start().await;
+    let ada = h.sign_in(&h.idp, Harness::as_user("ada@acme.test", &["engineering"])).await.unwrap();
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &ada, None).await;
+    let ada_id = me["user"]["id"].as_str().unwrap().to_owned();
+    // Created before enforcement: one from ada's SSO session, one with no
+    // record of a sign-in, and one owned by the org.
+    let (sso_id, sso_token) = h.token(&ada, true).await;
+    let (legacy_id, legacy) = h.unrecorded(TokenKind::Api, &ada_id).await;
+    let (_, org_token) = h.token(&h.admin, false).await;
+    let packages = "/api/v1/orgs/acme/registries/containers/packages";
+    for token in [&sso_token, &legacy, &org_token] {
+        assert_eq!(h.api(Method::GET, packages, token, None).await.0, StatusCode::OK);
+    }
+
+    h.enforce().await;
+    let (_, tokens) = h.api(Method::GET, "/api/v1/orgs/acme/tokens", &ada, None).await;
+    let needs = |tokens: &Value, id: &str| {
+        tokens.as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["needs_sso_authorization"].clone()
+    };
+    assert_eq!((needs(&tokens, &sso_id), needs(&tokens, &legacy_id)), (json!(false), json!(true)));
+    assert_eq!(h.api(Method::GET, packages, &sso_token, None).await.0, StatusCode::OK);
+    assert_eq!(h.api(Method::GET, packages, &org_token, None).await.0, StatusCode::OK);
+    let (status, error) = h.api(Method::GET, packages, &legacy, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let message = error["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("org acme enforces SSO") && message.contains(&format!("tokens/{legacy_id}/sso")),
+        "{error}"
+    );
+    // Registry clients get the same explanation.
+    let response = h.http.get(format!("{}/v2/", h.base)).basic_auth("ada", Some(&legacy)).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.text().await.unwrap().contains("enforces SSO"));
+    // A token cannot vouch for another, nor mint one around enforcement.
+    let authorize = format!("/api/v1/orgs/acme/tokens/{legacy_id}/sso");
+    assert_eq!(h.api(Method::POST, &authorize, &legacy, None).await.0, StatusCode::FORBIDDEN);
+    let (status, error) = h.api(Method::POST, &authorize, &sso_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+    assert!(error.to_string().contains("sign-in session"), "{error}");
+    let (status, _) = h.api(Method::POST, &authorize, &h.admin, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the owner authorizes their tokens");
+    // A session of ada's that did not come through SSO is shut out.
+    let (_, unrecorded_session) = h.unrecorded(TokenKind::Session, &ada_id).await;
+    assert_eq!(h.api(Method::POST, &authorize, &unrecorded_session, None).await.0, StatusCode::NOT_FOUND);
+    // Re-authorizing from an SSO session lets the token back in.
+    let (status, authorized) = h.api(Method::POST, &authorize, &ada, None).await;
+    assert_eq!((status, authorized["needs_sso_authorization"].clone()), (StatusCode::OK, json!(false)), "{authorized}");
+    assert_eq!(h.api(Method::GET, packages, &legacy, None).await.0, StatusCode::OK);
+
+    // The org moves to a new IdP: tokens authorized through the old one
+    // stop, the org's own token does not.
+    let next = TestIdp::rsa("https://idp.next.acme.test");
+    h.connect(&next, json!({})).await;
+    for token in [&sso_token, &legacy] {
+        assert_eq!(h.api(Method::GET, packages, token, None).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(h.api(Method::GET, packages, &org_token, None).await.0, StatusCode::OK);
+    // Tokens created from a session through the new IdP work.
+    let fresh = h.sign_in(&next, Harness::as_user("ada@acme.test", &["engineering"])).await.unwrap();
+    let (_, fresh_token) = h.token(&fresh, true).await;
+    assert_eq!(h.api(Method::GET, packages, &fresh_token, None).await.0, StatusCode::OK);
+
+    let (_, audit) = h.api(Method::GET, "/api/v1/orgs/acme/audit?limit=200", &h.admin, None).await;
+    let authorized = audit.as_array().unwrap().iter().filter(|e| e["action"] == "token.sso_authorize").count();
+    assert_eq!(authorized, 1);
 }

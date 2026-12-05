@@ -513,3 +513,90 @@ async fn secret_registrations_roll_to_a_key() {
     let assertion = rolled.assertion(&client.client_id, &token_endpoint).unwrap();
     assert_eq!(redeem_with(&cloud, &assertion).await.1, "invalid_grant");
 }
+
+/// A hosted server enforcing SSO for acme.test refuses user-bound tokens
+/// created from a session that did not come through the company's SSO at
+/// the cloud, until their owner authorizes them from one that did.
+#[tokio::test]
+async fn enforcement_refuses_user_tokens_not_authorized_through_company_sso() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, _) = linked(&cloud).await;
+    let idp = gantry_saml::testing::TestIdp::rsa("https://idp.acme.test");
+    let mut it = Browser::new();
+    cloud.sign_in_by_email(&mut it, "it@acme.test").await;
+    let it_token = cloud.dashboard_token(&mut it).await;
+    let company = support::saml::saml_company(&cloud, &it_token, &idp).await;
+
+    server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
+    server
+        .admin(Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "containers", "format": "oci" })))
+        .await;
+    let readers = json!({ "slug": "readers", "name": "Readers", "grants": [{ "registries": "containers", "actions": ["read"] }] });
+    server.admin(Method::POST, "/api/v1/orgs/acme/teams", Some(readers)).await;
+    let mut by_email = Browser::new();
+    cloud.sign_in_by_email(&mut by_email, "ada@acme.test").await;
+    let email_session = server.session(&mut by_email, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &email_session, None).await;
+    let user_id = me["user"]["id"].as_str().unwrap().to_owned();
+    server.admin(Method::PUT, &format!("/api/v1/orgs/acme/members/{user_id}"), Some(json!({ "role": "member" }))).await;
+    server.admin(Method::PUT, &format!("/api/v1/orgs/acme/teams/readers/members/{user_id}"), None).await;
+    let mut by_sso = Browser::new();
+    let response = support::saml::sign_in(&cloud, &mut by_sso, &idp, &company, "ada@acme.test").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let sso_session = server.session(&mut by_sso, "/auth/login").await;
+
+    let token = |session: String, user_bound: bool| {
+        let server = &server;
+        async move {
+            let body = json!({
+                "name": "ci",
+                "user_bound": user_bound,
+                "grants": [{ "registries": "containers", "actions": ["read"] }],
+            });
+            let (status, created) = server.call(Method::POST, "/api/v1/orgs/acme/tokens", &session, Some(body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            (created["token"]["id"].as_str().unwrap().to_owned(), created["secret"].as_str().unwrap().to_owned())
+        }
+    };
+    let (email_id, email_token) = token(email_session.clone(), true).await;
+    let (_, sso_token) = token(sso_session.clone(), true).await;
+    let (_, org_token) = token(server.admin.clone(), false).await;
+
+    // The org verified acme.test and enforces SSO.
+    let org = server.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+    let audit = |action: &str| gantry_core::audit::AuditRecord {
+        org_id: Some(org.id.clone()),
+        actor: gantry_core::audit::Actor::system(),
+        action: action.into(),
+        target: "acme.test".into(),
+        details: json!({}),
+        ip: None,
+        user_agent: None,
+    };
+    let now = chrono::Utc::now();
+    let domain = gantry_core::identity::VerifiedDomain {
+        org_id: org.id.clone(),
+        domain: "acme.test".into(),
+        token: "t".into(),
+        verified_at: Some(now),
+        created_at: now,
+    };
+    server.gantry.meta.put_verified_domain(&domain, &audit("sso.domain.verify")).await.unwrap();
+    let policy =
+        gantry_core::identity::SsoPolicy { org_id: org.id.clone(), enforced: true, updated_at: now, updated_by: None };
+    server.gantry.meta.put_sso_policy(&policy, &audit("sso.enforcement.update")).await.unwrap();
+
+    let packages = "/api/v1/orgs/acme/registries/containers/packages";
+    assert_eq!(server.call(Method::GET, packages, &sso_token, None).await.0, StatusCode::OK);
+    assert_eq!(server.call(Method::GET, packages, &org_token, None).await.0, StatusCode::OK);
+    let (status, error) = server.call(Method::GET, packages, &email_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(error["error"]["message"].as_str().unwrap().contains("org acme enforces SSO"), "{error}");
+    // The email session is shut out, so it cannot authorize the token; the
+    // company SSO session can.
+    let authorize = format!("/api/v1/orgs/acme/tokens/{email_id}/sso");
+    assert_eq!(server.call(Method::POST, &authorize, &email_session, None).await.0, StatusCode::NOT_FOUND);
+    let (status, authorized) = server.call(Method::POST, &authorize, &sso_session, None).await;
+    assert_eq!((status, authorized["needs_sso_authorization"].clone()), (StatusCode::OK, json!(false)), "{authorized}");
+    assert_eq!(server.call(Method::GET, packages, &email_token, None).await.0, StatusCode::OK);
+}

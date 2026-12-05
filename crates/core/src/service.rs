@@ -244,9 +244,19 @@ impl Gantry {
         let user = match (&token.user_id, &token.org_id) {
             (Some(user_id), Some(org_id)) => {
                 let mut access = self.user_access(org_id, user_id).await?;
-                if token.kind == TokenKind::Session
+                if matches!(token.kind, TokenKind::Session | TokenKind::Api)
                     && self.sso_blocks(org_id, &token, &access.user, &mut sign_in).await?
                 {
+                    if token.kind == TokenKind::Api {
+                        let org = self.meta.org_by_id(org_id).await?;
+                        let slug = org.as_ref().map_or(org_id.as_str(), |o| o.slug.as_str());
+                        return Err(Error::forbidden(format!(
+                            "org {slug} enforces SSO and token {} is not authorized for it; sign in through \
+                             {slug}'s SSO, then authorize the token (POST /api/v1/orgs/{slug}/tokens/{}/sso, or \
+                             Authorize on the org's Tokens page) or create a new one",
+                            token.id, token.id
+                        )));
+                    }
                     access.role = None;
                     access.grants.clear();
                 }
@@ -269,10 +279,10 @@ impl Gantry {
         Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
     }
 
-    /// Whether SSO enforcement keeps a session out of an org: the org
-    /// enforces SSO and [`Gantry::sso_required`] says the session did not
-    /// sign in through it. `sign_in` caches the session's record across
-    /// orgs.
+    /// Whether SSO enforcement keeps a session or user-bound token out of an
+    /// org: the org enforces SSO and [`Gantry::sso_required`] says the
+    /// credential did not come through it. `sign_in` caches the
+    /// credential's record across orgs.
     pub async fn sso_blocks(
         &self,
         org_id: &str,
@@ -291,7 +301,9 @@ impl Gantry {
     /// session was not signed in through the org's SSO (its current
     /// connection, or for a Gantry Cloud session, the SSO of the company that
     /// verified the domain at the cloud). Sessions with no record of how they
-    /// were signed in count as signed in some other way.
+    /// were signed in count as signed in some other way. A user-bound token
+    /// carries the record of the session that created or last authorized it,
+    /// so tokens without one need authorizing through the org's SSO.
     pub async fn sso_required(
         &self,
         org_id: &str,

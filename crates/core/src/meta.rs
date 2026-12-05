@@ -205,11 +205,13 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn sso_policy(&self, org_id: &str) -> Result<Option<SsoPolicy>>;
     /// Creates or replaces the org's SSO policy.
     async fn put_sso_policy(&self, policy: &SsoPolicy, audit: &AuditRecord) -> Result<()>;
-    /// Records how the session `token_id` was signed in, and drops the
-    /// records of sessions that have expired. Not audited: the session's
-    /// creation is.
+    /// Records how the session `token_id` was signed in, or for a
+    /// user-bound token, how the session that created or authorized it was,
+    /// and drops the records of credentials that have expired. Not audited
+    /// here: the credential's creation or authorization is.
     async fn put_session_sign_in(&self, token_id: &str, sign_in: &SignIn) -> Result<()>;
-    /// How the session was signed in; `None` for sessions without a record.
+    /// How the session (or the session behind a user-bound token) was signed
+    /// in; `None` for credentials without a record.
     async fn session_sign_in(&self, token_id: &str) -> Result<Option<SignIn>>;
 
     async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()>;
