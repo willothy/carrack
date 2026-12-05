@@ -6,7 +6,7 @@ use carrack_core::{
     Carrack, Ctx, Error,
     audit::AuditRecord,
     auth::Action,
-    model::{Package, Registry, RegistryFormat, Version},
+    model::{Package, Registry, RegistryFormat, Version, validate_slug},
 };
 use serde_json::Value;
 
@@ -25,7 +25,13 @@ impl Access {
     /// client asks for credentials instead of learning which registries exist.
     pub async fn resolve(server: &Arc<Server>, org: &str, slug: &str, ctx: Ctx) -> Result<Self> {
         let anonymous = ctx.principal.token().is_none();
-        let registry = match server.carrack.resolve(org, slug).await {
+        // Only slugs can name a registry; anything else is not looked up.
+        let slugs = validate_slug("registry", org).and(validate_slug("registry", slug));
+        let resolved = match slugs {
+            Ok(()) => server.carrack.resolve(org, slug).await,
+            Err(_) => Err(Error::not_found(format!("registry {org}/{slug}"))),
+        };
+        let registry = match resolved {
             Ok((_, registry)) if registry.format == RegistryFormat::LuaRocks => registry,
             Ok(_) | Err(Error::NotFound(_)) if anonymous => return Err(LuaRocksError::unauthorized()),
             Ok(_) | Err(Error::NotFound(_)) => {

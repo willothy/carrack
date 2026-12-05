@@ -7,6 +7,7 @@ use axum::{
 use bytes::Bytes;
 use carrack_core::{
     auth::Action,
+    limits::UploadSlot,
     model::{RegistryFormat, Version},
 };
 use serde_json::Value;
@@ -35,11 +36,15 @@ async fn refresh(access: &Access) {
     }
 }
 
+/// One of the server's upload slots (`CARRACK_UPLOAD_CONCURRENCY`), taken
+/// before an upload's body is read.
+pub fn slot(access: &Access) -> Result<UploadSlot> {
+    access.carrack().uploads.try_acquire(RegistryFormat::LuaRocks).ok_or_else(LuaRocksError::uploads_busy)
+}
+
 /// Publishes a rockspec as a new version (or finds the same one).
 pub async fn rockspec(access: &Access, text: Bytes, spec: &Rockspec) -> Result<Version> {
     access.authorize(Some(&spec.name()), Action::Write)?;
-    let _slot =
-        access.carrack().uploads.try_acquire(RegistryFormat::LuaRocks).ok_or_else(LuaRocksError::uploads_busy)?;
     let audit = |file: &RockFile, details: Value| access.audit("version.publish", file, details);
     let (version, _) =
         publish::rockspec(access.carrack(), &access.registry, text, spec, &writer(access, &audit)).await?;
@@ -56,8 +61,6 @@ pub async fn rock(access: &Access, file: &RockFile, content: Bytes) -> Result<bo
         Some((_, version)) => version,
         None => rockspec(access, text, &spec).await?,
     };
-    let _slot =
-        access.carrack().uploads.try_acquire(RegistryFormat::LuaRocks).ok_or_else(LuaRocksError::uploads_busy)?;
     let audit = |file: &RockFile, details: Value| access.audit("version.publish", file, details);
     let added =
         publish::add_file(access.carrack(), &access.registry, &version, file, content, &writer(access, &audit)).await?;
@@ -90,6 +93,7 @@ pub async fn put(access: &Access, file: File, body: Body) -> Result<StatusCode> 
         return Err(LuaRocksError::new(StatusCode::METHOD_NOT_ALLOWED, "manifests are generated from uploads"));
     };
     access.authorize(Some(&file.name), Action::Write)?;
+    let _slot = slot(access)?;
     let limit = match file.key.as_str() {
         "rockspec" => MAX_SOURCE,
         key if key.ends_with(".asc") => MAX_SIGNATURE,

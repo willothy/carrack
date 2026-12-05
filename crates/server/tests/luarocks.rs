@@ -505,3 +505,125 @@ async fn downloads_redirect_with_a_302() {
     assert_eq!(server.get("rocks/lpeg-1.0-1.src.rock", None).await.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(server.get("rocks/manifest", Some(&writer)).await.status(), StatusCode::OK);
 }
+
+/// Sends `head` and then a body that never ends: only an answer given before
+/// the body is read arrives at all.
+async fn endless(request: reqwest::RequestBuilder, head: &'static str) -> StatusCode {
+    let body = futures::StreamExt::chain(
+        futures::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(head)) }),
+        futures::stream::pending(),
+    );
+    let response = tokio::time::timeout(Duration::from_secs(10), request.body(reqwest::Body::wrap_stream(body)).send());
+    response.await.expect("answered before the body was read").unwrap().status()
+}
+
+const ROCK_FIELD: &str =
+    "--b\r\nContent-Disposition: form-data; name=\"rock_file\"; filename=\"lpeg-1.0-1.src.rock\"\r\n\r\nPK";
+
+/// Grants are checked before a body is read, and nothing past a field's cap is
+/// buffered: a refused request gets 401 or 403 without its body being read,
+/// and an oversized field 413.
+#[tokio::test]
+async fn authorizes_before_reading_bodies() {
+    let upstream = Upstream::start().await;
+    let server = start(false).await;
+    server.registry("rocks", None).await;
+    server.registry("lr", Some(&upstream.base)).await;
+    let writer = server.token(&["read", "write"]).await;
+    let reader = server.token(&["read"]).await;
+    let url = |path: &str| format!("{}/luarocks/acme/{path}", server.base);
+    let multipart =
+        |path: &str| server.http.post(url(path)).header(header::CONTENT_TYPE, "multipart/form-data; boundary=b");
+
+    let put = server.http.put(url("rocks/big-1.0-1.rockspec"));
+    assert_eq!(endless(put, "package = ").await, StatusCode::UNAUTHORIZED);
+    let put = server.http.put(url("rocks/big-1.0-1.rockspec")).bearer_auth(&reader);
+    assert_eq!(endless(put, "package = ").await, StatusCode::FORBIDDEN);
+    let put = server.http.put(url("lr/big-1.0-1.src.rock")).bearer_auth(&writer);
+    assert_eq!(endless(put, "PK").await, StatusCode::FORBIDDEN, "caches refuse uploads before reading them");
+    assert_eq!(endless(multipart("rocks/api/1/cky_nope/upload"), ROCK_FIELD).await, StatusCode::UNAUTHORIZED);
+
+    // One byte over a field's cap is refused.
+    let over = |cap: usize| vec![b'x'; cap + 1];
+    let (status, _) = server.put("rocks/big-1.0-1.rockspec", &writer, over(1024 * 1024)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let rockspec_over = over(1024 * 1024);
+    let (status, body) =
+        server.call("rocks", &writer, "upload", &[("rockspec_file", "x.rockspec", &rockspec_over)]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    let signature_over = over(64 * 1024);
+    let (status, body) = server.call("rocks", &writer, "upload", &[("rockspec_sig", "x.asc", &signature_over)]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    let (status, body) = server.call("rocks", &writer, "upload", &[("other", "x", b"x")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let spec = rockspec("lpeg", "1.0-1", "");
+    let fields: &[(&str, &str, &[u8])] =
+        &[("rockspec_file", "a.rockspec", &spec), ("rockspec_file", "b.rockspec", &spec)];
+    assert_eq!(server.call("rocks", &writer, "upload", fields).await.0, StatusCode::BAD_REQUEST);
+
+    // The rock's file name names its package and version: a reader, or a
+    // wrong version id, is refused from the field's headers alone.
+    let (status, body) = server.call("rocks", &writer, "upload", &[("rockspec_file", "x.rockspec", &spec)]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["version"]["id"].as_u64().unwrap();
+    let path = format!("rocks/api/1/{reader}/upload_rock/{id}");
+    assert_eq!(endless(multipart(&path), ROCK_FIELD).await, StatusCode::FORBIDDEN);
+    let path = format!("rocks/api/1/{writer}/upload_rock/{}", id ^ 1);
+    assert_eq!(endless(multipart(&path), ROCK_FIELD).await, StatusCode::NOT_FOUND);
+}
+
+/// Names from the URL are checked against LuaRocks' grammar before they reach
+/// a lookup, a storage key, or an upstream URL; encoded traversal never does.
+#[tokio::test]
+async fn validates_names_from_urls() {
+    let upstream = Upstream::start().await;
+    let server = start(false).await;
+    server.registry("rocks", None).await;
+    server.registry("lr", Some(&upstream.base)).await;
+    let writer = server.token(&["read", "write"]).await;
+    let bad = [
+        "..%2f..%2fx-1.0-1.rockspec",
+        "%2e%2e%2fx-1.0-1.rockspec",
+        "x%2fy-1.0-1.rockspec",
+        "x-1.0-1.%2e%2e%2fsrc.rock",
+        "x-1.0-1.src%2f.rock",
+        "x%00-1.0-1.rockspec",
+        "x-1..0-1.rockspec",
+        "x-1.0-1.rockspec%3f",
+        "manifest-..%2f5.4",
+    ];
+    for path in bad {
+        for registry in ["rocks", "lr"] {
+            let response = server.get(&format!("{registry}/{path}"), Some(&writer)).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{registry}/{path}");
+        }
+        let (status, _) = server.put(&format!("rocks/{path}"), &writer, rockspec("x", "1.0-1", "")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "PUT {path}");
+    }
+    assert!(
+        upstream.hits.lock().unwrap().is_empty(),
+        "nothing reached the upstream: {:?}",
+        upstream.hits.lock().unwrap()
+    );
+    let packages = server.api(Method::GET, "/api/v1/orgs/acme/registries/rocks/packages", None).await;
+    assert_eq!(packages["packages"], json!([]));
+
+    for query in
+        ["package=..%2fx&version=1.0-1", "package=x&version=..%2f1", "package=x%2fy&version=1.0-1", "package=x"]
+    {
+        let (status, body) = server.call("rocks", &writer, &format!("check_rockspec?{query}"), &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+    }
+    let (status, body) = server.call("rocks", &writer, "upload_rock/1", &[("rock_file", "..%2fx.rock", b"x")]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Org and registry segments that are not slugs are not looked up.
+    for path in
+        ["/luarocks/ACME/rocks/manifest", "/luarocks/acme/..%2frocks/manifest", "/luarocks/acme/ro%20cks/manifest"]
+    {
+        let anonymous = server.http.get(format!("{}{path}", server.base)).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let known = server.http.get(format!("{}{path}", server.base)).bearer_auth(&writer).send().await.unwrap();
+        assert_eq!(known.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}

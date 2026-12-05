@@ -15,6 +15,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
+use bytes::Bytes;
 use carrack_core::{
     Carrack, Error,
     audit::{Actor, AuditRecord},
@@ -24,7 +25,7 @@ use carrack_core::{
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Document, Fetched, Source},
 };
-use futures::{StreamExt, TryStreamExt};
+use futures::{StreamExt, TryStreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 
 use crate::{
@@ -55,6 +56,23 @@ async fn document(carrack: &Arc<Carrack>, registry: &Registry, file: &str) -> Re
     let url = upstream_url(registry, file)?;
     let built = request(carrack, registry, &url);
     upstream::document(carrack, registry, &format!("file/{file}"), move |_| built).await
+}
+
+/// The response body, failing as soon as it passes `limit` bytes, whatever
+/// the upstream's `Content-Length` said.
+fn capped(response: reqwest::Response, limit: u64, url: String) -> BoxStream<'static, Result<Bytes, Error>> {
+    let mut seen = 0u64;
+    response
+        .bytes_stream()
+        .map(move |chunk| {
+            let chunk = chunk.map_err(|err| Error::upstream(outbound::describe(err)))?;
+            seen += chunk.len() as u64;
+            match seen > limit {
+                true => Err(Error::upstream(format!("{url} is larger than {limit} bytes; refusing to cache it"))),
+                false => Ok(chunk),
+            }
+        })
+        .boxed()
 }
 
 fn with_status(mut response: Response, status: CacheStatus) -> Response {
@@ -132,13 +150,12 @@ async fn cached_version(access: &Access, name: &str, number: &str) -> Result<Ver
             status if !status.is_success() => return Err(Error::upstream(format!("{url} answered {status}"))),
             _ => {}
         }
-        if response.content_length().is_some_and(|size| size > crate::lua::MAX_SOURCE as u64) {
+        let limit = crate::lua::MAX_SOURCE as u64;
+        if response.content_length().is_some_and(|size| size > limit) {
             return Err(Error::upstream(format!("{url} is too large for a rockspec")));
         }
-        let text = response
-            .bytes()
-            .await
-            .map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
+        let text: Vec<Bytes> = capped(response, limit, url.clone()).try_collect().await?;
+        let text = Bytes::from(text.concat());
         let spec = Rockspec::parse(&text).map_err(|err| Error::upstream(format!("{url}: {err}")))?;
         if spec.name() != file.name || spec.version() != file.version {
             return Err(Error::upstream(format!("{url} is the rockspec of {} {}", spec.name(), spec.version())));
@@ -178,10 +195,7 @@ pub async fn file(access: &Access, file: &RockFile) -> Result<Response> {
             StatusCode::NOT_FOUND | StatusCode::GONE => Err(Error::not_found(url)),
             status if status.is_success() => match response.content_length() {
                 Some(size) if size > limit => Err(Error::upstream(format!("{url} is larger than {limit} bytes"))),
-                size => Ok(Source {
-                    size,
-                    body: response.bytes_stream().map_err(|err| Error::upstream(outbound::describe(err))).boxed(),
-                }),
+                size => Ok(Source { size, body: capped(response, limit, url) }),
             },
             status => Err(Error::upstream(format!("{url} answered {status}"))),
         }

@@ -8,10 +8,10 @@ use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 use axum::{
     Json,
-    extract::{FromRequest, Multipart, Request},
-    http::{HeaderMap, header},
+    extract::{FromRequest, Multipart, Request, multipart::Field},
+    http::{HeaderMap, StatusCode, header},
 };
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use carrack_core::{Ctx, Error, auth::Action, model::Version};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -98,6 +98,9 @@ pub async fn check_rockspec(access: &Access, query: &HashMap<String, String>) ->
             .ok_or_else(|| LuaRocksError::invalid(format!("{key} must be provided")))
     };
     let (name, number) = (field("package")?, field("version")?);
+    if !names::valid_name(&name) || !names::valid_version(&number) {
+        return Err(LuaRocksError::invalid(format!("{name:?} {number:?} is not a rock name and version")));
+    }
     access.authorize(Some(&name), Action::Write)?;
     let mut answer = json!({});
     if let Some(package) = access.package(&name).await? {
@@ -109,41 +112,66 @@ pub async fn check_rockspec(access: &Access, query: &HashMap<String, String>) ->
     Ok(Json(answer))
 }
 
-/// The fields of a multipart upload: name to (file name, content).
-async fn fields(request: Request, limit: usize) -> Result<HashMap<String, (Option<String>, Bytes)>> {
-    let mut multipart = Multipart::from_request(request, &())
+async fn multipart(request: Request) -> Result<Multipart> {
+    Multipart::from_request(request, &())
         .await
-        .map_err(|err| LuaRocksError::invalid(format!("expected a multipart upload: {}", err.body_text())))?;
-    let mut fields = HashMap::new();
-    while let Some(field) = multipart
+        .map_err(|err| LuaRocksError::invalid(format!("expected a multipart upload: {}", err.body_text())))
+}
+
+async fn next_field(multipart: &mut Multipart) -> Result<Option<Field<'_>>> {
+    multipart
         .next_field()
         .await
-        .map_err(|err| LuaRocksError::new(err.status(), format!("reading the upload: {}", err.body_text())))?
+        .map_err(|err| LuaRocksError::new(err.status(), format!("reading the upload: {}", err.body_text())))
+}
+
+/// Reads a field, refusing it as soon as it passes `cap`, so nothing larger
+/// is ever buffered.
+async fn read_capped(mut field: Field<'_>, cap: usize) -> Result<Bytes> {
+    let name = field.name().unwrap_or_default().to_owned();
+    let mut content = BytesMut::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| LuaRocksError::new(err.status(), format!("reading {name}: {}", err.body_text())))?
     {
-        let name = field.name().unwrap_or_default().to_owned();
-        let file = field.file_name().map(str::to_owned);
-        let content = field
-            .bytes()
-            .await
-            .map_err(|err| LuaRocksError::new(err.status(), format!("reading {name}: {}", err.body_text())))?;
-        if content.len() > limit {
-            return Err(LuaRocksError::new(axum::http::StatusCode::PAYLOAD_TOO_LARGE, format!("{name} is too large")));
+        if content.len() + chunk.len() > cap {
+            return Err(LuaRocksError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("{name} is larger than {} KiB", cap >> 10),
+            ));
         }
-        fields.insert(name, (file, content));
+        content.extend_from_slice(&chunk);
     }
-    Ok(fields)
+    Ok(content.freeze())
+}
+
+fn unexpected(name: &str) -> LuaRocksError {
+    LuaRocksError::invalid(format!("unexpected or repeated upload field {name:?}"))
 }
 
 /// `upload`: the rockspec (`rockspec_file`) and its signature (`rockspec_sig`).
+/// The package is named inside the rockspec, so the rockspec (at most
+/// `lua::MAX_SOURCE`) is read before the package's grant is checked; the key
+/// was checked before anything was read.
 pub async fn upload_rockspec(access: &Access, request: Request) -> Result<Json<Value>> {
-    let mut fields = fields(request, crate::lua::MAX_SOURCE).await?;
-    let (_, text) = fields.remove("rockspec_file").ok_or_else(|| LuaRocksError::invalid("rockspec_file is missing"))?;
+    let _slot = upload::slot(access)?;
+    let mut multipart = multipart(request).await?;
+    let (mut text, mut signature) = (None, None);
+    while let Some(field) = next_field(&mut multipart).await? {
+        match field.name().unwrap_or_default() {
+            "rockspec_file" if text.is_none() => text = Some(read_capped(field, crate::lua::MAX_SOURCE).await?),
+            "rockspec_sig" if signature.is_none() => signature = Some(read_capped(field, MAX_SIGNATURE).await?),
+            other => return Err(unexpected(other)),
+        }
+    }
+    let text = text.ok_or_else(|| LuaRocksError::invalid("rockspec_file is missing"))?;
     let spec = crate::rockspec::Rockspec::parse(&text).map_err(LuaRocksError::invalid)?;
-    access.authorize(Some(&spec.name()), Action::Write)?;
-    let is_new = access.package(&spec.name()).await?.is_none();
-    let version = upload::rockspec(access, text, &spec).await?;
     let name = spec.name();
-    if let Some((_, signature)) = fields.remove("rockspec_sig") {
+    access.authorize(Some(&name), Action::Write)?;
+    let is_new = access.package(&name).await?.is_none();
+    let version = upload::rockspec(access, text, &spec).await?;
+    if let Some(signature) = signature {
         let file = RockFile { name: name.clone(), version: version.version.clone(), key: "rockspec.asc".to_owned() };
         upload::signature(access, &file, signature).await?;
     }
@@ -157,29 +185,38 @@ pub async fn upload_rockspec(access: &Access, request: Request) -> Result<Json<V
 }
 
 /// `upload_rock/<id>`: a rock (`rock_file`) and its signature (`rock_sig`)
-/// for the version `upload` answered with.
+/// for the version `upload` answered with. The rock's file name names its
+/// package, which is authorized before the rock is read.
 pub async fn upload_rock(access: &Access, id: &str, request: Request) -> Result<Json<Value>> {
-    let mut fields = fields(request, MAX_ROCK).await?;
-    let (file_name, content) =
-        fields.remove("rock_file").ok_or_else(|| LuaRocksError::invalid("rock_file is missing"))?;
-    let file_name = file_name.unwrap_or_default();
-    let base = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let Some(File::Rock(file)) =
-        names::parse(base).filter(|f| matches!(f, File::Rock(r) if r.key != "rockspec" && !r.is_signature()))
-    else {
-        return Err(LuaRocksError::invalid(format!("{base:?} is not a rock file name (<name>-<version>.<arch>.rock)")));
-    };
-    access.authorize(Some(&file.name), Action::Write)?;
-    let found = access.version(&file.name, &file.version).await?;
-    let matches = found.as_ref().is_some_and(|(_, v)| id.parse::<u32>().ok() == Some(version_number(v)));
-    if !matches {
-        return Err(LuaRocksError::new(axum::http::StatusCode::NOT_FOUND, "invalid version"));
-    }
-    upload::rock(access, &file, content).await?;
-    if let Some((_, signature)) = fields.remove("rock_sig") {
-        if signature.len() > MAX_SIGNATURE {
-            return Err(LuaRocksError::invalid("rock_sig is too large"));
+    let _slot = upload::slot(access)?;
+    let mut multipart = multipart(request).await?;
+    let (mut rock, mut signature) = (None, None);
+    while let Some(field) = next_field(&mut multipart).await? {
+        match field.name().unwrap_or_default() {
+            "rock_file" if rock.is_none() => {
+                let file_name = field.file_name().unwrap_or_default();
+                let base = file_name.rsplit(['/', '\\']).next().unwrap_or_default();
+                let Some(File::Rock(file)) = names::parse(base)
+                    .filter(|f| matches!(f, File::Rock(r) if r.key != "rockspec" && !r.is_signature()))
+                else {
+                    return Err(LuaRocksError::invalid(format!(
+                        "{base:?} is not a rock file name (<name>-<version>.<arch>.rock)"
+                    )));
+                };
+                access.authorize(Some(&file.name), Action::Write)?;
+                let found = access.version(&file.name, &file.version).await?;
+                if !found.as_ref().is_some_and(|(_, v)| id.parse::<u32>().ok() == Some(version_number(v))) {
+                    return Err(LuaRocksError::new(StatusCode::NOT_FOUND, "invalid version"));
+                }
+                rock = Some((file, read_capped(field, MAX_ROCK).await?));
+            }
+            "rock_sig" if signature.is_none() => signature = Some(read_capped(field, MAX_SIGNATURE).await?),
+            other => return Err(unexpected(other)),
         }
+    }
+    let (file, content) = rock.ok_or_else(|| LuaRocksError::invalid("rock_file is missing"))?;
+    upload::rock(access, &file, content).await?;
+    if let Some(signature) = signature {
         let sig = RockFile { key: format!("{}.asc", file.key), ..file.clone() };
         upload::signature(access, &sig, signature).await?;
     }
