@@ -20,6 +20,10 @@ pub struct ReleasePath {
     version: String,
 }
 
+/// The largest yank request body, and the longest reason, in characters.
+const MAX_YANK_BODY: usize = 4096;
+const MAX_REASON: usize = 1000;
+
 #[derive(Default, Deserialize)]
 struct YankRequest {
     reason: Option<String>,
@@ -43,12 +47,18 @@ async fn files(
 /// `POST /projects/{project}/{version}/yank`, with an optional JSON body
 /// `{"reason": "..."}` that clients show when they install it anyway.
 pub async fn yank(access: Access, Path(path): Path<ReleasePath>, body: Bytes) -> Result<Json<Value>> {
+    if body.len() > MAX_YANK_BODY {
+        return Err(PypiError::invalid(format!("a yank request is at most {MAX_YANK_BODY} bytes")));
+    }
     let request: YankRequest = match body.is_empty() {
         true => YankRequest::default(),
         false => serde_json::from_slice(&body)
             .map_err(|err| PypiError::invalid(format!("expected {{\"reason\": \"...\"}}: {err}")))?,
     };
     let reason = request.reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty());
+    if reason.as_ref().is_some_and(|r| r.chars().count() > MAX_REASON) {
+        return Err(PypiError::invalid(format!("a yank reason is at most {MAX_REASON} characters")));
+    }
     set_yanked(&access, &path, reason, true).await
 }
 

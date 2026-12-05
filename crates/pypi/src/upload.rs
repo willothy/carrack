@@ -31,9 +31,13 @@ use crate::{
 
 /// The largest file Carrack takes. PyPI's default is 100 MB, raised per
 /// project for large wheels.
-const MAX_FILE: u64 = 1 << 30;
+pub(crate) const MAX_FILE: u64 = 1 << 30;
 /// The largest form field other than the file.
 const MAX_FIELD: usize = 1 << 20;
+/// The most form fields other than the file, and their largest total size.
+/// twine sends about twenty, plus one per classifier and dependency.
+const MAX_FIELDS: usize = 256;
+const MAX_FIELDS_SIZE: usize = 2 << 20;
 
 /// Reads a form field into memory, refusing one larger than `limit`.
 async fn read_field(field: &mut Field<'_>, limit: usize) -> Result<Bytes> {
@@ -86,6 +90,12 @@ impl Upload {
         access.authorize(Some(&project), Action::Write)?;
 
         let parsed = Filename::parse(filename, &project).map_err(PypiError::invalid)?;
+        if parsed.kind == Kind::Sdist && filename != names::sdist_filename(&project, &parsed.version) {
+            return Err(PypiError::invalid(format!(
+                "sdists must be named {} (PEP 625: the normalized name and version, and .tar.gz), not {filename}",
+                names::sdist_filename(&project, &version)
+            )));
+        }
         if parsed.version != version {
             return Err(PypiError::invalid(format!(
                 "the version in {filename} ({}) is not the upload's version {version_text}",
@@ -156,13 +166,18 @@ async fn store(access: &Access, field: &mut Field<'_>, sha256: Option<&str>) -> 
 }
 
 pub async fn upload(access: Access, multipart: std::result::Result<Multipart, MultipartRejection>) -> Result<Response> {
+    // Refuses before reading the upload or taking a slot: anonymous callers
+    // and pull-through caches upload nothing.
+    if access.ctx.principal.token().is_none() {
+        return Err(PypiError::unauthorized());
+    }
     if access.registry.upstream.is_some() {
-        // Refuses before reading the upload: pull-through caches take none.
         access.authorize(None, Action::Write)?;
     }
     let mut multipart = multipart.map_err(|err| PypiError::invalid(err.body_text()))?;
     let _slot = access.carrack.uploads.try_acquire(RegistryFormat::Pypi).ok_or_else(PypiError::uploads_busy)?;
     let mut form: HashMap<String, String> = HashMap::new();
+    let (mut fields, mut fields_size) = (0, 0);
     let mut stored: Option<(Upload, Digest, u64)> = None;
     while let Some(mut field) = multipart.next_field().await.map_err(|err| PypiError::invalid(err.body_text()))? {
         let key = field.name().unwrap_or_default().to_owned();
@@ -179,12 +194,39 @@ pub async fn upload(access: Access, multipart: std::result::Result<Multipart, Mu
             stored = Some((upload, digest, size));
             continue;
         }
-        let value = read_field(&mut field, MAX_FIELD).await?;
+        fields += 1;
+        if fields > MAX_FIELDS {
+            return Err(PypiError::invalid(format!("an upload has at most {MAX_FIELDS} form fields besides the file")));
+        }
+        let value =
+            read_field(&mut field, MAX_FIELD.min(MAX_FIELDS_SIZE - fields_size)).await.map_err(
+                |err| match fields_size + MAX_FIELD > MAX_FIELDS_SIZE {
+                    true => PypiError::invalid(format!(
+                        "an upload's form fields besides the file are limited to {} MiB in all",
+                        MAX_FIELDS_SIZE >> 20
+                    )),
+                    false => err,
+                },
+            )?;
+        fields_size += value.len();
         let value = String::from_utf8(value.to_vec())
             .map_err(|_| PypiError::invalid(format!("the {key} field is not UTF-8")))?;
+        if key == "name" && !form.contains_key("name") {
+            // Checks the grant as soon as the project is known, before any
+            // other field or the file is read.
+            names::validate(value.trim())?;
+            access.authorize(Some(&names::normalize(value.trim())), Action::Write)?;
+        }
         form.entry(key).or_insert(value);
     }
     let (upload, digest, size) = stored.ok_or_else(|| PypiError::invalid("the upload has no content field"))?;
+    // A digest sent after the file is checked now; the unlinked blob is collected.
+    if let Some(expected) = form.get("sha256_digest").filter(|e| !e.eq_ignore_ascii_case(digest.hex())) {
+        return Err(PypiError::invalid(format!(
+            "the file's sha256 is {}, not the sha256_digest {expected} the upload sent",
+            digest.hex()
+        )));
+    }
     provenance::accept(form.get("attestations").map(String::as_str))?;
     publish(&access, &form, upload, digest, size).await
 }
