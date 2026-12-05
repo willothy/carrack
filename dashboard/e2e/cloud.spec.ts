@@ -69,8 +69,8 @@ test.describe('hosted', () => {
     await page.getByRole('link', { name: /Acme Inc\./ }).click()
     await expect(page).toHaveURL(`${hosted}/acme`)
     await expect(page.getByRole('heading', { name: 'Registries', exact: true })).toBeVisible()
-    // Company single sign-on and SSO enforcement live on the org's SSO page.
-    await expect(page.getByRole('link', { name: 'Single sign-on' })).toHaveAttribute('href', '/acme/sso')
+    // Company single sign-on and SSO enforcement live on the org's SSO page, reached from Security.
+    await expect(page.getByRole('link', { name: 'Security', exact: true })).toHaveAttribute('href', '/acme/security')
 
     const requests: string[] = []
     page.on('request', (r) => r.isNavigationRequest() && requests.push(r.url()))
