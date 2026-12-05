@@ -771,3 +771,39 @@ async fn readyz_checks_the_database() {
     let response = cloud.http.get(format!("{}/readyz", cloud.url)).send().await.unwrap();
     assert_eq!((response.status(), response.text().await.unwrap().as_str()), (StatusCode::OK, "ready"));
 }
+
+/// Someone signed in through the cloud has one avatar: the server's
+/// `avatar_seed` for them is the seed the cloud's pages draw, and the API
+/// never shows the cloud subject it comes from.
+#[tokio::test]
+async fn the_server_and_the_cloud_seed_the_same_avatar() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+
+    let page = ada.get(&format!("{}/", cloud.url)).await.text().await.unwrap();
+    let drawn = page.split(r#"data-blobatar=""#).nth(1).and_then(|rest| rest.split('"').next()).expect(&page);
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["user"]["avatar_seed"], drawn, "{me}");
+
+    let user_id = me["user"]["id"].as_str().unwrap().to_owned();
+    let issuer = mode.client().unwrap().issuer;
+    let subjects = server.gantry.meta.identity_subjects(&issuer, std::slice::from_ref(&user_id)).await.unwrap();
+    let subject = &subjects[0].1;
+    assert_ne!(drawn, subject);
+    let users = server.admin(Method::GET, "/api/v1/users", None).await;
+    let listed = users.as_array().unwrap().iter().find(|u| u["id"] == user_id.as_str()).unwrap();
+    assert_eq!(listed["avatar_seed"], drawn);
+    let detail = server.admin(Method::GET, &format!("/api/v1/users/{user_id}"), None).await;
+    assert_eq!(detail["avatar_seed"], drawn);
+    for body in [me.to_string(), users.to_string(), detail.to_string()] {
+        assert!(!body.contains(subject.as_str()), "{body}");
+    }
+    // A user with no cloud identity, like the bootstrap admin, is seeded by their id.
+    let (_, admin) = server.call(Method::GET, "/api/v1/me", &server.admin.clone(), None).await;
+    if let Some(admin) = admin.get("user") {
+        assert_eq!(admin["avatar_seed"], admin["id"]);
+    }
+}

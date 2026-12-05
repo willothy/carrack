@@ -7,6 +7,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
+use gantry_core::identity::avatar_seed;
 use gantry_oidc::random_secret;
 
 /// Escapes text for HTML content and attribute values.
@@ -88,6 +89,9 @@ input {
 .alert { border: 1px solid var(--destructive); color: var(--destructive); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin: 0; }
 .codes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem 1rem; margin: 0; padding: 0.75rem; list-style: none; font: 13px/1.6 'Geist Mono Variable', ui-monospace, monospace; background: var(--muted); border-radius: var(--radius); }
 [hidden] { display: none !important; }
+.who { display: flex; align-items: center; justify-content: center; gap: 0.5rem; margin: 0; color: var(--muted-foreground); }
+.avatar { display: inline-flex; width: 28px; height: 28px; flex: none; }
+.avatar img { display: block; }
 .note { border: 1px solid var(--border); background: var(--card); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin: 0; text-align: center; color: var(--muted-foreground); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 "#;
@@ -112,6 +116,33 @@ function showError(message) {
 "#;
 
 const MARK: &str = r#"<svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M6 18V8.5L12 5l6 3.5V18M9 18v-6h6v6" fill="none" stroke="var(--background)" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
+
+/// blobatar's core, served at `BLOBATAR_PATH` for the pages' avatars (see
+/// `identity`). The dashboard renders the same library from the same ids.
+const BLOBATAR_JS: &str = include_str!("../assets/blobatar.js");
+pub const BLOBATAR_PATH: &str = "/assets/blobatar-2.7.0.js";
+
+/// `GET BLOBATAR_PATH`.
+pub async fn blobatar_js() -> Response {
+    let mut response = BLOBATAR_JS.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    response
+}
+
+/// The avatar of the cloud user `user_id`: a blobatar seeded like on every
+/// server linked to the cloud (`gantry_core::identity::avatar_seed` of the
+/// subject, which is the user id), drawn by a module script the page adds.
+pub fn avatar(user_id: &str) -> String {
+    format!(r#"<span class="avatar" data-blobatar="{}" aria-hidden="true"></span>"#, avatar_seed(user_id))
+}
+
+/// Who a page is for: their avatar and email.
+pub fn identity(user_id: &str, email: &str) -> String {
+    format!(r#"<p class="who">{}<span>{}</span></p>"#, avatar(user_id), escape(email))
+}
 
 /// A whole page: `heading` over `body` (trusted HTML), whose forms post
 /// only to the cloud itself.
@@ -146,6 +177,7 @@ pub fn scripted(
     form_targets: &[String],
 ) -> Response {
     let nonce = random_secret();
+    let avatars = body.contains("data-blobatar");
     let subtitle = subtitle.map(|s| format!(r#"<p class="sub">{}</p>"#, escape(s))).unwrap_or_default();
     let html = format!(
         r#"<!doctype html>
@@ -162,15 +194,33 @@ pub fn scripted(
 <header>{MARK}<div><h1>{heading}</h1>{subtitle}</div></header>
 {body}
 </main>
-{script}
+{script}{avatars}
 </body>
 </html>"#,
         title = escape(title),
         heading = escape(heading),
         script = script.map(|js| format!(r#"<script nonce="{nonce}">{WEBAUTHN_JS}{js}</script>"#)).unwrap_or_default(),
+        avatars = if avatars {
+            format!(
+                r#"<script type="module" nonce="{nonce}">import {{ blobatar }} from '{BLOBATAR_PATH}';
+for (const el of document.querySelectorAll('[data-blobatar]')) {{
+  const img = new Image(28, 28);
+  img.alt = '';
+  img.src = 'data:image/svg+xml,' + encodeURIComponent(blobatar(el.dataset.blobatar));
+  el.append(img);
+}}</script>"#
+            )
+        } else {
+            String::new()
+        },
     );
-    let scripts =
-        if script.is_some() { format!("script-src 'nonce-{nonce}'; connect-src 'self'; ") } else { String::new() };
+    // The avatars' module imports blobatar from the cloud itself.
+    let scripts = match (script.is_some(), avatars) {
+        (false, false) => String::new(),
+        (true, false) => format!("script-src 'nonce-{nonce}'; connect-src 'self'; "),
+        (false, true) => format!("script-src 'nonce-{nonce}' 'self'; "),
+        (true, true) => format!("script-src 'nonce-{nonce}' 'self'; connect-src 'self'; "),
+    };
     let targets: String = form_targets.iter().map(|origin| format!(" {origin}")).collect();
     let csp = format!(
         "default-src 'none'; {scripts}style-src 'nonce-{nonce}'; img-src 'self' data:; form-action 'self'{targets}; \
