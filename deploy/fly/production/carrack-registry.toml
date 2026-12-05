@@ -1,45 +1,48 @@
-# The hosted Gantry registry in production: https://registry.gantry.willothy.dev, app gantry-registry in the personal
-# org. Cloud mode (every org signs in through Gantry Cloud), metadata in Fly Managed Postgres, blobs in the Tigris bucket
+# The hosted Carrack registry in production: https://registry.carrack.dev, app gantry-registry in the personal
+# org. Cloud mode (every org signs in through Carrack Cloud), metadata in Fly Managed Postgres, blobs in the Tigris bucket
 # gantry-registry, downloads redirected to presigned Tigris URLs. Runbook: docs/operations/cloud-production.md.
-#   fly deploy -c deploy/fly/production/gantry-registry.toml
-# It builds the Dockerfile's gantry target on Fly's remote builder; once a release is published, replace [build]
-# with `image = "ghcr.io/willothy/gantry:<version>"`.
+#   fly deploy -c deploy/fly/production/carrack-registry.toml
+# It builds the Dockerfile's carrack target on Fly's remote builder; once a release is published, replace [build]
+# with `image = "ghcr.io/willothy/carrack:<version>"`.
+# Fly app, Postgres cluster, and bucket names keep their Gantry names: Fly cannot rename apps.
+# docs/operations/cloud-production.md maps them.
 
 app = "gantry-registry"
 primary_region = "iad"
 kill_signal = "SIGTERM"
-# GANTRY_SHUTDOWN_DELAY plus GANTRY_SHUTDOWN_TIMEOUT (30s), with room to spare.
+# CARRACK_SHUTDOWN_DELAY plus CARRACK_SHUTDOWN_TIMEOUT (30s), with room to spare.
 kill_timeout = 50
 
 [build]
   dockerfile = "../../../Dockerfile"
-  build-target = "gantry"
+  build-target = "carrack"
 
 [env]
-  GANTRY_LISTEN = "0.0.0.0:8080"
-  # In Docker auth challenges, npm tarball URLs, and the cargo index: clients must reach Gantry at exactly this URL.
-  GANTRY_PUBLIC_URL = "https://registry.gantry.willothy.dev"
+  CARRACK_LISTEN = "0.0.0.0:8080"
+  # In Docker auth challenges, npm tarball URLs, and the cargo index: clients must reach Carrack at exactly this URL.
+  CARRACK_PUBLIC_URL = "https://registry.carrack.dev"
   # Client addresses from the header Fly's proxy sets (the default on Fly; X-Forwarded-For can be spoofed).
-  GANTRY_CLIENT_IP_HEADER = "fly-client-ip"
-  GANTRY_LOG_JSON = "true"
-  GANTRY_DASHBOARD_ORIGINS = "https://console.gantry.willothy.dev"
+  CARRACK_CLIENT_IP_HEADER = "fly-client-ip"
+  CARRACK_LOG_JSON = "true"
+  CARRACK_DASHBOARD_ORIGINS = "https://console.carrack.dev"
   # On SIGTERM, fail /readyz for 10s so Fly's proxy stops routing here before the listener closes.
-  GANTRY_SHUTDOWN_DELAY = "10s"
-  # The hosted server: signs in through Gantry Cloud with static client credentials; any signed-in user may create
+  CARRACK_SHUTDOWN_DELAY = "10s"
+  # The hosted server: signs in through Carrack Cloud with static client credentials; any signed-in user may create
   # an org.
-  GANTRY_CLOUD_URL = "https://auth.gantry.willothy.dev"
-  GANTRY_CLOUD_PRIMARY = "true"
-  GANTRY_CLOUD_CLIENT_ID = "gantry-hosted"
+  CARRACK_CLOUD_URL = "https://auth.carrack.dev"
+  CARRACK_CLOUD_PRIMARY = "true"
+  # Historical: the hosted server's OAuth client id, stored in the cloud's database.
+  CARRACK_CLOUD_CLIENT_ID = "gantry-hosted"
   # Blobs in the Tigris bucket gantry-registry: `fly storage create` set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
   # AWS_ENDPOINT_URL_S3, AWS_REGION, and BUCKET_NAME as Fly secrets.
-  GANTRY_STORAGE_URL = "s3://gantry-registry"
+  CARRACK_STORAGE_URL = "s3://gantry-registry"
   # Blob, tarball, and .crate downloads answer 307 to a presigned Tigris URL, served from Tigris's edge.
-  GANTRY_STORAGE_REDIRECTS = "on"
+  CARRACK_STORAGE_REDIRECTS = "on"
   # Prometheus metrics on a listener of their own, scraped by Fly ([metrics] below) and never public.
-  GANTRY_METRICS_LISTEN = "0.0.0.0:9091"
-  # GANTRY_DATABASE_URL is a plain Fly secret, set by `fly mpg attach`.
-  GANTRY_ENCRYPTION_KEYS_FILE = "/run/secrets/encryption-keys"
-  GANTRY_CLOUD_CLIENT_SECRET_FILE = "/run/secrets/cloud-client-secret"
+  CARRACK_METRICS_LISTEN = "0.0.0.0:9091"
+  # CARRACK_DATABASE_URL is a plain Fly secret, set by `fly mpg attach`.
+  CARRACK_ENCRYPTION_KEYS_FILE = "/run/secrets/encryption-keys"
+  CARRACK_CLOUD_CLIENT_SECRET_FILE = "/run/secrets/cloud-client-secret"
 
 # Each file's source is a Fly secret holding the value base64-encoded.
 [[files]]
@@ -67,7 +70,7 @@ kill_timeout = 50
     hard_limit = 400
 
   # Fly routes only to machines that pass: /readyz checks Postgres, the bucket, and that the server signed in to
-  # Gantry Cloud, and fails while draining.
+  # Carrack Cloud, and fails while draining.
   [[http_service.checks]]
     method = "GET"
     path = "/readyz"

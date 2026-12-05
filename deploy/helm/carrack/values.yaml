@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/willothy/gantry
+  repository: ghcr.io/willothy/carrack
   # Defaults to the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
@@ -37,8 +37,8 @@ storage:
   url: ""
   # Answer blob downloads (OCI blobs, npm tarballs, .crate files) with a 307 to a short-lived presigned URL, so
   # clients fetch the bytes from the bucket and no pod carries blob bandwidth. Turn it on when clients can reach the
-  # bucket (S3, GCS, Azure, R2, or a CDN in front of it) on a host name other than Gantry's; leave it off for a bucket
-  # only the cluster can reach, or local storage (Gantry refuses to start with that).
+  # bucket (S3, GCS, Azure, R2, or a CDN in front of it) on a host name other than Carrack's; leave it off for a bucket
+  # only the cluster can reach, or local storage (Carrack refuses to start with that).
   redirects: false
   # How long a presigned URL stays valid (1s to 7d).
   redirectTtl: 5m
@@ -46,7 +46,7 @@ storage:
   # query with the bucket endpoint's Host header (CloudFront does for an S3 origin).
   publicBaseUrl: ""
 
-# The URL clients reach Gantry at. Defaults to the first ingress host (https when it has TLS).
+# The URL clients reach Carrack at. Defaults to the first ingress host (https when it has TLS).
 publicUrl: ""
 defaultOrg: ""
 dashboardOrigins: []
@@ -58,43 +58,43 @@ gc:
   grace: 24h
   uploadTtl: 24h
 
-# An existing Secret holding Gantry's secrets; the chart never creates one. Its keys are mounted as files under
-# /run/secrets/gantry and passed with Gantry's _FILE variables, so a rotated value (a Secret update, External Secrets,
+# An existing Secret holding Carrack's secrets; the chart never creates one. Its keys are mounted as files under
+# /run/secrets/carrack and passed with Carrack's _FILE variables, so a rotated value (a Secret update, External Secrets,
 # Vault) is picked up without a restart. Set a key to "" to leave that setting out. For example:
-#   kubectl create secret generic gantry --from-literal=encryption-key="$(openssl rand -base64 32)"
+#   kubectl create secret generic carrack --from-literal=encryption-key="$(openssl rand -base64 32)"
 secret:
   name: ""
   keys:
-    # GANTRY_ENCRYPTION_KEY: seals IdP client secrets and upstream passwords. Not needed with encryption.kmsKeys.
+    # CARRACK_ENCRYPTION_KEY: seals IdP client secrets and upstream passwords. Not needed with encryption.kmsKeys.
     encryptionKey: encryption-key
-    # GANTRY_BOOTSTRAP_TOKEN, for automation. Off by default: a new server logs a one-time setup token instead
+    # CARRACK_BOOTSTRAP_TOKEN, for automation. Off by default: a new server logs a one-time setup token instead
     # (see NOTES after install).
     bootstrapToken: ""
-    # postgres: the whole GANTRY_DATABASE_URL, used when metadata.databaseUrl is empty.
+    # postgres: the whole CARRACK_DATABASE_URL, used when metadata.databaseUrl is empty.
     databaseUrl: database-url
     # postgres: the password for metadata.databaseUrl.
     databasePassword: database-password
-    # tursoCloud: GANTRY_TURSO_AUTH_TOKEN.
+    # tursoCloud: CARRACK_TURSO_AUTH_TOKEN.
     tursoAuthToken: turso-auth-token
 # With secret.keys.bootstrapToken: when the bootstrap token stops working, as 24h or an RFC 3339 time.
 bootstrapTokenExpires: ""
 
-# Envelope encryption: a KMS wraps the data key that seals stored secrets, and Gantry reaches the KMS with the pod's
+# Envelope encryption: a KMS wraps the data key that seals stored secrets, and Carrack reaches the KMS with the pod's
 # identity, so nothing long-lived is stored in Kubernetes (docs/secrets.md#envelope-encryption).
-#   AWS KMS with IRSA:  kmsKeys: ["awskms:alias/gantry"], and serviceAccount.create with the annotation
+#   AWS KMS with IRSA:  kmsKeys: ["awskms:alias/carrack"], and serviceAccount.create with the annotation
 #                       eks.amazonaws.com/role-arn: <a role allowed kms:Encrypt and kms:Decrypt on the key>.
 #                       EKS Pod Identity needs only the association.
-#   Vault transit:      kmsKeys: ["vault:gantry"], vault.address, and vault.kubernetesRole for Kubernetes auth with
+#   Vault transit:      kmsKeys: ["vault:carrack"], vault.address, and vault.kubernetesRole for Kubernetes auth with
 #                       the pod's service account token.
-# Keep secret.keys.encryptionKey while moving to a KMS until `gantry keys rotate` has run, then set it to "".
+# Keep secret.keys.encryptionKey while moving to a KMS until `carrack keys rotate` has run, then set it to "".
 encryption:
   kmsKeys: []
-  # GANTRY_KMS_ENDPOINT, for an AWS KMS endpoint other than the default (or the Vault address).
+  # CARRACK_KMS_ENDPOINT, for an AWS KMS endpoint other than the default (or the Vault address).
   kmsEndpoint: ""
   vault:
     address: ""
     kubernetesRole: ""
-    # Where Vault's Kubernetes auth method is mounted; Gantry's default is "kubernetes".
+    # Where Vault's Kubernetes auth method is mounted; Carrack's default is "kubernetes".
     kubernetesMount: ""
 
 extraEnv: []
@@ -147,7 +147,7 @@ securityContext:
   capabilities:
     drop: [ALL]
 
-# A restore from the bucket log or Turso Cloud runs before Gantry listens; the startup probe allows it 10 minutes.
+# A restore from the bucket log or Turso Cloud runs before Carrack listens; the startup probe allows it 10 minutes.
 startupProbe:
   httpGet: { path: /healthz, port: http }
   periodSeconds: 5
@@ -161,19 +161,19 @@ readinessProbe:
   periodSeconds: 5
   failureThreshold: 2
 
-# Gantry finishes requests in flight within 30 seconds of SIGTERM.
+# Carrack finishes requests in flight within 30 seconds of SIGTERM.
 terminationGracePeriodSeconds: 40
 
 nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# The web dashboard, off by default. When enabled, it is pointed at this Gantry (GANTRY_API_URL is publicUrl) and
-# Gantry allows its origin for CORS and SSO redirects (GANTRY_DASHBOARD_ORIGINS), so nothing else needs wiring.
+# The web dashboard, off by default. When enabled, it is pointed at this Carrack (CARRACK_API_URL is publicUrl) and
+# Carrack allows its origin for CORS and SSO redirects (CARRACK_DASHBOARD_ORIGINS), so nothing else needs wiring.
 dashboard:
   enabled: false
   image:
-    repository: ghcr.io/willothy/gantry-dashboard
+    repository: ghcr.io/willothy/carrack-dashboard
     # Defaults to the chart's appVersion.
     tag: ""
     pullPolicy: IfNotPresent
@@ -184,7 +184,7 @@ dashboard:
   publicUrl: ""
   ingress:
     # With ingress.enabled: a host of its own (dashboard.example.com), or empty to serve the dashboard at / on the
-    # registry's hosts while Gantry keeps /v2, /api, /auth, /npm, /cargo, /cloud, /setup, and /healthz.
+    # registry's hosts while Carrack keeps /v2, /api, /auth, /npm, /cargo, /cloud, /setup, and /healthz.
     host: ""
     tls: []
     #  - secretName: dashboard-tls

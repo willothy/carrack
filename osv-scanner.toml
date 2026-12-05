@@ -1,9 +1,9 @@
-# Advisories accepted for Gantry's lockfiles, read by OSV-Scanner and OpenSSF Scorecard. Keep in step with the
+# Advisories accepted for Carrack's lockfiles, read by OSV-Scanner and OpenSSF Scorecard. Keep in step with the
 # ignore list in deny.toml, which holds the full reasons.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0253"
-reason = "lru 0.16 only through turso_core 0.8.4's tantivy, pinned with the Rust toolchain; Gantry never calls it"
+reason = "lru 0.16 only through turso_core 0.8.4's tantivy, pinned with the Rust toolchain; Carrack never calls it"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"

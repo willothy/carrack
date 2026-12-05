@@ -52,8 +52,8 @@ jobs:
           DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
-          chart=$(sed -n 's/^version: //p' deploy/helm/gantry/Chart.yaml)
-          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deploy/helm/gantry/Chart.yaml)
+          chart=$(sed -n 's/^version: //p' deploy/helm/carrack/Chart.yaml)
+          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deploy/helm/carrack/Chart.yaml)
           dashboard=$(jq -r .version dashboard/package.json)
           for other in "$chart" "$app" "$dashboard"; do
             if [ "$other" != "$version" ]; then
@@ -85,7 +85,7 @@ jobs:
           name: release-notes
           path: release-notes.md
 
-  # gantry and gantry-cloud images, and the glibc binaries from the same build. Rust cross-compiles on the
+  # carrack and carrack-cloud images, and the glibc binaries from the same build. Rust cross-compiles on the
   # amd64 runner for both platforms, so nothing runs under emulation.
   images:
     needs: prepare
@@ -99,13 +99,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: gantry
+          - image: carrack
             context: .
-            target: gantry
-          - image: gantry-cloud
+            target: carrack
+          - image: carrack-cloud
             context: .
-            target: gantry-cloud
-          - image: gantry-dashboard
+            target: carrack-cloud
+          - image: carrack-dashboard
             context: dashboard
             target: ""
     steps:
@@ -158,7 +158,7 @@ jobs:
           push-to-registry: true
       # The build stage is cached from the image build above, so this only copies the binaries out.
       - name: Linux (glibc) binaries
-        if: matrix.image == 'gantry'
+        if: matrix.image == 'carrack'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
@@ -168,14 +168,14 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=rust
       - name: Package
-        if: matrix.image == 'gantry'
+        if: matrix.image == 'carrack'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          "out/linux_$(dpkg --print-architecture)/gantry" --version
+          "out/linux_$(dpkg --print-architecture)/carrack" --version
           .github/scripts/package.sh "$VERSION" x86_64-unknown-linux-gnu out/linux_amd64 dist
           .github/scripts/package.sh "$VERSION" aarch64-unknown-linux-gnu out/linux_arm64 dist
-      - if: matrix.image == 'gantry'
+      - if: matrix.image == 'carrack'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: binaries-linux-gnu
@@ -202,7 +202,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          "out/$(uname -m)-unknown-linux-musl/gantry" --version
+          "out/$(uname -m)-unknown-linux-musl/carrack" --version
           for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
             .github/scripts/package.sh "$VERSION" "$triple" "out/$triple" dist
           done
@@ -224,12 +224,12 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3  # zizmor: ignore[cache-poisoning]
         with:
           key: release
-      - run: cargo build --release --locked -p gantry-server -p gantry-cloud --target aarch64-apple-darwin
+      - run: cargo build --release --locked -p carrack-server -p carrack-cloud --target aarch64-apple-darwin
       - name: Package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          target/aarch64-apple-darwin/release/gantry --version
+          target/aarch64-apple-darwin/release/carrack --version
           .github/scripts/package.sh "$VERSION" aarch64-apple-darwin \
             target/aarch64-apple-darwin/release dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -252,7 +252,7 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - name: Lint and render every metadata backend
         run: |
-          chart=deploy/helm/gantry
+          chart=deploy/helm/carrack
           helm lint "$chart"
           helm template t "$chart" > /dev/null
           helm template t "$chart" --set metadata.backend=bucketLog --set storage.url=s3://b --set storage.redirects=true > /dev/null
@@ -260,7 +260,7 @@ jobs:
             --set secret.name=s --set metadata.tursoDatabaseUrl=libsql://db.turso.io > /dev/null
           helm template t "$chart" --set metadata.backend=postgres --set storage.url=s3://b --set secret.name=s \
             --set replicaCount=3 --set dashboard.enabled=true --set ingress.enabled=true \
-            --set 'ingress.hosts[0]=registry.example.com' --set 'encryption.kmsKeys[0]=awskms:alias/gantry' > /dev/null
+            --set 'ingress.hosts[0]=registry.example.com' --set 'encryption.kmsKeys[0]=awskms:alias/carrack' > /dev/null
           helm package "$chart" --destination dist
       - name: Push to ghcr.io/${{ github.repository_owner }}/charts
         id: push
@@ -269,7 +269,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          helm push dist/gantry-*.tgz "oci://$IMAGE_PREFIX/charts" 2>&1 | tee push.log
+          helm push dist/carrack-*.tgz "oci://$IMAGE_PREFIX/charts" 2>&1 | tee push.log
           echo "digest=$(sed -n 's/^Digest: //p' push.log)" >> "$GITHUB_OUTPUT"
       - if: needs.prepare.outputs.publish == 'true'
         uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
@@ -277,11 +277,11 @@ jobs:
         if: needs.prepare.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-        run: cosign sign --yes "$IMAGE_PREFIX/charts/gantry@$DIGEST"
+        run: cosign sign --yes "$IMAGE_PREFIX/charts/carrack@$DIGEST"
       - if: needs.prepare.outputs.publish == 'true'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
-          subject-name: ${{ env.IMAGE_PREFIX }}/charts/gantry
+          subject-name: ${{ env.IMAGE_PREFIX }}/charts/carrack
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -318,7 +318,7 @@ jobs:
         with:
           path: .
           format: spdx-json
-          output-file: dist/gantry-${{ needs.prepare.outputs.version }}.spdx.json
+          output-file: dist/carrack-${{ needs.prepare.outputs.version }}.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - if: needs.prepare.outputs.publish == 'true'
@@ -335,14 +335,14 @@ jobs:
         uses: actions/attest-sbom@bd218ad0dbcb3e146bd073d1d9c6d78e08aa8a0b # v2.4.0
         with:
           subject-path: dist/*.tar.gz
-          sbom-path: dist/gantry-${{ needs.prepare.outputs.version }}.spdx.json
+          sbom-path: dist/carrack-${{ needs.prepare.outputs.version }}.spdx.json
       - name: Publish the GitHub release
         if: needs.prepare.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          flags=(--verify-tag --title "Gantry $GITHUB_REF_NAME" --notes-file release-notes.md)
+          flags=(--verify-tag --title "Carrack $GITHUB_REF_NAME" --notes-file release-notes.md)
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
       - name: Keep the would-be release (dry run)

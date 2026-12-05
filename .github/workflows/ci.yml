@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  POSTGRES_URL: postgres://gantry:gantry@localhost:5432/gantry
+  POSTGRES_URL: postgres://carrack:carrack@localhost:5432/carrack
 
 jobs:
   # What a pull request touches, so it runs only the jobs that depend on it. Everything else (pushes to main) skips
@@ -60,13 +60,13 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: gantry
-          POSTGRES_PASSWORD: gantry
-          POSTGRES_DB: gantry
+          POSTGRES_USER: carrack
+          POSTGRES_PASSWORD: carrack
+          POSTGRES_DB: carrack
           POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
+          --health-cmd "pg_isready -U carrack" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -77,9 +77,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: cargo test (metadata suite, server, and cloud on Postgres)
-        run: cargo test -p gantry-meta-tests -p gantry-server -p gantry-cloud
+        run: cargo test -p carrack-meta-tests -p carrack-server -p carrack-cloud
         env:
-          GANTRY_TEST_POSTGRES_URL: ${{ env.POSTGRES_URL }}
+          CARRACK_TEST_POSTGRES_URL: ${{ env.POSTGRES_URL }}
       - name: Start a Turso sync server
         run: |
           curl -sSfL https://github.com/tursodatabase/turso/releases/download/v0.8.4/turso_cli-x86_64-unknown-linux-gnu.tar.xz \
@@ -87,9 +87,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/sync"
           "$RUNNER_TEMP/turso_cli-x86_64-unknown-linux-gnu/tursodb" --sync-server 127.0.0.1:8081 --sync-dir "$RUNNER_TEMP/sync" &
       - name: cargo test (metadata suite on synced Turso)
-        run: cargo test -p gantry-meta-tests --test turso_sync
+        run: cargo test -p carrack-meta-tests --test turso_sync
         env:
-          GANTRY_TEST_TURSO_SYNC_URL: http://127.0.0.1:8081
+          CARRACK_TEST_TURSO_SYNC_URL: http://127.0.0.1:8081
 
   # The bucket change log against S3 semantics: MinIO's conditional writes
   # behave like S3's, so fencing is tested for real. Service containers cannot
@@ -99,12 +99,12 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      GANTRY_TEST_S3_URL: s3://gantry-test
+      CARRACK_TEST_S3_URL: s3://carrack-test
       AWS_ENDPOINT: http://127.0.0.1:9121
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: gantry
-      AWS_SECRET_ACCESS_KEY: gantrygantry
+      AWS_ACCESS_KEY_ID: carrack
+      AWS_SECRET_ACCESS_KEY: carrackcarrack
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -113,23 +113,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Start MinIO
         run: |
-          docker run -d --name minio -p 9121:9000 -e MINIO_ROOT_USER=gantry -e MINIO_ROOT_PASSWORD=gantrygantry \
+          docker run -d --name minio -p 9121:9000 -e MINIO_ROOT_USER=carrack -e MINIO_ROOT_PASSWORD=carrackcarrack \
             cgr.dev/chainguard/minio:latest server /tmp/data
           for _ in $(seq 60); do curl -sf http://127.0.0.1:9121/minio/health/live && break; sleep 1; done
-          curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user gantry:gantrygantry -X PUT http://127.0.0.1:9121/gantry-test
+          curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user carrack:carrackcarrack -X PUT http://127.0.0.1:9121/carrack-test
       - name: cargo test (suite and durability scenarios on MinIO)
-        run: cargo test -p gantry-meta-tests --test turso_s3 --test bucket_log
+        run: cargo test -p carrack-meta-tests --test turso_s3 --test bucket_log
       - name: cargo test (server on a bucket-logged store)
-        run: cargo test -p gantry-server
+        run: cargo test -p carrack-server
         env:
-          GANTRY_TEST_BUCKET_LOG: "1"
-      - run: cargo build -p gantry-server
+          CARRACK_TEST_BUCKET_LOG: "1"
+      - run: cargo build -p carrack-server
       - name: Wipe the data directory and restore (docker, npm, cargo)
         run: scripts/meta-log-e2e.sh
         env:
-          GANTRY_STORAGE_URL: s3://gantry-test/e2e
+          CARRACK_STORAGE_URL: s3://carrack-test/e2e
 
-  # gantry-cloud, a hosted and a linked registry server, docker, and npm.
+  # carrack-cloud, a hosted and a linked registry server, docker, and npm.
   cloud-e2e:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -140,7 +140,7 @@ jobs:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build -p gantry-server -p gantry-cloud
+      - run: cargo build -p carrack-server -p carrack-cloud
       - run: scripts/cloud-e2e.sh
 
   # Webhooks and audit export with docker, npm, and cargo publishes: signed
@@ -156,26 +156,26 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: gantry
-          POSTGRES_PASSWORD: gantry
-          POSTGRES_DB: gantry
+          POSTGRES_USER: carrack
+          POSTGRES_PASSWORD: carrack
+          POSTGRES_DB: carrack
           POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
+          --health-cmd "pg_isready -U carrack" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build -p gantry-server
+      - run: cargo build -p carrack-server
       - if: matrix.meta == 'turso'
         run: scripts/webhooks-e2e.sh
       - if: matrix.meta == 'postgres'
         run: scripts/webhooks-e2e.sh
         env:
-          GANTRY_DATABASE_URL: ${{ env.POSTGRES_URL }}
+          CARRACK_DATABASE_URL: ${{ env.POSTGRES_URL }}
 
   # Downloads redirected to presigned URLs on MinIO: the real clients fetch
   # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
@@ -188,8 +188,8 @@ jobs:
       AWS_ENDPOINT: http://127.0.0.1:9121
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: gantry
-      AWS_SECRET_ACCESS_KEY: gantrygantry
+      AWS_ACCESS_KEY_ID: carrack
+      AWS_SECRET_ACCESS_KEY: carrackcarrack
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -201,20 +201,20 @@ jobs:
           go-version: stable
       - name: Start MinIO
         run: |
-          docker run -d --name minio -p 9121:9000 -e MINIO_ROOT_USER=gantry -e MINIO_ROOT_PASSWORD=gantrygantry \
+          docker run -d --name minio -p 9121:9000 -e MINIO_ROOT_USER=carrack -e MINIO_ROOT_PASSWORD=carrackcarrack \
             cgr.dev/chainguard/minio:latest server /tmp/data
           for _ in $(seq 60); do curl -sf http://127.0.0.1:9121/minio/health/live && break; sleep 1; done
-          curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user gantry:gantrygantry -X PUT http://127.0.0.1:9121/gantry-test
-      - run: cargo build -p gantry-server
+          curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user carrack:carrackcarrack -X PUT http://127.0.0.1:9121/carrack-test
+      - run: cargo build -p carrack-server
       - name: Pull, install, and build through redirects (docker, npm, cargo)
         run: scripts/redirect-e2e.sh
         env:
-          GANTRY_STORAGE_URL: s3://gantry-test/e2e
+          CARRACK_STORAGE_URL: s3://carrack-test/e2e
       - name: OCI conformance with redirects
         run: scripts/oci-conformance.sh
         env:
-          GANTRY_STORAGE_URL: s3://gantry-test/conformance
-          GANTRY_STORAGE_REDIRECTS: "on"
+          CARRACK_STORAGE_URL: s3://carrack-test/conformance
+          CARRACK_STORAGE_REDIRECTS: "on"
 
   oci-conformance:
     needs: changes
@@ -227,13 +227,13 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: gantry
-          POSTGRES_PASSWORD: gantry
-          POSTGRES_DB: gantry
+          POSTGRES_USER: carrack
+          POSTGRES_PASSWORD: carrack
+          POSTGRES_DB: carrack
           POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
+          --health-cmd "pg_isready -U carrack" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -243,17 +243,17 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: stable
-      - run: cargo build -p gantry-server
+      - run: cargo build -p carrack-server
       - if: matrix.meta == 'turso'
         run: scripts/oci-conformance.sh
       - if: matrix.meta == 'postgres'
         run: scripts/oci-conformance.sh
         env:
-          GANTRY_DATABASE_URL: ${{ env.POSTGRES_URL }}
+          CARRACK_DATABASE_URL: ${{ env.POSTGRES_URL }}
       - if: matrix.meta == 'bucket-log'
         run: scripts/oci-conformance.sh
         env:
-          GANTRY_META_LOG: bucket
+          CARRACK_META_LOG: bucket
 
   dashboard:
     needs: changes
@@ -278,7 +278,7 @@ jobs:
       - run: pnpm build
       - run: pnpm build:vercel
 
-  # The dashboard's cloud Playwright project against gantry-cloud, a hosted
+  # The dashboard's cloud Playwright project against carrack-cloud, a hosted
   # server, and a linked one (dashboard/scripts/dev-cloud.sh), so a server
   # change that breaks the cloud dashboard fails here.
   dashboard-cloud-e2e:
@@ -299,7 +299,7 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: dashboard/pnpm-lock.yaml
-      - run: cargo build -p gantry-server -p gantry-cloud
+      - run: cargo build -p carrack-server -p carrack-cloud
       - run: pnpm install --frozen-lockfile
         working-directory: dashboard
       - run: pnpm exec playwright install --with-deps chromium
@@ -307,7 +307,7 @@ jobs:
       - run: pnpm exec playwright test --project=cloud-setup --project=cloud-screenshots --project=cloud
         working-directory: dashboard
         env:
-          GANTRY_E2E: cloud
+          CARRACK_E2E: cloud
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

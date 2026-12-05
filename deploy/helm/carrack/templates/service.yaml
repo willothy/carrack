@@ -1,9 +1,9 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "gantry.fullname" . }}
+  name: {{ include "carrack.fullname" . }}
   labels:
-    {{- include "gantry.labels" . | nindent 4 }}
+    {{- include "carrack.labels" . | nindent 4 }}
   {{- with .Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -15,4 +15,4 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
   selector:
-    {{- include "gantry.selectorLabels" . | nindent 4 }}
+    {{- include "carrack.selectorLabels" . | nindent 4 }}

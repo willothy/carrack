@@ -1,6 +1,6 @@
 # The dashboard on Vercel
 
-Vercel runs the dashboard and nothing else. The registry server (`gantry`) and Gantry Cloud (`gantry-cloud`)
+Vercel runs the dashboard and nothing else. The registry server (`carrack`) and Carrack Cloud (`carrack-cloud`)
 cannot run on Vercel: they are long-running processes that hold connections and run background work (garbage
 collection, uploads, metadata log snapshots), and the embedded metadata store needs a disk. Run them from the
 container images on [Fly.io](../fly/README.md), [Kubernetes](../README.md#kubernetes-helm),
@@ -31,45 +31,45 @@ request time on the server, so changing one needs only a redeploy, not a code ch
 
 | Variable | Value |
 | --- | --- |
-| `GANTRY_API_URL` | The registry's public URL (`https://registry.example.com`), its `GANTRY_PUBLIC_URL` |
+| `CARRACK_API_URL` | The registry's public URL (`https://registry.example.com`), its `CARRACK_PUBLIC_URL` |
 
 The registry must allow the dashboard: add the dashboard's URL (`https://dashboard.example.com`, or the
-`*.vercel.app` URL) to the registry's `GANTRY_DASHBOARD_ORIGINS`. Browsers call the registry directly with the
+`*.vercel.app` URL) to the registry's `CARRACK_DASHBOARD_ORIGINS`. Browsers call the registry directly with the
 signed-in token, and the dashboard's Content Security Policy allows connections to that one URL only, so the
-registry only has to be reachable from users' browsers, not from Vercel. `GANTRY_API_URL` takes precedence over
+registry only has to be reachable from users' browsers, not from Vercel. `CARRACK_API_URL` takes precedence over
 the cloud variables below.
 
-### Gantry Cloud (the hosted dashboard)
+### Carrack Cloud (the hosted dashboard)
 
 | Variable | Value |
 | --- | --- |
-| `GANTRY_CLOUD_URL` | Gantry Cloud (`https://cloud.gantry.dev`) |
-| `GANTRY_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.gantry.dev`), which serves the Gantry-run registry |
-| `GANTRY_CLOUD_TENANT_DOMAIN` | The domain under which linked self-hosted servers get dashboards (`gantry.dev` serves `acme.gantry.dev`) |
-| `GANTRY_SERVER_IMAGE` | Optional: the image the Self-host area's `docker run` command names (default `ghcr.io/willothy/gantry`; set a pinned tag if you like) |
+| `CARRACK_CLOUD_URL` | Carrack Cloud (`https://cloud.carrack.dev`) |
+| `CARRACK_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.carrack.dev`), which serves the Carrack-run registry |
+| `CARRACK_CLOUD_TENANT_DOMAIN` | The domain under which linked self-hosted servers get dashboards (`carrack.dev` serves `acme.carrack.dev`) |
+| `CARRACK_SERVER_IMAGE` | Optional: the image the Self-host area's `docker run` command names (default `ghcr.io/willothy/carrack`; set a pinned tag if you like) |
 
-Gantry Cloud must agree: its `GANTRY_CLOUD_PRIMARY_HOST` and `GANTRY_CLOUD_TENANT_DOMAIN` are the same values.
+Carrack Cloud must agree: its `CARRACK_CLOUD_PRIMARY_HOST` and `CARRACK_CLOUD_TENANT_DOMAIN` are the same values.
 
 ### Domains
 
 - Self-hosted: one domain (`dashboard.example.com`) on the project.
-- Gantry Cloud: the primary host (`app.gantry.dev`) and a wildcard for tenants (`*.gantry.dev`), both on this
+- Carrack Cloud: the primary host (`app.carrack.dev`) and a wildcard for tenants (`*.carrack.dev`), both on this
   project. Vercel issues wildcard certificates only for domains that use Vercel's nameservers, so delegate the
   tenant domain to Vercel (`ns1.vercel-dns.com`, `ns2.vercel-dns.com`), or use a subdomain such as
-  `dash.gantry.dev` delegated on its own, with `GANTRY_CLOUD_TENANT_DOMAIN=dash.gantry.dev`. Unknown tenant
+  `dash.carrack.dev` delegated on its own, with `CARRACK_CLOUD_TENANT_DOMAIN=dash.carrack.dev`. Unknown tenant
   hosts get the dashboard's 404 page.
 
-## Gantry Cloud's own deployment
+## Carrack Cloud's own deployment
 
-The hosted dashboard runs on the Vercel project `gantry-dashboard` (scope `willothy`), connected to the GitHub
-repository with the settings above, `GANTRY_CLOUD_URL=https://auth.gantry.willothy.dev`, and
-`GANTRY_CLOUD_PRIMARY_HOST=console.gantry.willothy.dev`, on the domain `console.gantry.willothy.dev` (a DNS-only CNAME in
+The hosted dashboard runs on the Vercel project `carrack-dashboard` (scope `willothy`), connected to the GitHub
+repository with the settings above, `CARRACK_CLOUD_URL=https://auth.carrack.dev`, and
+`CARRACK_CLOUD_PRIMARY_HOST=console.carrack.dev`, on the domain `console.carrack.dev` (a DNS-only CNAME in
 Cloudflare). No tenant domain is set yet, so linked self-hosted servers get no `<slug>.` dashboards. Pushes to `main`
 deploy to production. `GET /readyz` answers 200 once the cloud's `/v1/primary` lookup succeeds. Operations are in
 [docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
 
 ## The homepage
 
-The public homepage (`site/`, [gantry.willothy.dev](https://gantry.willothy.dev)) is a separate, fully static Vercel
-project, `gantry-site`, with Root Directory `site` and the Astro preset; [site/vercel.json](../../site/vercel.json)
+The public homepage (`site/`, [carrack.dev](https://carrack.dev)) is a separate, fully static Vercel
+project, `carrack-site`, with Root Directory `site` and the Astro preset; [site/vercel.json](../../site/vercel.json)
 holds its settings and headers, and it needs no environment variables. See [site/README.md](../../site/README.md).

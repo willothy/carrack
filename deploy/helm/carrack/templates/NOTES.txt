@@ -1,12 +1,12 @@
-Gantry {{ .Values.image.tag | default .Chart.AppVersion }} with {{ .Values.metadata.backend }} metadata, at {{ include "gantry.publicUrl" . }}.
+Carrack {{ .Values.image.tag | default .Chart.AppVersion }} with {{ .Values.metadata.backend }} metadata, at {{ include "carrack.publicUrl" . }}.
 {{- if .Values.dashboard.enabled }}
-The dashboard is at {{ include "gantry.dashboard.publicUrl" . }}; sign in there with an API token.
+The dashboard is at {{ include "carrack.dashboard.publicUrl" . }}; sign in there with an API token.
 {{- end }}
 {{- if not (and .Values.secret.name .Values.secret.keys.bootstrapToken) }}
 
-On its first start Gantry logs a one-time setup token, valid for an hour:
-  kubectl logs -n {{ .Release.Namespace }} {{ ternary "statefulset" "deployment" (eq .Values.metadata.backend "embedded") }}/{{ include "gantry.fullname" . }} | grep setup_token
-Open {{ include "gantry.publicUrl" . }}/setup, enter it, and keep the instance administrator token it shows.
+On its first start Carrack logs a one-time setup token, valid for an hour:
+  kubectl logs -n {{ .Release.Namespace }} {{ ternary "statefulset" "deployment" (eq .Values.metadata.backend "embedded") }}/{{ include "carrack.fullname" . }} | grep setup_token
+Open {{ include "carrack.publicUrl" . }}/setup, enter it, and keep the instance administrator token it shows.
 {{- end }}
 {{- if not (or .Values.encryption.kmsKeys (and .Values.secret.name .Values.secret.keys.encryptionKey)) }}
 
@@ -15,6 +15,6 @@ up. Set secret.name (with an encryption-key) or encryption.kmsKeys.
 {{- end }}
 {{- if not .Values.ingress.enabled }}
 
-Reach it inside the cluster at http://{{ include "gantry.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.port }}, or locally with
-  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "gantry.fullname" . }} 8080:{{ .Values.service.port }}
+Reach it inside the cluster at http://{{ include "carrack.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.port }}, or locally with
+  kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "carrack.fullname" . }} 8080:{{ .Values.service.port }}
 {{- end }}

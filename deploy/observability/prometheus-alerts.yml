@@ -1,95 +1,95 @@
-# Example alerting rules for Gantry. Thresholds are starting points: tune them to your traffic.
+# Example alerting rules for Carrack. Thresholds are starting points: tune them to your traffic.
 # Load with `rule_files: [prometheus-alerts.yml]`; every series is described in docs/operations.md.
 groups:
-  - name: gantry
+  - name: carrack
     rules:
-      - alert: GantryDown
-        expr: up{job="gantry"} == 0
+      - alert: CarrackDown
+        expr: up{job="carrack"} == 0
         for: 2m
         labels: { severity: critical }
         annotations:
-          summary: "Gantry {{ $labels.instance }} is not answering scrapes"
+          summary: "Carrack {{ $labels.instance }} is not answering scrapes"
 
-      - alert: GantryHighErrorRate
+      - alert: CarrackHighErrorRate
         expr: |
-          sum by (format) (rate(gantry_http_requests_total{status=~"5.."}[5m]))
-            / sum by (format) (rate(gantry_http_requests_total[5m])) > 0.05
-          and sum by (format) (rate(gantry_http_requests_total[5m])) > 0.1
+          sum by (format) (rate(carrack_http_requests_total{status=~"5.."}[5m]))
+            / sum by (format) (rate(carrack_http_requests_total[5m])) > 0.05
+          and sum by (format) (rate(carrack_http_requests_total[5m])) > 0.1
         for: 10m
         labels: { severity: critical }
         annotations:
           summary: "{{ $value | humanizePercentage }} of {{ $labels.format }} requests fail with 5xx"
 
-      - alert: GantrySlowReads
+      - alert: CarrackSlowReads
         expr: |
-          histogram_quantile(0.99, sum by (le, format) (rate(gantry_http_request_duration_seconds_bucket{method=~"GET|HEAD",format=~"oci|npm|cargo"}[10m]))) > 2
+          histogram_quantile(0.99, sum by (le, format) (rate(carrack_http_request_duration_seconds_bucket{method=~"GET|HEAD",format=~"oci|npm|cargo"}[10m]))) > 2
         for: 15m
         labels: { severity: warning }
         annotations:
           summary: "p99 {{ $labels.format }} reads take {{ $value | humanizeDuration }} to start answering"
 
-      - alert: GantryMetadataErrors
-        expr: sum by (instance, backend) (rate(gantry_meta_query_duration_seconds_count{outcome="error"}[5m])) > 0
+      - alert: CarrackMetadataErrors
+        expr: sum by (instance, backend) (rate(carrack_meta_query_duration_seconds_count{outcome="error"}[5m])) > 0
         for: 5m
         labels: { severity: critical }
         annotations:
           summary: "Metadata store ({{ $labels.backend }}) queries are failing on {{ $labels.instance }}"
 
-      - alert: GantryMetadataSlow
+      - alert: CarrackMetadataSlow
         expr: |
-          histogram_quantile(0.99, sum by (le, backend) (rate(gantry_meta_query_duration_seconds_bucket[10m]))) > 0.5
+          histogram_quantile(0.99, sum by (le, backend) (rate(carrack_meta_query_duration_seconds_bucket[10m]))) > 0.5
         for: 15m
         labels: { severity: warning }
         annotations:
           summary: "p99 metadata query latency is {{ $value | humanizeDuration }} ({{ $labels.backend }})"
 
-      - alert: GantryStorageErrors
-        expr: sum by (instance, op) (rate(gantry_storage_operation_duration_seconds_count{outcome="error"}[5m])) > 0.05
+      - alert: CarrackStorageErrors
+        expr: sum by (instance, op) (rate(carrack_storage_operation_duration_seconds_count{outcome="error"}[5m])) > 0.05
         for: 5m
         labels: { severity: critical }
         annotations:
           summary: "Bucket {{ $labels.op }} calls are failing on {{ $labels.instance }}"
 
-      - alert: GantryUploadsSaturated
-        expr: sum by (instance) (rate(gantry_uploads_refused_total[5m])) > 0
+      - alert: CarrackUploadsSaturated
+        expr: sum by (instance) (rate(carrack_uploads_refused_total[5m])) > 0
         for: 15m
         labels: { severity: warning }
         annotations:
-          summary: "{{ $labels.instance }} keeps refusing uploads: every GANTRY_UPLOAD_CONCURRENCY slot is taken"
+          summary: "{{ $labels.instance }} keeps refusing uploads: every CARRACK_UPLOAD_CONCURRENCY slot is taken"
 
-      - alert: GantryAuthFailureSpike
-        expr: sum by (instance) (rate(gantry_rate_limited_total{limit="auth_failures"}[5m])) > 1
+      - alert: CarrackAuthFailureSpike
+        expr: sum by (instance) (rate(carrack_rate_limited_total{limit="auth_failures"}[5m])) > 1
         for: 10m
         labels: { severity: warning }
         annotations:
           summary: "Clients on {{ $labels.instance }} are being refused for repeated failed authentication"
 
-      - alert: GantryUpstreamFailing
+      - alert: CarrackUpstreamFailing
         expr: |
-          sum by (format) (rate(gantry_upstream_request_duration_seconds_count{outcome=~"5xx|error"}[10m]))
-            / sum by (format) (rate(gantry_upstream_request_duration_seconds_count[10m])) > 0.2
+          sum by (format) (rate(carrack_upstream_request_duration_seconds_count{outcome=~"5xx|error"}[10m]))
+            / sum by (format) (rate(carrack_upstream_request_duration_seconds_count[10m])) > 0.2
         for: 15m
         labels: { severity: warning }
         annotations:
           summary: "{{ $value | humanizePercentage }} of {{ $labels.format }} pull-through upstream requests fail"
 
-      - alert: GantryServingStaleCache
-        expr: sum by (format) (rate(gantry_proxy_cache_total{result="stale"}[10m])) > 0
+      - alert: CarrackServingStaleCache
+        expr: sum by (format) (rate(carrack_proxy_cache_total{result="stale"}[10m])) > 0
         for: 30m
         labels: { severity: info }
         annotations:
           summary: "{{ $labels.format }} pull-through caches are serving stale documents: the upstream is unreachable"
 
-      - alert: GantryGarbageCollectionFailed
-        expr: sum by (kind) (increase(gantry_gc_runs_total{status="failed",mode="delete"}[6h])) > 0
+      - alert: CarrackGarbageCollectionFailed
+        expr: sum by (kind) (increase(carrack_gc_runs_total{status="failed",mode="delete"}[6h])) > 0
         labels: { severity: warning }
         annotations:
           summary: "A {{ $labels.kind }} garbage collection run failed; see GET /api/v1/gc/runs"
 
-      # With the default GANTRY_GC_INTERVAL of 1h. A replica that never held the lease has no series, so this
+      # With the default CARRACK_GC_INTERVAL of 1h. A replica that never held the lease has no series, so this
       # looks at the newest success on any replica.
-      - alert: GantryGarbageCollectionStale
-        expr: time() - max(gantry_gc_last_run_timestamp_seconds{kind="full",status="succeeded"}) > 6 * 3600
+      - alert: CarrackGarbageCollectionStale
+        expr: time() - max(carrack_gc_last_run_timestamp_seconds{kind="full",status="succeeded"}) > 6 * 3600
         for: 30m
         labels: { severity: warning }
         annotations:

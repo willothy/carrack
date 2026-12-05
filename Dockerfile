@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1.7
 
-# Gantry and Gantry Cloud as distroless images. Rust runs on the build machine and cross-compiles for the target
+# Carrack and Carrack Cloud as distroless images. Rust runs on the build machine and cross-compiles for the target
 # platform, so a multi-platform build needs no emulation:
 #
-#   docker buildx build --platform linux/amd64,linux/arm64 -t gantry .
-#   docker buildx build --platform linux/amd64,linux/arm64 --target gantry-cloud -t gantry-cloud .
+#   docker buildx build --platform linux/amd64,linux/arm64 -t carrack .
+#   docker buildx build --platform linux/amd64,linux/arm64 --target carrack-cloud -t carrack-cloud .
 #   docker buildx build --platform linux/amd64,linux/arm64 --target binaries --output dist .
 #   docker buildx build --target binaries-musl --output dist .    # static binaries for both architectures
 
@@ -73,12 +73,12 @@ SH
 
 FROM cross AS build
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --locked --recipe-path recipe.json -p gantry-server -p gantry-cloud
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p carrack-server -p carrack-cloud
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo auditable build --release --locked -p gantry-server -p gantry-cloud \
+RUN cargo auditable build --release --locked -p carrack-server -p carrack-cloud \
     && mkdir -p /out /data \
-    && cp "target/$(cat /target-triple)/release/gantry" "target/$(cat /target-triple)/release/gantry-cloud" /out/
+    && cp "target/$(cat /target-triple)/release/carrack" "target/$(cat /target-triple)/release/carrack-cloud" /out/
 
 # The binaries alone, for release archives.
 FROM scratch AS binaries
@@ -95,38 +95,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && 
     && cargo install cargo-zigbuild --locked --version 0.24.1 \
     && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --locked --zigbuild --recipe-path recipe.json -p gantry-server -p gantry-cloud \
+RUN cargo chef cook --release --locked --zigbuild --recipe-path recipe.json -p carrack-server -p carrack-cloud \
     --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo zigbuild --release --locked -p gantry-server -p gantry-cloud \
+RUN cargo zigbuild --release --locked -p carrack-server -p carrack-cloud \
         --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl \
     && for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do \
-        mkdir -p "/out/$triple" && cp "target/$triple/release/gantry" "target/$triple/release/gantry-cloud" "/out/$triple/"; \
+        mkdir -p "/out/$triple" && cp "target/$triple/release/carrack" "target/$triple/release/carrack-cloud" "/out/$triple/"; \
     done
 
 FROM scratch AS binaries-musl
 COPY --from=musl /out/ /
 
-# Gantry Cloud keeps its state in Postgres (GANTRY_CLOUD_DATABASE_URL), so it needs no volume.
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS gantry-cloud
-LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
-      org.opencontainers.image.description="Gantry Cloud: accounts, sign-in, and the tenant registry for Gantry" \
+# Carrack Cloud keeps its state in Postgres (CARRACK_CLOUD_DATABASE_URL), so it needs no volume.
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS carrack-cloud
+LABEL org.opencontainers.image.source=https://github.com/willothy/carrack \
+      org.opencontainers.image.description="Carrack Cloud: accounts, sign-in, and the tenant registry for Carrack" \
       org.opencontainers.image.licenses=Apache-2.0
-COPY --from=build /out/gantry-cloud /usr/local/bin/gantry-cloud
-ENV GANTRY_CLOUD_LISTEN=0.0.0.0:8080
+COPY --from=build /out/carrack-cloud /usr/local/bin/carrack-cloud
+ENV CARRACK_CLOUD_LISTEN=0.0.0.0:8080
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/gantry-cloud"]
+ENTRYPOINT ["/usr/local/bin/carrack-cloud"]
 
 # The default target, last so that a plain `docker build .` builds it.
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS gantry
-LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
-      org.opencontainers.image.description="Gantry: a package and container registry on object storage" \
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS carrack
+LABEL org.opencontainers.image.source=https://github.com/willothy/carrack \
+      org.opencontainers.image.description="Carrack: a package and container registry on object storage" \
       org.opencontainers.image.licenses=Apache-2.0
-COPY --from=build /out/gantry /usr/local/bin/gantry
+COPY --from=build /out/carrack /usr/local/bin/carrack
 COPY --from=build --chown=65532:65532 /data /data
-ENV GANTRY_DATA_DIR=/data \
-    GANTRY_LISTEN=0.0.0.0:8080
+ENV CARRACK_DATA_DIR=/data \
+    CARRACK_LISTEN=0.0.0.0:8080
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/gantry"]
+ENTRYPOINT ["/usr/local/bin/carrack"]

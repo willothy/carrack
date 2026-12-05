@@ -1,25 +1,25 @@
-# Gantry Cloud on Fly.io. Its state is in Postgres, so it keeps no volume and may run on several machines.
+# Carrack Cloud on Fly.io. Its state is in Postgres, so it keeps no volume and may run on several machines.
 # See deploy/fly/README.md for the secrets it needs, then
-#   fly deploy -c deploy/fly/gantry-cloud.toml
+#   fly deploy -c deploy/fly/carrack-cloud.toml
 
-app = "gantry-cloud"
+app = "carrack-cloud"
 primary_region = "iad"
 kill_signal = "SIGTERM"
 kill_timeout = 40
 
 [build]
-  image = "ghcr.io/willothy/gantry-cloud:latest"
+  image = "ghcr.io/willothy/carrack-cloud:latest"
 
 [env]
-  GANTRY_CLOUD_LISTEN = "0.0.0.0:8080"
+  CARRACK_CLOUD_LISTEN = "0.0.0.0:8080"
   # Also the OIDC issuer registry servers trust: set it to the final domain before servers register.
-  GANTRY_CLOUD_PUBLIC_URL = "https://gantry-cloud.fly.dev"
-  # On Fly, client addresses come from the Fly-Client-IP header Fly's proxy sets (GANTRY_CLIENT_IP_HEADER defaults to it).
-  GANTRY_LOG_JSON = "true"
-  # Secrets are files ([[files]] below), read through Gantry Cloud's _FILE variables.
-  GANTRY_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"
-  GANTRY_CLOUD_DATABASE_URL_FILE = "/run/secrets/database-url"
-  GANTRY_CLOUD_SMTP_URL_FILE = "/run/secrets/smtp-url"
+  CARRACK_CLOUD_PUBLIC_URL = "https://carrack-cloud.fly.dev"
+  # On Fly, client addresses come from the Fly-Client-IP header Fly's proxy sets (CARRACK_CLIENT_IP_HEADER defaults to it).
+  CARRACK_LOG_JSON = "true"
+  # Secrets are files ([[files]] below), read through Carrack Cloud's _FILE variables.
+  CARRACK_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"
+  CARRACK_CLOUD_DATABASE_URL_FILE = "/run/secrets/database-url"
+  CARRACK_CLOUD_SMTP_URL_FILE = "/run/secrets/smtp-url"
 
 # Each file is a Fly secret, set base64-encoded (see deploy/fly/README.md).
 [[files]]

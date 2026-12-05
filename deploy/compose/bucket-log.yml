@@ -1,60 +1,60 @@
-# One Gantry whose metadata is logged to the storage bucket: the bucket is the only state, and the data volume
-# is a cache that a fresh container restores from the log. Exactly one Gantry may run (a second is fenced and
+# One Carrack whose metadata is logged to the storage bucket: the bucket is the only state, and the data volume
+# is a cache that a fresh container restores from the log. Exactly one Carrack may run (a second is fenced and
 # exits), so never scale this service; on an orchestrator, replace it with a Recreate rollout.
 #
 #   mkdir -p secrets && openssl rand -base64 32 > secrets/encryption-key
 #   echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)" >> .env
 #   docker compose -f deploy/compose/bucket-log.yml up -d
-#   docker compose -f deploy/compose/bucket-log.yml logs gantry | grep setup_token   # then open /setup
+#   docker compose -f deploy/compose/bucket-log.yml logs carrack | grep setup_token   # then open /setup
 
-name: gantry-bucket-log
+name: carrack-bucket-log
 
 include: [minio.yml]
 
 services:
-  gantry:
-    image: ${GANTRY_IMAGE:-ghcr.io/willothy/gantry}:${GANTRY_TAG:-latest}
+  carrack:
+    image: ${CARRACK_IMAGE:-ghcr.io/willothy/carrack}:${CARRACK_TAG:-latest}
     restart: unless-stopped
-    ports: ["${GANTRY_PORT:-8080}:8080"]
+    ports: ["${CARRACK_PORT:-8080}:8080"]
     depends_on:
       minio-bucket: { condition: service_completed_successfully }
-    volumes: [gantry-cache:/data]
+    volumes: [carrack-cache:/data]
     secrets: [encryption-key]
     environment:
-      GANTRY_PUBLIC_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
-      GANTRY_DASHBOARD_ORIGINS: ${GANTRY_DASHBOARD_URL:-http://localhost:3000}
-      # Secrets are files under /run/secrets; Gantry reloads them when they change.
-      GANTRY_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key
-      GANTRY_META_LOG: bucket
-      GANTRY_STORAGE_URL: s3://gantry
-      # Redirect blob downloads to presigned MinIO URLs so the bytes skip Gantry: set GANTRY_STORAGE_REDIRECTS=on and
-      # GANTRY_STORAGE_PUBLIC_BASE_URL to where clients reach minio-public (--profile redirects), with a host name
-      # other than Gantry's, such as http://127.0.0.1:9000 next to http://localhost:8080.
-      GANTRY_STORAGE_REDIRECTS: ${GANTRY_STORAGE_REDIRECTS:-off}
-      GANTRY_STORAGE_PUBLIC_BASE_URL:
-      GANTRY_STORAGE_REDIRECT_TTL:
+      CARRACK_PUBLIC_URL: ${CARRACK_PUBLIC_URL:-http://localhost:8080}
+      CARRACK_DASHBOARD_ORIGINS: ${CARRACK_DASHBOARD_URL:-http://localhost:3000}
+      # Secrets are files under /run/secrets; Carrack reloads them when they change.
+      CARRACK_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key
+      CARRACK_META_LOG: bucket
+      CARRACK_STORAGE_URL: s3://carrack
+      # Redirect blob downloads to presigned MinIO URLs so the bytes skip Carrack: set CARRACK_STORAGE_REDIRECTS=on and
+      # CARRACK_STORAGE_PUBLIC_BASE_URL to where clients reach minio-public (--profile redirects), with a host name
+      # other than Carrack's, such as http://127.0.0.1:9000 next to http://localhost:8080.
+      CARRACK_STORAGE_REDIRECTS: ${CARRACK_STORAGE_REDIRECTS:-off}
+      CARRACK_STORAGE_PUBLIC_BASE_URL:
+      CARRACK_STORAGE_REDIRECT_TTL:
       # The S3 client reads its keys from the environment only; on AWS, GCP, or Azure use workload identity instead
       # (docs/secrets.md).
       AWS_ENDPOINT: http://minio:9000
       AWS_ALLOW_HTTP: "true"
       AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-gantry}
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-carrack}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
       # Passed through from the shell or .env only when set.
-      GANTRY_DEFAULT_ORG:
+      CARRACK_DEFAULT_ORG:
 
   # Off unless asked for: docker compose --profile dashboard up -d
   dashboard:
     profiles: [dashboard]
-    image: ${GANTRY_DASHBOARD_IMAGE:-ghcr.io/willothy/gantry-dashboard}:${GANTRY_TAG:-latest}
+    image: ${CARRACK_DASHBOARD_IMAGE:-ghcr.io/willothy/carrack-dashboard}:${CARRACK_TAG:-latest}
     restart: unless-stopped
-    ports: ["${GANTRY_DASHBOARD_PORT:-3000}:3000"]
+    ports: ["${CARRACK_DASHBOARD_PORT:-3000}:3000"]
     environment:
-      GANTRY_API_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
+      CARRACK_API_URL: ${CARRACK_PUBLIC_URL:-http://localhost:8080}
 
 secrets:
   encryption-key:
-    file: ${GANTRY_SECRETS_DIR:-./secrets}/encryption-key
+    file: ${CARRACK_SECRETS_DIR:-./secrets}/encryption-key
 
 volumes:
-  gantry-cache:
+  carrack-cache:
