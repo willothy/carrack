@@ -10,7 +10,7 @@ built on Fly. Change `app`, `primary_region`, and the URLs in each file before t
 | [dashboard.toml](dashboard.toml) | the dashboard (optional) | none | any number; stops when idle |
 
 [production/](production) holds the configs of the hosted Gantry Cloud platform (`gantry-cloud` and
-`gantry-registry` in cloud mode on Managed Postgres and R2), as deployed; see
+`gantry-registry` in cloud mode on Managed Postgres and Tigris), as deployed; see
 [docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
 
 ## The registry

@@ -1017,9 +1017,15 @@ flowchart TD
 - Every page carries a nonce-based CSP. Its `connect-src` is `'self'` and the resolved server's origin, plus
   Gantry Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
   `URL` before they reach the header, so a lookup answer cannot inject directives.
-- On a cloud-mode server, sign-in is org-independent: "Sign in with Gantry Cloud" runs PKCE through the server's
-  `GET /auth/login` (no org), the server signs the person in at the cloud, and `POST /auth/token` returns one
-  session that acts in every org they belong to. The org picker (`/orgs`) lists those memberships and the
+- On a cloud-mode server, sign-in is org-independent: PKCE through the server's `GET /auth/login` (no org), the
+  server signs the person in at the cloud, and `POST /auth/token` returns one session that acts in every org they
+  belong to. On the hosted dashboard, the sign-in page first lists the methods the cloud's public `GET /v1/sign-in`
+  reports ("Continue with GitHub", "Continue with email", "Sign in with SSO" once a company has SSO on a verified
+  domain) and signs in at the cloud with the dashboard's own client and a `login_method` hint that skips the cloud's
+  method page; back at `/cloud/callback` it holds a cloud session, so the server's flow passes the cloud without a
+  stop, and while the server cannot be reached the page says so and retries. Signing in never depends on the
+  registry. A linked dashboard keeps one "Sign in with Gantry Cloud" button through its server. Neither offers
+  API-token sign-in; self-hosted orgs keep it, since instance administration needs an instance administrator token. The org picker (`/orgs`) lists those memberships and the
   person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
   server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
 - Org admins manage webhooks under Webhooks: an event picker (whole groups become `token.*`-style patterns, so

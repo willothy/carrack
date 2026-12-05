@@ -400,10 +400,12 @@ The dashboard runs in one of three shapes (see [docs/architecture.md](docs/archi
 - **Full self-hosted** (`GANTRY_API_URL`): one Gantry server. People sign in with an API token or, when their org
   has it configured, the org's single sign-on.
 - **Gantry Cloud, hosted** (the host is `GANTRY_CLOUD_PRIMARY_HOST`): the Gantry-run server from Gantry Cloud.
-  People sign in once with Gantry Cloud, pick an org, accept invitations, create orgs, and register self-hosted
-  servers in the Self-host area.
+  People sign in (or create their account) at Gantry Cloud with the methods it has configured, before the registry is
+  involved, then pick an org, accept invitations, create orgs, and register self-hosted servers in the Self-host area.
+  There is no API-token sign-in: tokens are for clients and automation.
 - **Gantry Cloud, linked** (the host is `<slug>.GANTRY_CLOUD_TENANT_DOMAIN`): a customer's own server that registered
-  with Gantry Cloud, looked up in the cloud's tenant registry (cached for 60 seconds). Unknown hosts get a 404 page.
+  with Gantry Cloud, looked up in the cloud's tenant registry (cached for 60 seconds). People sign in through the server's Gantry Cloud
+  client. Unknown hosts get a 404 page.
 
 | Variable | Meaning |
 | --- | --- |
