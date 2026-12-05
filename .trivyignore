@@ -5,3 +5,9 @@
 # and gantry-cloud use rustls and link no OpenSSL (deny.toml bans openssl-sys), and nothing in the images speaks
 # DTLS. Remove once distroless rebuilds on 3.0.22 and Dependabot moves the digests.
 CVE-2026-84782 exp:2027-01-15
+
+# libssl3t64 in distroless nodejs24-debian13: denial of service through QUIC frames and streams. The dashboard's
+# Node uses its own bundled OpenSSL, not the image's libssl, and serves no QUIC. Remove once distroless rebuilds on
+# 3.5.10.
+CVE-2026-107494 exp:2027-01-15
+CVE-2026-124709 exp:2027-01-15
