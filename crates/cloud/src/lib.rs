@@ -34,8 +34,8 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     Router,
-    extract::{ConnectInfo, FromRequestParts},
-    http::{HeaderValue, Method, header, request::Parts},
+    extract::{ConnectInfo, FromRequestParts, State},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
 };
 use gantry_oidc::Oidc;
 use sqlx::PgPool;
@@ -163,6 +163,7 @@ impl Cloud {
         let cross_origin = api::router().merge(oauth::token_router()).layer(cors);
         Router::new()
             .route("/healthz", axum::routing::get(|| async { "ok" }))
+            .route("/readyz", axum::routing::get(readyz))
             .merge(cross_origin)
             .merge(oauth::router())
             .merge(login::router())
@@ -170,6 +171,22 @@ impl Cloud {
             .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
                 tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
             }))
+    }
+}
+
+/// `/readyz`: the database answers a query within five seconds. Load
+/// balancers route by it; `/healthz` only says the process serves HTTP.
+async fn readyz(State(cloud): State<Arc<Cloud>>) -> (StatusCode, &'static str) {
+    match tokio::time::timeout(Duration::from_secs(5), sqlx::query("SELECT 1").execute(&cloud.db)).await {
+        Ok(Ok(_)) => (StatusCode::OK, "ready"),
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "readiness check failed: database");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
+        }
+        Err(_) => {
+            tracing::warn!("readiness check timed out: database");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
+        }
     }
 }
 
