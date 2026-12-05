@@ -64,6 +64,9 @@ pub struct Options {
     pub signup_allowlist: Vec<String>,
     /// Where client addresses come from; the peer by default.
     pub client_ip: gantry_core::client_ip::ClientIp,
+    /// Serve at `http://localhost:<port>`, so the WebAuthn relying party
+    /// (`localhost`) is on and passkeys work.
+    pub localhost: bool,
 }
 
 pub async fn cloud(options: Options) -> Option<TestCloud> {
@@ -74,7 +77,10 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let schema = Schema::create(&url).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let base = match options.localhost {
+        true => format!("http://localhost:{}", listener.local_addr().unwrap().port()),
+        false => format!("http://{}", listener.local_addr().unwrap()),
+    };
     let outbox = Arc::new(Mutex::new(Vec::new()));
     let dns = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let primary_api = options.primary_api.unwrap_or_else(|| PRIMARY_API.to_owned());

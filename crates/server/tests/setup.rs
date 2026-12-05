@@ -296,3 +296,31 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
     }
     assert_eq!(actions.iter().filter(|a| **a == "instance_admin.grant").count(), 2);
 }
+
+/// GANT-31 F5: the first-administrator claim is meant only for
+/// `POST /api/v1/instance/claim` by a signed-in person, but it is a
+/// setup-kind token and `/setup` accepts any setup-kind token, so whoever
+/// holds the claim mints a fresh instance-administrator API token with it
+/// (and a fresh claim) without signing in.
+#[tokio::test]
+async fn the_first_admin_claim_is_not_a_setup_token() {
+    let server = start().await;
+    let setup = server.setup_token(TimeDelta::hours(1)).await;
+    let (status, created) = server.redeem(&setup).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let claim = created["admin_claim"].as_str().unwrap().to_owned();
+
+    let (status, minted) = server.redeem(&claim).await;
+    if let Some(token) = minted["token"].as_str() {
+        let admins = server
+            .http
+            .get(format!("{}/api/v1/instance/admins", server.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_ne!(admins, StatusCode::OK, "the claim minted an instance administrator token");
+    }
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{minted}");
+}

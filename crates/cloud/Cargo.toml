@@ -48,6 +48,7 @@ url.workspace = true
 webauthn-rs.workspace = true
 
 [dev-dependencies]
+p256 = { version = "0.14", features = ["ecdsa"] }
 futures.workspace = true
 gantry-meta-tests.workspace = true
 gantry-server.workspace = true

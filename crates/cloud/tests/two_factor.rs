@@ -127,8 +127,9 @@ async fn an_authenticator_app_guards_sign_in_and_codes_work_once() {
         .await;
     assert_eq!(forged.status(), StatusCode::FORBIDDEN);
 
-    // The confirming code's step is spent; the next step's code works once.
-    let replayed = second_factor(&cloud, &mut second, &code(&app, 0)).await;
+    // The confirming code's step (and any before it) is spent, even if a new
+    // step began since; the next step's code works once.
+    let replayed = second_factor(&cloud, &mut second, &code(&app, -1)).await;
     assert_eq!(replayed.status(), StatusCode::BAD_REQUEST);
     let next = code(&app, 1);
     let passed = second_factor(&cloud, &mut second, &next).await;

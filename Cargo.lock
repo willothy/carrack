@@ -1678,6 +1678,7 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "object_store",
+ "p256",
  "qrcode",
  "rand 0.9.5",
  "rand_core 0.10.1",
