@@ -17,7 +17,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-port=${PORT:-5141}
+port=${PORT:-5161}
 proxy_port=$((port + 1))
 cdn_port=$((port + 2))
 host="localhost:$proxy_port"

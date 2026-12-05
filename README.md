@@ -317,7 +317,7 @@ export AWS_ENDPOINT=http://127.0.0.1:9121 AWS_ALLOW_HTTP=true AWS_REGION=us-east
 GANTRY_TEST_S3_URL=s3://gantry-test cargo test -p gantry-meta-tests --test turso_s3 --test bucket_log
 GANTRY_TEST_BUCKET_LOG=1 cargo test -p gantry-server     # HTTP tests on a bucket-logged store
 GANTRY_STORAGE_URL=s3://gantry-test/e2e scripts/meta-log-e2e.sh
-GANTRY_STORAGE_URL=s3://gantry-test/redirects scripts/redirect-e2e.sh   # ports 5141-5143
+GANTRY_STORAGE_URL=s3://gantry-test/redirects scripts/redirect-e2e.sh   # ports 5161-5163
 GANTRY_STORAGE_URL=s3://gantry-test/conformance GANTRY_STORAGE_REDIRECTS=on scripts/oci-conformance.sh
 
 GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/oci-conformance.sh
