@@ -527,7 +527,16 @@ session must come from the org's current connection (self-hosted) or name that d
 or it acts there with no role, as if it were not a member. Sessions with no record (created before this, or whose
 record failed to write) count as signed in another way. So turning enforcement on, or replacing the connection, cuts
 off other sessions at their next request; turning it off restores them. `/me` marks such memberships
-`sso_required`. API tokens, including user-bound ones, are not affected.
+`sso_required`.
+
+User-bound API tokens are held to the same rule, the way GitHub requires personal tokens to be SSO-authorized: a
+token created from a session carries a copy of that session's record (a token created by another token, its
+record), and an enforcing org refuses a token whose record would not satisfy it with a 403 that names the org and
+says how to authorize the token. That covers tokens created before enforcement was on and tokens without a record.
+The way back in is `POST /api/v1/orgs/{org}/tokens/{id}/sso` (audited as `token.sso_authorize`): only the token's
+owner, from a sign-in session that came through the org's SSO, whose record the token then takes. Token listings
+mark tokens that need it (`needs_sso_authorization`), and the dashboard's Tokens page offers Authorize. Tokens owned
+by the org and trusted-publishing tokens are not affected.
 
 ### Trusted publishing
 
@@ -607,6 +616,12 @@ belongs to one company. People at it choose "Continue with company SSO", and the
 emails at the company's verified domains, so a company cannot sign in someone else's address. ID tokens name the
 companies a session signed in through (`companies`) and, when one of them verified the user's email domain, that
 domain (`sso_domains`), which servers enforcing SSO for the domain accept.
+
+**Company setup** happens on a cloud-mode org's SSO page in the hosted dashboard, which calls the cloud with the
+owner's `gtc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
+/v1/companies/{id}/domains/{domain}`), and a SAML test sign-in (`POST /v1/companies/{id}/sso/test
+{redirect_uri}`, a dashboard page): the response is verified like a real one and the browser returns with
+`sso_test=ok` and the mapped `email`, `name`, and `name_id`, or `sso_test=error`, and nobody is signed in.
 
 **Company enforcement.** With `PUT /v1/companies/{id}/enforcement {enforced: true}` (audited, and refused to an owner
 it would lock out), the company's SSO is the only way into Gantry Cloud for addresses at its verified domains: email
@@ -1002,7 +1017,8 @@ it (and `/auth`) cross-origin.
 - `GET /orgs/{org}/registries/{registry}/packages` (`?q=` to search), then `/{package}` (URL-encode slashes),
   `/versions`, `/versions/{version}`, `/tags`
 - `GET /orgs/{org}/packages?q=`: search across every registry of the org the caller can read
-- `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
+- `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own),
+  `POST /orgs/{org}/tokens/{id}/sso` (the owner authorizes their token for the org's SSO)
 - `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
 - `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
   `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
