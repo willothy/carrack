@@ -534,3 +534,30 @@ async fn enforcement_refuses_user_tokens_not_authorized_through_sso() {
     let authorized = audit.as_array().unwrap().iter().filter(|e| e["action"] == "token.sso_authorize").count();
     assert_eq!(authorized, 1);
 }
+
+#[tokio::test]
+async fn scim_adds_people_known_through_the_saml_connection() {
+    let h = start().await;
+    let ada = h.sign_in(&h.idp, Harness::as_user("ada@acme.test", &[])).await.unwrap();
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &ada, None).await;
+    let remove = format!("/api/v1/orgs/acme/members/{}", me["user"]["id"].as_str().unwrap());
+    assert_eq!(h.api(Method::DELETE, &remove, &h.admin, None).await.0, StatusCode::NO_CONTENT);
+    let (status, token) = h.api(Method::POST, "/api/v1/orgs/acme/scim/token", &h.admin, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{token}");
+    let user = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "ada@acme.test" });
+    let response = h
+        .http
+        .post(format!("{}/scim/v2/acme/Users", h.base))
+        .bearer_auth(token["secret"].as_str().unwrap())
+        .header(header::CONTENT_TYPE, "application/scim+json")
+        .body(user.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let created: Value = response.json().await.unwrap();
+    // The SAML IdP vouched for ada's email, so SCIM takes her as she is
+    // instead of provisioning a pending user.
+    assert!(status.is_success(), "{created}");
+    assert_eq!(created["id"], me["user"]["id"]);
+}
