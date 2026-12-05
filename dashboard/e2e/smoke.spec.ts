@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { signIn } from './support'
 
-const state = process.env.GANTRY_DEV_DIR ?? new URL('../.gantry/', import.meta.url).pathname
+const state = process.env.CARRACK_DEV_DIR ?? new URL('../.carrack/', import.meta.url).pathname
 
 test.beforeAll(async () => {
-  // dev-gantry.sh answers health checks before it finishes publishing the seed packages.
+  // dev-carrack.sh answers health checks before it finishes publishing the seed packages.
   await expect.poll(() => existsSync(`${state}/seeded`), { timeout: 300_000 }).toBe(true)
 })
 
@@ -27,9 +27,9 @@ test('signs in with single sign-on and walks the main screens', async ({ page })
   await page.getByRole('link', { name: 'Registries', exact: true }).first().click()
   await page.getByRole('link', { name: /^js/ }).click()
   await page.getByRole('tab', { name: 'Setup' }).click()
-  await expect(page.getByText(/_authToken=\$\{GANTRY_TOKEN\}/).first()).toBeVisible()
+  await expect(page.getByText(/_authToken=\$\{CARRACK_TOKEN\}/).first()).toBeVisible()
   await page.getByRole('tab', { name: 'Packages' }).click()
-  await page.getByRole('link', { name: 'gantry-hello' }).click()
+  await page.getByRole('link', { name: 'carrack-hello' }).click()
   await expect(page.getByRole('heading', { name: 'Dist-tags' })).toBeVisible()
   await expect(page.getByText('Deprecated')).toBeVisible()
 

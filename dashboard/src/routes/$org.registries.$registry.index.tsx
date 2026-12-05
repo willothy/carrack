@@ -28,7 +28,7 @@ export const Route = createFileRoute('/$org/registries/$registry/')({
   validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
     tab: tabs.includes(search.tab as Tab) ? (search.tab as Tab) : undefined,
   }),
-  head: ({ params }) => ({ meta: [{ title: `${params.registry} · Gantry` }] }),
+  head: ({ params }) => ({ meta: [{ title: `${params.registry} · Carrack` }] }),
   component: RegistryPage,
 })
 

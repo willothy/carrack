@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A DNS server for development and tests that answers TXT queries, over UDP and TCP, from a JSON file mapping names
-// to TXT strings ({"_gantry-verification.example.com": ["gantry-verification=..."]}). The file is read on every
+// to TXT strings ({"_carrack-verification.example.com": ["carrack-verification=..."]}). The file is read on every
 // query, so a test publishes a record by writing it. Usage: dev-dns.mjs <port> <records.json>
 import { createSocket } from 'node:dgram'
 import { existsSync, readFileSync } from 'node:fs'

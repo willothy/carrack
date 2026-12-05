@@ -110,7 +110,7 @@ export function StepUpDialog({
 
 /** Recovery codes, shown once: copy them all or save them as a file. */
 export function RecoveryCodes({ codes }: { codes: string[] }) {
-  const text = `Gantry recovery codes\nEach code signs you in once if you lose your authenticator app or keys.\n\n${codes.join('\n')}\n`
+  const text = `Carrack recovery codes\nEach code signs you in once if you lose your authenticator app or keys.\n\n${codes.join('\n')}\n`
   return (
     <div className="flex flex-col gap-3">
       <ul aria-label="Recovery codes" className="grid grid-cols-2 gap-x-6 gap-y-1 rounded-lg border bg-muted/60 px-4 py-3 font-mono text-[13px] tabular-nums">
@@ -124,7 +124,7 @@ export function RecoveryCodes({ codes }: { codes: string[] }) {
           size="sm"
           onClick={() => {
             const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
-            const link = Object.assign(document.createElement('a'), { href: url, download: 'gantry-recovery-codes.txt' })
+            const link = Object.assign(document.createElement('a'), { href: url, download: 'carrack-recovery-codes.txt' })
             link.click()
             URL.revokeObjectURL(url)
           }}

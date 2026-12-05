@@ -14,7 +14,7 @@ import { formatDate } from '@/lib/format'
 import { useCredentials } from '@/lib/session'
 
 export const Route = createFileRoute('/account/tokens')({
-  head: () => ({ meta: [{ title: 'API tokens · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'API tokens · Carrack' }] }),
   component: Tokens,
 })
 

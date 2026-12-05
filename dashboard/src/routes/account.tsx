@@ -6,7 +6,7 @@ import { useCredentials } from '@/lib/session'
 /** The signed-in person's settings, in the same shell as everything else. */
 export const Route = createFileRoute('/account')({
   ssr: false,
-  head: () => ({ meta: [{ title: 'Account · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Account · Carrack' }] }),
   component: AccountLayout,
 })
 

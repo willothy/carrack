@@ -44,18 +44,18 @@ function randomKey(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
 }
 
-/** A docker run command that starts Gantry in cloud mode and registers it with the one-time token. */
+/** A docker run command that starts Carrack in cloud mode and registers it with the one-time token. */
 export function DockerSnippet({ cloud, token }: { cloud: Cloud; token: string | null }) {
   const id = useId()
   const [publicUrl, setPublicUrl] = useState('')
   const [key] = useState(randomKey)
   const url = publicUrl.trim().replace(/\/+$/, '') || 'https://registry.example.com'
   const code = [
-    'docker run -d --name gantry -p 8080:8080 -v gantry-data:/data \\',
-    `  -e GANTRY_PUBLIC_URL=${url} \\`,
-    `  -e GANTRY_CLOUD_URL=${cloud.url} \\`,
-    `  -e GANTRY_CLOUD_REGISTRATION_TOKEN=${token ?? '<registration token>'} \\`,
-    `  -e GANTRY_ENCRYPTION_KEY=${key} \\`,
+    'docker run -d --name carrack -p 8080:8080 -v carrack-data:/data \\',
+    `  -e CARRACK_PUBLIC_URL=${url} \\`,
+    `  -e CARRACK_CLOUD_URL=${cloud.url} \\`,
+    `  -e CARRACK_CLOUD_REGISTRATION_TOKEN=${token ?? '<registration token>'} \\`,
+    `  -e CARRACK_ENCRYPTION_KEY=${key} \\`,
     `  ${cloud.serverImage}`,
   ].join('\n')
   return (
@@ -71,13 +71,13 @@ export function DockerSnippet({ cloud, token }: { cloud: Cloud; token: string | 
           spellCheck={false}
           autoComplete="url"
         />
-        <FieldDescription>Gantry Cloud calls the server back at this URL to confirm you run it, so it must be reachable from the internet.</FieldDescription>
+        <FieldDescription>Carrack Cloud calls the server back at this URL to confirm you run it, so it must be reachable from the internet.</FieldDescription>
       </Field>
       <CodeBlock code={code} label="docker run" />
       <p className="text-xs leading-relaxed text-muted-foreground">
-        Keep <span className="font-mono text-foreground">GANTRY_ENCRYPTION_KEY</span>: the server needs the same key on every start to read the
-        credentials Gantry Cloud gives it. Packages are stored in the <span className="font-mono text-foreground">gantry-data</span> volume; add{' '}
-        <span className="font-mono text-foreground">GANTRY_STORAGE_URL</span> to keep them in S3, GCS, or Azure instead.
+        Keep <span className="font-mono text-foreground">CARRACK_ENCRYPTION_KEY</span>: the server needs the same key on every start to read the
+        credentials Carrack Cloud gives it. Packages are stored in the <span className="font-mono text-foreground">carrack-data</span> volume; add{' '}
+        <span className="font-mono text-foreground">CARRACK_STORAGE_URL</span> to keep them in S3, GCS, or Azure instead.
       </p>
     </div>
   )

@@ -4,7 +4,7 @@ import { createRootRouteWithContext, HeadContent, Outlet, Scripts, ScriptOnce } 
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import type { ReactNode } from 'react'
-import { GantryMark } from '@/components/brand'
+import { CarrackMark } from '@/components/brand'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -24,7 +24,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       { name: 'color-scheme', content: 'light dark' },
-      { title: 'Gantry' },
+      { title: 'Carrack' },
     ],
     links: [
       { rel: 'stylesheet', href: css },
@@ -76,14 +76,14 @@ function Root() {
 function Unresolved({ failure }: { failure: TargetFailure }) {
   if (failure.reason === 'unconfigured') {
     return (
-      <Centered title="This dashboard is not connected to a Gantry server">
+      <Centered title="This dashboard is not connected to a Carrack server">
         <p className="text-sm text-muted-foreground">{failure.error}</p>
       </Centered>
     )
   }
   if (failure.reason === 'unavailable') {
     return (
-      <Centered title="Gantry Cloud is unreachable">
+      <Centered title="Carrack Cloud is unreachable">
         <p className="text-sm text-muted-foreground">
           The dashboard could not look up <span className="font-mono text-foreground">{failure.host}</span>. Try again in a moment.
         </p>
@@ -97,7 +97,7 @@ function Unresolved({ failure }: { failure: TargetFailure }) {
     <Centered title="There is no workspace here">
       <p className="text-sm text-muted-foreground">
         Nothing is registered at <span className="font-mono text-foreground">{failure.host}</span>. Check the address, or find your
-        organizations on Gantry Cloud.
+        organizations on Carrack Cloud.
       </p>
       {failure.primaryUrl && (
         <a href={failure.primaryUrl} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
@@ -112,7 +112,7 @@ export function Centered({ title, children }: { title: ReactNode; children?: Rea
   return (
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
-        <GantryMark size={28} />
+        <CarrackMark size={28} />
         <h1 className="text-base font-semibold">{title}</h1>
         {children}
       </div>

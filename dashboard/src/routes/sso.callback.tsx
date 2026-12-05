@@ -82,7 +82,7 @@ function Callback() {
       .then((credential) => {
         addCredential(apiUrl, credential)
         queryClient.clear()
-        // A Gantry Cloud sign-in started without an org lands on the org picker.
+        // A Carrack Cloud sign-in started without an org lands on the org picker.
         if (!pending.org) return navigate({ to: '/orgs', replace: true })
         return navigate({ to: '/$org', params: { org: pending.org }, replace: true })
       })

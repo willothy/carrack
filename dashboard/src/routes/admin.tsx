@@ -13,7 +13,7 @@ import { removeCredential, useCredentials } from '@/lib/session'
  */
 export const Route = createFileRoute('/admin')({
   ssr: false,
-  head: () => ({ meta: [{ title: 'Instance · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Instance · Carrack' }] }),
   component: AdminLayout,
 })
 

@@ -47,8 +47,8 @@ export function ServiceProviderCard({ acsUrl, entityId, metadataUrl }: { acsUrl:
       <CardHeader>
         <CardTitle>Service provider</CardTitle>
         <CardDescription>
-          Create a SAML application at your identity provider with these values, or import Gantry's metadata from its URL. Responses must be signed;
-          Gantry does not sign its requests.
+          Create a SAML application at your identity provider with these values, or import Carrack's metadata from its URL. Responses must be signed;
+          Carrack does not sign its requests.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
@@ -72,7 +72,7 @@ function attribute(value: string): string | null {
   return value.trim() || null
 }
 
-/** What the SAML form saves. Org connections use every field; company connections at Gantry Cloud the shared ones. */
+/** What the SAML form saves. Org connections use every field; company connections at Carrack Cloud the shared ones. */
 export type SamlFields = {
   metadata_url?: string
   metadata_xml?: string
@@ -351,7 +351,7 @@ export function TestResultCard({ result, onDismiss }: { result: TestResult; onDi
           {result.ok ? 'Test sign-in succeeded' : 'Test sign-in failed'}
         </CardTitle>
         <CardDescription>
-          {result.ok ? 'Gantry verified the response. This is what people will be signed in as; nobody was signed in.' : result.error}
+          {result.ok ? 'Carrack verified the response. This is what people will be signed in as; nobody was signed in.' : result.error}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -381,7 +381,7 @@ export function TestResultCard({ result, onDismiss }: { result: TestResult; onDi
   )
 }
 
-/** A domain to verify, as the server or Gantry Cloud reports it. */
+/** A domain to verify, as the server or Carrack Cloud reports it. */
 export type DomainRecord = Pick<VerifiedDomain, 'domain' | 'verified' | 'txt_record'>
 
 /** What a domains card does: add, verify (check the TXT record), and remove. */
@@ -626,7 +626,7 @@ export function OrgEnforcementCard() {
   const queryClient = useQueryClient()
   const enforcement = useQuery(queries.ssoEnforcement(scope))
   const data = enforcement.data
-  const how = cloud ? "their company's single sign-on at Gantry Cloud" : "this organization's single sign-on"
+  const how = cloud ? "their company's single sign-on at Carrack Cloud" : "this organization's single sign-on"
   const blocker = !data ? null : data.domains.length === 0 ? 'Verify a domain first.' : data.provider === null ? 'Set up single sign-on first.' : null
   return (
     <EnforcementCard
@@ -642,7 +642,7 @@ export function OrgEnforcementCard() {
           {cloud ? ' (an email link, GitHub, or Google)' : ''} stop working here at once and they are asked to sign in again. Their personal API
           tokens stop too until they authorize them on the Tokens page while signed in through SSO; tokens owned by the org and trusted publishing
           keep working. They sign in through your company's single sign-on, so your identity provider's MFA applies to
-          them instead of their own Gantry two-factor authentication: your company controls those mailboxes. People at other domains are not
+          them instead of their own Carrack two-factor authentication: your company controls those mailboxes. People at other domains are not
           affected. Every change is recorded in the audit log.
         </>
       }

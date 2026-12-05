@@ -2,7 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { CheckIcon, ShieldCheckIcon } from 'lucide-react'
 import { type FormEvent, type ReactNode, useId, useState } from 'react'
-import { GantryMark } from '@/components/brand'
+import { CarrackMark } from '@/components/brand'
 import { CopyButton } from '@/components/copy'
 import { InlineError } from '@/components/states'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
  * Where the first-administrator claim waits for the first SSO sign-in (redeemed by `useAdminClaim`): keyed by the
  * server that issued it, so it is only ever sent back to that server.
  */
-export const adminClaimKey = (apiUrl: string) => `gantry.admin-claim:${new URL(apiUrl).origin}`
+export const adminClaimKey = (apiUrl: string) => `carrack.admin-claim:${new URL(apiUrl).origin}`
 
 /**
  * First-run setup of a self-hosted server, from the dashboard: the one-time setup token from the server's log, the
@@ -29,7 +29,7 @@ export const adminClaimKey = (apiUrl: string) => `gantry.admin-claim:${new URL(a
  */
 export const Route = createFileRoute('/setup')({
   ssr: false,
-  head: () => ({ meta: [{ title: 'Set up Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Set up Carrack' }] }),
   component: Setup,
 })
 
@@ -49,7 +49,7 @@ function Setup() {
   if (target.mode !== 'self-hosted') {
     return (
       <Frame>
-        <p className="text-sm text-muted-foreground">Gantry Cloud servers are set up from the hosted dashboard’s Self-host area.</p>
+        <p className="text-sm text-muted-foreground">Carrack Cloud servers are set up from the hosted dashboard’s Self-host area.</p>
       </Frame>
     )
   }
@@ -106,9 +106,9 @@ function Frame({ children }: { children: ReactNode }) {
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex w-full max-w-lg flex-col gap-6">
         <header className="flex flex-col items-center gap-3 text-center">
-          <GantryMark size={28} />
+          <CarrackMark size={28} />
           <div>
-            <h1 className="text-lg font-semibold tracking-[-0.015em]">Set up Gantry</h1>
+            <h1 className="text-lg font-semibold tracking-[-0.015em]">Set up Carrack</h1>
             <p className="mt-1 text-sm text-muted-foreground">Connect this server to your identity provider and become its first administrator.</p>
           </div>
         </header>
@@ -258,7 +258,7 @@ function SsoStep({ client, org, onDone }: { client: ReturnType<typeof createClie
       <CardHeader>
         <CardTitle>Single sign-on for {org}</CardTitle>
         <CardDescription>
-          Register Gantry with your OpenID Connect identity provider (Okta, Entra ID, Google Workspace, Keycloak, …) using this redirect URI, then enter
+          Register Carrack with your OpenID Connect identity provider (Okta, Entra ID, Google Workspace, Keycloak, …) using this redirect URI, then enter
           what it gives you. SAML is on the single sign-on page once you are in.
         </CardDescription>
       </CardHeader>

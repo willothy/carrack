@@ -14,7 +14,7 @@ import { useOrg } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
 export const Route = createFileRoute('/$org/webhooks/')({
-  head: () => ({ meta: [{ title: 'Webhooks · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Webhooks · Carrack' }] }),
   component: WebhooksPage,
 })
 
@@ -43,7 +43,7 @@ function WebhooksPage() {
         <QueryFailure feature="Webhooks" icon={<WebhookIcon />} error={webhooks.error} retry={() => webhooks.refetch()} />
       ) : webhooks.data.length === 0 ? (
         <EmptyState icon={<WebhookIcon />} title="No webhooks yet" action={newWebhook}>
-          Subscribe an endpoint to events in {scope.org.slug}. Each delivery is signed, so the endpoint can check it came from Gantry.
+          Subscribe an endpoint to events in {scope.org.slug}. Each delivery is signed, so the endpoint can check it came from Carrack.
         </EmptyState>
       ) : (
         <Table>

@@ -3,7 +3,7 @@ import { ApiError, type SamlCertificate } from './api'
 import { cloudClientId, cloudRedirectUri } from './pkce'
 
 /**
- * Gantry Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area and company SSO setup. The browser calls
+ * Carrack Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area and company SSO setup. The browser calls
  * the cloud directly with a `gtc_` token from the cloud's own code flow; like server credentials, the token lives in
  * this tab's sessionStorage only.
  */
@@ -31,7 +31,7 @@ export type CompanySaml = {
   acs_url: string
 }
 export type CompanyOidc = { protocol: 'oidc'; issuer: string; client_id: string; redirect_uri: string }
-/** A company at Gantry Cloud, as its owner sees it. */
+/** A company at Carrack Cloud, as its owner sees it. */
 export type Company = { id: string; name: string; created_at: string; sso: CompanySaml | CompanyOidc | null; enforce_sso: boolean; domains: CompanyDomain[] }
 export type CompanySsoBody =
   | { protocol: 'oidc'; issuer: string; client_id: string; client_secret?: string; domains: string[] }
@@ -86,7 +86,7 @@ async function call<T>(cloudUrl: string, method: string, path: string, init: { t
   try {
     response = await fetch(cloudUrl + path, { method, headers, body, credentials: 'omit' })
   } catch {
-    throw new ApiError(0, 'network', `Could not reach Gantry Cloud at ${cloudUrl}.`)
+    throw new ApiError(0, 'network', `Could not reach Carrack Cloud at ${cloudUrl}.`)
   }
   if (response.status === 204) return undefined as T
   const text = await response.text()
@@ -108,7 +108,7 @@ async function call<T>(cloudUrl: string, method: string, path: string, init: { t
   throw new ApiError(response.status, response.status === 404 ? 'not_found' : 'http', response.statusText || `HTTP ${response.status}`)
 }
 
-/** Finishes the cloud's code flow: `POST /oauth/token` as the public `gantry-dashboard` client. */
+/** Finishes the cloud's code flow: `POST /oauth/token` as the public `carrack-dashboard` client. */
 export async function exchangeCloudCode(cloudUrl: string, code: string, verifier: string): Promise<CloudToken> {
   const form = new URLSearchParams({
     grant_type: 'authorization_code',
@@ -121,7 +121,7 @@ export async function exchangeCloudCode(cloudUrl: string, code: string, verifier
   return { token: body.access_token, expiresAt: body.expires_in ? Date.now() + body.expires_in * 1000 : null }
 }
 
-/** A sign-in method Gantry Cloud has configured, from its public `GET /v1/sign-in`. */
+/** A sign-in method Carrack Cloud has configured, from its public `GET /v1/sign-in`. */
 export type SignInMethod = 'github' | 'google' | 'email' | 'sso'
 
 /** `sign_ups` is `allowlist` while only listed people may create accounts. */
@@ -168,7 +168,7 @@ export type CloudToken = { token: string; expiresAt: number | null }
 
 const listeners = new Set<() => void>()
 const memory = new Map<string, CloudToken | null>()
-const storageKey = (cloudUrl: string) => `gantry.cloud-token:${cloudUrl}`
+const storageKey = (cloudUrl: string) => `carrack.cloud-token:${cloudUrl}`
 
 export function cloudToken(cloudUrl: string): CloudToken | null {
   if (typeof window === 'undefined') return null

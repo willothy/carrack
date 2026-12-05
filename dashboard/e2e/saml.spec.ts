@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { ssoSignIn } from './support'
 
-const state = process.env.GANTRY_DEV_SAML_DIR ?? new URL('../.gantry-saml/', import.meta.url).pathname
+const state = process.env.CARRACK_DEV_SAML_DIR ?? new URL('../.carrack-saml/', import.meta.url).pathname
 const read = (name: string) => readFileSync(`${state}/${name}`, 'utf8').trim()
 const shots = process.env.SAML_SCREENSHOTS
 
@@ -31,7 +31,7 @@ test('an administrator moves the org from OpenID Connect to SAML and tests it', 
   await expect(page.getByText(/Signing certificates \(1\)/)).toBeVisible()
   if (shots) await page.screenshot({ path: `${shots}/sso-saml.png`, fullPage: true })
 
-  // A test sign-in goes to Keycloak, which still has the admin's session, and back, showing what Gantry would sign
+  // A test sign-in goes to Keycloak, which still has the admin's session, and back, showing what Carrack would sign
   // them in as over SAML.
   await page.getByRole('button', { name: 'Test connection' }).click()
   await expect(page).toHaveURL(/\/acme\/sso\?sso_test=ok/)
@@ -45,7 +45,7 @@ test('an administrator moves the org from OpenID Connect to SAML and tests it', 
   await expect(page.getByText('Verify a domain first.')).toBeVisible()
   await page.getByLabel('Add a domain').fill('acme.test')
   await page.getByRole('button', { name: 'Add domain' }).click()
-  await expect(page.getByText('_gantry-verification.acme.test')).toBeVisible()
+  await expect(page.getByText('_carrack-verification.acme.test')).toBeVisible()
   await expect(page.getByText('Pending')).toBeVisible()
   if (shots) await page.screenshot({ path: `${shots}/sso-domains.png`, fullPage: true })
 })

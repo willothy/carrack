@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # The dashboard as a Node server on distroless:
-#   docker buildx build --platform linux/amd64,linux/arm64 -t gantry-dashboard dashboard
-#   docker run -p 3000:3000 -e GANTRY_API_URL=https://registry.example.com gantry-dashboard
+#   docker buildx build --platform linux/amd64,linux/arm64 -t carrack-dashboard dashboard
+#   docker run -p 3000:3000 -e CARRACK_API_URL=https://registry.example.com carrack-dashboard
 #
 # The server bundle is plain JavaScript, so it builds once on the build machine and each platform's image only
 # copies it onto that platform's Node.
@@ -17,8 +17,8 @@ COPY . .
 RUN pnpm build
 
 FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:8beef58914f2d015cc01f24e8b004761363b7613163049cb7b751eb475cfe5a7
-LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
-      org.opencontainers.image.description="The Gantry dashboard" \
+LABEL org.opencontainers.image.source=https://github.com/willothy/carrack \
+      org.opencontainers.image.description="The Carrack dashboard" \
       org.opencontainers.image.licenses=Apache-2.0
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000

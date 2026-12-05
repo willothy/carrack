@@ -14,7 +14,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { useCloud, useTarget } from '@/lib/context'
 
 export const Route = createFileRoute('/self-host/$slug')({
-  head: ({ params }) => ({ meta: [{ title: `${params.slug} · Self-host · Gantry` }] }),
+  head: ({ params }) => ({ meta: [{ title: `${params.slug} · Self-host · Carrack` }] }),
   component: ServerPage,
 })
 
@@ -95,9 +95,9 @@ function ServerPage() {
             </CardTitle>
             <CardDescription>
               {state === 'active'
-                ? 'The server is registered. People sign in to it with Gantry Cloud.'
+                ? 'The server is registered. People sign in to it with Carrack Cloud.'
                 : state === 'unreachable'
-                  ? 'Gantry Cloud cannot reach the server at its public URL. Check that it is running and reachable from the internet.'
+                  ? 'Carrack Cloud cannot reach the server at its public URL. Check that it is running and reachable from the internet.'
                   : 'Start the server with the command below. This page updates on its own when it registers.'}
             </CardDescription>
           </CardHeader>
@@ -153,7 +153,7 @@ function ServerPage() {
             open={confirmDelete}
             onOpenChange={setConfirmDelete}
             title={`Delete ${tenant.display_name || slug}?`}
-            description={`${dashboard ? new URL(dashboard).host : slug} stops working and the server can no longer sign people in with Gantry Cloud. Its packages and data stay on the server.`}
+            description={`${dashboard ? new URL(dashboard).host : slug} stops working and the server can no longer sign people in with Carrack Cloud. Its packages and data stay on the server.`}
             confirm="Delete server"
             pending={remove.isPending}
             error={remove.error}
@@ -171,7 +171,7 @@ function RegistrationToken({ token }: { token: string }) {
     <div className="flex flex-col gap-2">
       <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-sm">
         <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
-        Copy the registration token now. Gantry Cloud shows it only once.
+        Copy the registration token now. Carrack Cloud shows it only once.
       </p>
       <div className="flex items-center gap-1 rounded-lg border border-input bg-muted/60 py-1 pr-1 pl-3">
         <label htmlFor={id} className="sr-only">

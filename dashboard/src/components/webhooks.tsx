@@ -189,7 +189,7 @@ export function WebhookForm({ webhook, onDone, onCancel }: { webhook?: Webhook; 
       <DialogHeader>
         <DialogTitle>{webhook ? 'Edit webhook' : 'New webhook'}</DialogTitle>
         <DialogDescription>
-          Gantry posts each event as JSON, signed with the webhook&apos;s secret, and retries for a day until the endpoint answers 2xx.
+          Carrack posts each event as JSON, signed with the webhook&apos;s secret, and retries for a day until the endpoint answers 2xx.
         </DialogDescription>
       </DialogHeader>
       <form
@@ -208,7 +208,7 @@ export function WebhookForm({ webhook, onDone, onCancel }: { webhook?: Webhook; 
               id={ids.url}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://ci.example.com/hooks/gantry"
+              placeholder="https://ci.example.com/hooks/carrack"
               className="font-mono"
               spellCheck={false}
               autoFocus
@@ -261,8 +261,8 @@ export function WebhookForm({ webhook, onDone, onCancel }: { webhook?: Webhook; 
 
 const verifySnippet = (secret: string) => `import { createHmac, timingSafeEqual } from 'node:crypto'
 
-// header: the Gantry-Signature request header; body: the raw request body.
-function verify(header, body, secret = process.env.GANTRY_WEBHOOK_SECRET /* ${secret.slice(0, 8)}… */) {
+// header: the Carrack-Signature request header; body: the raw request body.
+function verify(header, body, secret = process.env.CARRACK_WEBHOOK_SECRET /* ${secret.slice(0, 8)}… */) {
   const t = /t=(\\d+)/.exec(header)?.[1]
   const expected = createHmac('sha256', secret).update(\`\${t}.\${body}\`).digest()
   return Math.abs(Date.now() / 1000 - Number(t)) < 300 &&

@@ -28,7 +28,7 @@ export const Route = createFileRoute('/$org/tokens')({
   validateSearch: (search: Record<string, unknown>): { create?: string } => ({
     create: typeof search.create === 'string' ? search.create : undefined,
   }),
-  head: () => ({ meta: [{ title: 'Tokens · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Tokens · Carrack' }] }),
   component: Tokens,
 })
 
@@ -210,7 +210,7 @@ function CreateToken() {
           </DialogHeader>
           <p className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2">
             <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
-            Copy the secret now. Gantry stores only its hash, so it cannot be shown again.
+            Copy the secret now. Carrack stores only its hash, so it cannot be shown again.
           </p>
           <div className="flex items-center gap-1 rounded-lg border border-input bg-muted/60 py-1 pr-1 pl-3">
             <label htmlFor={ids.secret} className="sr-only">

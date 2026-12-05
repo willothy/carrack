@@ -4,9 +4,9 @@ node_modules/
 .nitro/
 .tanstack/
 dist/
-.gantry/
-.gantry-cloud/
-.gantry-saml/
-.gantry-company-sso/
+.carrack/
+.carrack-cloud/
+.carrack-saml/
+.carrack-company-sso/
 test-results/
 playwright-report/

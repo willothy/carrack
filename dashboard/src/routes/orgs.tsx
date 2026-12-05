@@ -19,7 +19,7 @@ import { slugify, slugPattern } from '@/lib/format'
 import { type Credential, refreshCredential, useCredentials } from '@/lib/session'
 
 /**
- * Every org the tab's credentials reach, in the same shell as the orgs themselves: where a Gantry Cloud sign-in
+ * Every org the tab's credentials reach, in the same shell as the orgs themselves: where a Carrack Cloud sign-in
  * lands, with the invitations waiting for the person and, on the hosted dashboard, a way to create an org. A server
  * with a single org skips it (see the index route) unless someone asks for it from the org switcher.
  */
@@ -29,7 +29,7 @@ export const Route = createFileRoute('/orgs')({
     create: search.create === true || search.create === '1' ? true : undefined,
     all: search.all === true || search.all === 1 || search.all === '1' ? true : undefined,
   }),
-  head: () => ({ meta: [{ title: 'Organizations · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Organizations · Carrack' }] }),
   component: OrgsPage,
 })
 
@@ -81,7 +81,7 @@ function Picker({ credential }: { credential: Credential }) {
     <>
       <PageHeader
         title="Choose an organization"
-        description={target.mode === 'linked' ? `Organizations on ${new URL(target.registryUrl).host}.` : 'Every organization you belong to on Gantry.'}
+        description={target.mode === 'linked' ? `Organizations on ${new URL(target.registryUrl).host}.` : 'Every organization you belong to on Carrack.'}
         actions={canCreate && <CreateOrg defaultOpen={search.create === true} />}
       />
       <div className="flex flex-col gap-8">
@@ -203,7 +203,7 @@ function CreateOrg({ defaultOpen = false }: { defaultOpen?: boolean }) {
 
   const create = useMutation({
     mutationFn: async () => {
-      if (!credential) throw new Error('Sign in with Gantry Cloud to create an organization.')
+      if (!credential) throw new Error('Sign in with Carrack Cloud to create an organization.')
       const org = await createClient(target.apiUrl, { token: credential.token }).createOrg({ slug: effectiveSlug, name: name.trim() })
       await refreshCredential(target.apiUrl, credential, true)
       return org

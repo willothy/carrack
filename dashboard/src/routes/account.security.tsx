@@ -15,7 +15,7 @@ import type { CloudClient, CloudSecurity } from '@/lib/cloud'
 import { useTarget } from '@/lib/context'
 
 export const Route = createFileRoute('/account/security')({
-  head: () => ({ meta: [{ title: 'Sign-in & security · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Sign-in & security · Carrack' }] }),
   component: Security,
 })
 
@@ -39,7 +39,7 @@ function Security() {
         <PageHeader title="Sign-in & security" />
         <Notice
           icon={<ShieldCheckIcon />}
-          title="Your Gantry Cloud account manages how you sign in"
+          title="Your Carrack Cloud account manages how you sign in"
           action={
             <a href={url} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
               Open account settings on {target.cloud.primaryHost}
@@ -47,8 +47,8 @@ function Security() {
             </a>
           }
         >
-          This server signs you in through Gantry Cloud. Manage your sign-in methods and two-factor authentication there; they apply to every
-          Gantry registry you use.
+          This server signs you in through Carrack Cloud. Manage your sign-in methods and two-factor authentication there; they apply to every
+          Carrack registry you use.
         </Notice>
       </>
     )
@@ -79,11 +79,11 @@ function CloudSecurityPage() {
     <>
       <PageHeader
         title="Sign-in & security"
-        description="How you sign in to Gantry Cloud, and the second factor it asks for. These apply to every Gantry registry you use."
+        description="How you sign in to Carrack Cloud, and the second factor it asks for. These apply to every Carrack registry you use."
       />
       {!client ? (
         stalled ? (
-          <ErrorState error={new Error('Gantry Cloud did not let you in. Sign in to it again.')} retry={connect} />
+          <ErrorState error={new Error('Carrack Cloud did not let you in. Sign in to it again.')} retry={connect} />
         ) : (
           <SkeletonRows rows={3} columns={2} />
         )

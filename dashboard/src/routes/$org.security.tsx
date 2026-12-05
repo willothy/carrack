@@ -15,13 +15,13 @@ import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
 export const Route = createFileRoute('/$org/security')({
-  head: () => ({ meta: [{ title: 'Security · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Security · Carrack' }] }),
   component: SecurityPage,
 })
 
 /**
  * One place for how people get into the org: single sign-on, verified domains and SSO enforcement, and SCIM (each on
- * its own page, linked from here), and on servers that sign in through Gantry Cloud, requiring two-factor
+ * its own page, linked from here), and on servers that sign in through Carrack Cloud, requiring two-factor
  * authentication and which sign-in methods count.
  */
 function SecurityPage() {
@@ -46,7 +46,7 @@ function SecurityPage() {
               title="Single sign-on"
               detail={
                 cloud
-                  ? 'Companies connect their OIDC or SAML identity provider at Gantry Cloud; verify your email domains and require SSO for them.'
+                  ? 'Companies connect their OIDC or SAML identity provider at Carrack Cloud; verify your email domains and require SSO for them.'
                   : 'Your OpenID Connect or SAML identity provider, verified email domains, and SSO enforcement.'
               }
               badge={!cloud && !sso.isPending ? <Badge variant={ssoConfigured ? 'success' : 'secondary'}>{ssoConfigured ? 'Connected' : 'Not set up'}</Badge> : null}
@@ -99,10 +99,10 @@ function SelfHostedNote() {
 }
 
 const methods: { value: SignInMethod; label: string; detail: string }[] = [
-  { value: 'github', label: 'GitHub', detail: 'Signing in to Gantry Cloud with a GitHub account' },
-  { value: 'google', label: 'Google', detail: 'Signing in to Gantry Cloud with a Google account' },
+  { value: 'github', label: 'GitHub', detail: 'Signing in to Carrack Cloud with a GitHub account' },
+  { value: 'google', label: 'Google', detail: 'Signing in to Carrack Cloud with a Google account' },
   { value: 'email', label: 'Email link', detail: 'A one-time sign-in link sent by email' },
-  { value: 'sso', label: 'Company single sign-on', detail: 'The person’s company identity provider, connected at Gantry Cloud' },
+  { value: 'sso', label: 'Company single sign-on', detail: 'The person’s company identity provider, connected at Carrack Cloud' },
 ]
 
 function SignInRules() {
@@ -149,7 +149,7 @@ function SignInRulesForm({ current }: { current: OrgSecurity }) {
             Two-factor authentication
           </CardTitle>
           <CardDescription>
-            Members who sign in with GitHub, Google, or an email link must have two-factor authentication on their Gantry Cloud account. Signing in through
+            Members who sign in with GitHub, Google, or an email link must have two-factor authentication on their Carrack Cloud account. Signing in through
             company single sign-on counts, since the company’s identity provider owns the second factor.
           </CardDescription>
         </CardHeader>
@@ -171,7 +171,7 @@ function SignInRulesForm({ current }: { current: OrgSecurity }) {
             <LogInIcon className="size-4 text-muted-foreground" />
             Allowed sign-in methods
           </CardTitle>
-          <CardDescription>How members may have signed in to Gantry Cloud to act in this organization.</CardDescription>
+          <CardDescription>How members may have signed in to Carrack Cloud to act in this organization.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           {methods.map((method) => (

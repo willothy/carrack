@@ -20,7 +20,7 @@ import { queries } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/$org/registries/$registry/packages/$')({
-  head: ({ params }) => ({ meta: [{ title: `${params._splat} · Gantry` }] }),
+  head: ({ params }) => ({ meta: [{ title: `${params._splat} · Carrack` }] }),
   component: PackagePage,
 })
 

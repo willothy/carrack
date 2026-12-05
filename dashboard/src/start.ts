@@ -4,8 +4,8 @@ import { resolveTarget } from './server/target'
 
 /**
  * Every page gets a fresh nonce and a strict policy: scripts and styles only from this origin or carrying the nonce,
- * and network access only to this origin, the resolved Gantry server, and (on the hosted dashboard, for the Self-host
- * area) Gantry Cloud. The router stamps the nonce on what it renders.
+ * and network access only to this origin, the resolved Carrack server, and (on the hosted dashboard, for the Self-host
+ * area) Carrack Cloud. The router stamps the nonce on what it renders.
  */
 const securityHeaders = createMiddleware().server(async ({ request, next }) => {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))

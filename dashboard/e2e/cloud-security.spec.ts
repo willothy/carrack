@@ -4,7 +4,7 @@ import { cloudApi, cloudSignIn, hosted, totp, unique } from './support'
 const screenshots = process.env.SCREENSHOTS_DIR
 
 /**
- * Account security on Gantry Cloud, from the hosted dashboard: an authenticator app, recovery codes, a passkey on
+ * Account security on Carrack Cloud, from the hosted dashboard: an authenticator app, recovery codes, a passkey on
  * Chromium's virtual authenticator, and signing other sessions out. Each test uses its own new account, since turning
  * on two-factor authentication changes how it signs in.
  */
@@ -119,7 +119,7 @@ test('adds a passkey and signs in with it', async ({ browser }) => {
   await context.close()
 })
 
-test('signs other Gantry Cloud sessions out from the sessions page', async ({ browser }) => {
+test('signs other Carrack Cloud sessions out from the sessions page', async ({ browser }) => {
   const first = await browser.newContext(fresh)
   const { page, email } = await newAccount(first)
   const second = await browser.newContext(fresh)
@@ -127,7 +127,7 @@ test('signs other Gantry Cloud sessions out from the sessions page', async ({ br
   await cloudSignIn(other, hosted, email)
 
   await page.goto(`${hosted}/account/sessions`)
-  const cloudCard = page.locator('[data-slot=card]').filter({ hasText: 'Browsers signed in to your Gantry Cloud account' })
+  const cloudCard = page.locator('[data-slot=card]').filter({ hasText: 'Browsers signed in to your Carrack Cloud account' })
   await expect(cloudCard.getByRole('listitem')).toHaveCount(2)
   await expect(cloudCard.getByText('This browser')).toHaveCount(1)
   await page.getByRole('button', { name: 'Sign out others' }).click()
@@ -135,7 +135,7 @@ test('signs other Gantry Cloud sessions out from the sessions page', async ({ br
   await expect(page.getByText(/Signed out \d+ other sessions?/)).toBeVisible()
   await expect(cloudCard.getByRole('listitem')).toHaveCount(1)
 
-  // The other browser's dashboard session and its cloud session are gone: it is sent back to Gantry Cloud's sign-in.
+  // The other browser's dashboard session and its cloud session are gone: it is sent back to Carrack Cloud's sign-in.
   await other.goto(`${hosted}/account/sessions`)
   await expect(other).toHaveURL(new RegExp(`^${cloudApi}/login\\?`), { timeout: 15_000 })
   await expect(other.getByLabel('Email', { exact: true })).toBeVisible()

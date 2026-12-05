@@ -254,7 +254,7 @@ export function Domains() {
   return (
     <div className="flex flex-col gap-4">
       <p className="max-w-2xl text-sm text-muted-foreground">
-        People who sign in{mode === 'self-hosted' ? '' : ' with Gantry Cloud'} with a verified email at these domains join {scope.org.name || scope.org.slug} automatically, with the
+        People who sign in{mode === 'self-hosted' ? '' : ' with Carrack Cloud'} with a verified email at these domains join {scope.org.name || scope.org.slug} automatically, with the
         role you pick. Everyone else needs an invitation.
       </p>
       <form onSubmit={add} className="flex flex-wrap items-start gap-2">

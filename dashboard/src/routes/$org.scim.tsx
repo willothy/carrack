@@ -18,7 +18,7 @@ import { useOrg } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
 export const Route = createFileRoute('/$org/scim')({
-  head: () => ({ meta: [{ title: 'Provisioning · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Provisioning · Carrack' }] }),
   component: ScimPage,
 })
 
@@ -91,8 +91,8 @@ function ScimSettingsView({ settings }: { settings: ScimSettings }) {
         <CardHeader>
           <CardTitle>Connection</CardTitle>
           <CardDescription>
-            {settings.served_by === 'gantry-cloud'
-              ? 'Your IdP talks to Gantry Cloud, which passes each request to this server. Give it this base URL and the token.'
+            {settings.served_by === 'carrack-cloud'
+              ? 'Your IdP talks to Carrack Cloud, which passes each request to this server. Give it this base URL and the token.'
               : 'Give your IdP this base URL and the token. Choose HTTP header (Bearer) authentication.'}
           </CardDescription>
         </CardHeader>
@@ -193,7 +193,7 @@ function ScimSettingsView({ settings }: { settings: ScimSettings }) {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>SCIM token created</DialogTitle>
-            <DialogDescription>Copy it into your identity provider now. Gantry stores only its hash, so it cannot be shown again.</DialogDescription>
+            <DialogDescription>Copy it into your identity provider now. Carrack stores only its hash, so it cannot be shown again.</DialogDescription>
           </DialogHeader>
           <div className="flex items-center gap-1">
             <label htmlFor={ids.secret} className="sr-only">

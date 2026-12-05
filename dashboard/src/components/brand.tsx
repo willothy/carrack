@@ -1,4 +1,4 @@
-export function GantryMark({ size = 20 }: { size?: number }) {
+export function CarrackMark({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="shrink-0 text-foreground">
       <rect width="24" height="24" rx="6" fill="currentColor" />

@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test'
 import { cloudApi, cloudSignIn, hosted, linked, startLinkedServer, unique } from './support'
 
 /**
- * The hosted and linked shapes from handoffs/cloud-contract.md, against the real Gantry Cloud and cloud-mode servers
- * from scripts/dev-cloud.sh: target resolution by host, one Gantry Cloud sign-in for every org, invitations,
+ * The hosted and linked shapes from handoffs/cloud-contract.md, against the real Carrack Cloud and cloud-mode servers
+ * from scripts/dev-cloud.sh: target resolution by host, one Carrack Cloud sign-in for every org, invitations,
  * auto-join domains, org creation, and registering a self-hosted server from the Self-host area.
  */
 const fresh = { storageState: { cookies: [], origins: [] } }
@@ -13,7 +13,7 @@ test.describe('target resolution', () => {
     const response = await page.goto(`${linked('nobody-here')}/`)
     expect(response?.status()).toBe(404)
     await expect(page.getByRole('heading', { name: 'There is no workspace here' })).toBeVisible()
-    await expect(page.getByText('nobody-here.gantry.localhost')).toBeVisible()
+    await expect(page.getByText('nobody-here.carrack.localhost')).toBeVisible()
     await expect(page.getByRole('link', { name: /Go to localhost/ })).toHaveAttribute('href', hosted)
   })
 
@@ -124,7 +124,7 @@ test.describe('hosted', () => {
     await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke invitation' }).click()
     await expect(page.getByRole('row').filter({ hasText: other })).toHaveCount(0)
 
-    // The invited person signs in with their own Gantry Cloud account and accepts.
+    // The invited person signs in with their own Carrack Cloud account and accepts.
     const invitee = await browser.newContext(fresh)
     const invitedPage = await invitee.newPage()
     await cloudSignIn(invitedPage, hosted, email)
@@ -153,7 +153,7 @@ test.describe('hosted', () => {
   test('registers a self-hosted server and watches it go active', async ({ page }) => {
     await cloudSignIn(page, hosted)
     await page.getByRole('link', { name: 'Self-host' }).click()
-    await expect(page.getByRole('heading', { name: 'Self-host Gantry' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Self-host Carrack' })).toBeVisible()
 
     const slug = unique('srv')
     await page.getByRole('button', { name: 'Register a server' }).first().click()
@@ -165,14 +165,14 @@ test.describe('hosted', () => {
     expect(token).toMatch(/^gtr_/)
     await page.getByLabel("Your server's public URL").fill('https://registry.example.com')
     const snippet = page.locator('pre').filter({ hasText: 'docker run' })
-    await expect(snippet).toContainText(`GANTRY_CLOUD_REGISTRATION_TOKEN=${token}`)
-    await expect(snippet).toContainText(`GANTRY_CLOUD_URL=${new URL(cloudApi).origin}`)
-    await expect(snippet).toContainText('GANTRY_PUBLIC_URL=https://registry.example.com')
-    await expect(snippet).toContainText('GANTRY_ENCRYPTION_KEY=')
+    await expect(snippet).toContainText(`CARRACK_CLOUD_REGISTRATION_TOKEN=${token}`)
+    await expect(snippet).toContainText(`CARRACK_CLOUD_URL=${new URL(cloudApi).origin}`)
+    await expect(snippet).toContainText('CARRACK_PUBLIC_URL=https://registry.example.com')
+    await expect(snippet).toContainText('CARRACK_ENCRYPTION_KEY=')
     await expect(page.locator('[data-state="pending"]')).toBeVisible()
 
     // Start the server as the docker run would, with the snippet's encryption key.
-    const key = (await snippet.textContent())!.match(/GANTRY_ENCRYPTION_KEY=(\S+)/)![1]!
+    const key = (await snippet.textContent())!.match(/CARRACK_ENCRYPTION_KEY=(\S+)/)![1]!
     const server = startLinkedServer(token, key)
     try {
       await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 30_000 })
@@ -181,7 +181,7 @@ test.describe('hosted', () => {
       await expect(open).toHaveAttribute('href', linked(`server-${slug}`))
       await open.click()
       await expect(page.getByRole('heading', { name: `Sign in to Server ${slug}` })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Sign in with Gantry Cloud' })).toBeEnabled()
+      await expect(page.getByRole('button', { name: 'Sign in with Carrack Cloud' })).toBeEnabled()
     } finally {
       server.stop()
     }
@@ -189,7 +189,7 @@ test.describe('hosted', () => {
 })
 
 test.describe('linked', () => {
-  test('signs in through Gantry Cloud and lists the server’s orgs, without org creation', async ({ page }) => {
+  test('signs in through Carrack Cloud and lists the server’s orgs, without org creation', async ({ page }) => {
     await cloudSignIn(page, linked())
     await expect(page.getByText('Organizations on localhost:')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Create an org' })).toHaveCount(0)

@@ -1,9 +1,9 @@
 /**
- * Decides which Gantry server a request's dashboard talks to, per the Gantry Cloud contract:
+ * Decides which Carrack server a request's dashboard talks to, per the Carrack Cloud contract:
  *
- * - GANTRY_API_URL: full self-hosted. One server with its own per-org single sign-on; no cloud.
- * - The host is GANTRY_CLOUD_PRIMARY_HOST: the hosted server from the cloud's `GET /v1/primary`.
- * - The host is `<slug>.<GANTRY_CLOUD_TENANT_DOMAIN>`: a linked self-hosted server from `GET /v1/tenants/{slug}`.
+ * - CARRACK_API_URL: full self-hosted. One server with its own per-org single sign-on; no cloud.
+ * - The host is CARRACK_CLOUD_PRIMARY_HOST: the hosted server from the cloud's `GET /v1/primary`.
+ * - The host is `<slug>.<CARRACK_CLOUD_TENANT_DOMAIN>`: a linked self-hosted server from `GET /v1/tenants/{slug}`.
  * - Anything else is an unknown workspace.
  *
  * Cloud lookups are cached here for 60 seconds (unknown slugs for 10, so a newly registered server shows up soon).
@@ -11,9 +11,9 @@
 export type Mode = 'self-hosted' | 'hosted' | 'linked'
 
 export type Cloud = {
-  /** Gantry Cloud's API and sign-in pages. */
+  /** Carrack Cloud's API and sign-in pages. */
   url: string
-  /** The hosted dashboard's host, such as app.gantry.dev. */
+  /** The hosted dashboard's host, such as app.carrack.dev. */
   primaryHost: string
   /** Linked servers' dashboards live at `<slug>.<tenantDomain>`. */
   tenantDomain: string | null
@@ -25,11 +25,11 @@ export type Target = {
   mode: Mode
   /** Where the browser sends management API and auth requests. */
   apiUrl: string
-  /** The Gantry server's public URL, for docker, npm, and cargo setup instructions. */
+  /** The Carrack server's public URL, for docker, npm, and cargo setup instructions. */
   registryUrl: string
   /** The linked server's slug. */
   tenant: string | null
-  /** The linked server's name in Gantry Cloud. */
+  /** The linked server's name in Carrack Cloud. */
   displayName: string | null
   cloud: Cloud | null
 }
@@ -72,9 +72,9 @@ function cachedLookup(key: string, load: () => Promise<Lookup>): Promise<Lookup>
 async function fetchServer(cloudUrl: string, path: string): Promise<Lookup> {
   const response = await fetch(cloudUrl + path, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) })
   if (response.status === 404) return { found: false }
-  if (!response.ok) throw new Error(`Gantry Cloud answered ${path} with HTTP ${response.status}`)
+  if (!response.ok) throw new Error(`Carrack Cloud answered ${path} with HTTP ${response.status}`)
   const body = (await response.json()) as { api_url?: unknown; registry_url?: unknown; display_name?: unknown }
-  if (typeof body.api_url !== 'string') throw new Error(`Gantry Cloud's ${path} has no api_url`)
+  if (typeof body.api_url !== 'string') throw new Error(`Carrack Cloud's ${path} has no api_url`)
   const apiUrl = origin(body.api_url)
   return {
     found: true,
@@ -89,7 +89,7 @@ const slugPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 export async function resolveTarget(request: Request): Promise<TargetResult> {
   const url = new URL(request.url)
   const host = url.hostname.toLowerCase()
-  const apiUrl = process.env.GANTRY_API_URL
+  const apiUrl = process.env.CARRACK_API_URL
   if (apiUrl) {
     return {
       ok: true,
@@ -97,22 +97,22 @@ export async function resolveTarget(request: Request): Promise<TargetResult> {
     }
   }
 
-  const cloudUrl = process.env.GANTRY_CLOUD_URL
-  const primaryHost = hostname(process.env.GANTRY_CLOUD_PRIMARY_HOST)
+  const cloudUrl = process.env.CARRACK_CLOUD_URL
+  const primaryHost = hostname(process.env.CARRACK_CLOUD_PRIMARY_HOST)
   if (!cloudUrl || !primaryHost) {
     return {
       ok: false,
       reason: 'unconfigured',
       host,
-      error: 'Set GANTRY_API_URL for a self-hosted Gantry, or GANTRY_CLOUD_URL and GANTRY_CLOUD_PRIMARY_HOST for Gantry Cloud.',
+      error: 'Set CARRACK_API_URL for a self-hosted Carrack, or CARRACK_CLOUD_URL and CARRACK_CLOUD_PRIMARY_HOST for Carrack Cloud.',
       primaryUrl: null,
     }
   }
   const cloud: Cloud = {
     url: origin(cloudUrl),
     primaryHost,
-    tenantDomain: hostname(process.env.GANTRY_CLOUD_TENANT_DOMAIN),
-    serverImage: process.env.GANTRY_SERVER_IMAGE || 'ghcr.io/willothy/gantry',
+    tenantDomain: hostname(process.env.CARRACK_CLOUD_TENANT_DOMAIN),
+    serverImage: process.env.CARRACK_SERVER_IMAGE || 'ghcr.io/willothy/carrack',
   }
   const primaryUrl = `${url.protocol}//${primaryHost}${url.port ? `:${url.port}` : ''}`
 
@@ -124,7 +124,7 @@ export async function resolveTarget(request: Request): Promise<TargetResult> {
     const suffix = cloud.tenantDomain && `.${cloud.tenantDomain}`
     const slug = suffix && host.endsWith(suffix) ? host.slice(0, -suffix.length) : null
     if (!slug || !slugPattern.test(slug)) {
-      return { ok: false, reason: 'unknown', host, error: `There is no Gantry workspace at ${host}.`, primaryUrl }
+      return { ok: false, reason: 'unknown', host, error: `There is no Carrack workspace at ${host}.`, primaryUrl }
     }
     tenant = slug
     path = `/v1/tenants/${slug}`
@@ -135,10 +135,10 @@ export async function resolveTarget(request: Request): Promise<TargetResult> {
     lookup = await cachedLookup(path, () => fetchServer(cloud.url, path))
   } catch (error) {
     console.error(`target: ${error instanceof Error ? error.message : error}`)
-    return { ok: false, reason: 'unavailable', host, error: 'Gantry Cloud could not be reached. Try again in a moment.', primaryUrl }
+    return { ok: false, reason: 'unavailable', host, error: 'Carrack Cloud could not be reached. Try again in a moment.', primaryUrl }
   }
   if (!lookup.found) {
-    return { ok: false, reason: 'unknown', host, error: `There is no Gantry workspace at ${host}.`, primaryUrl }
+    return { ok: false, reason: 'unknown', host, error: `There is no Carrack workspace at ${host}.`, primaryUrl }
   }
   return {
     ok: true,
@@ -153,12 +153,12 @@ export async function resolveTarget(request: Request): Promise<TargetResult> {
   }
 }
 
-/** Gantry serves everything from its root, so only the origin matters. It is also safe to put in a CSP. */
+/** Carrack serves everything from its root, so only the origin matters. It is also safe to put in a CSP. */
 function origin(value: string): string {
   return new URL(value).origin
 }
 
-/** Accepts `app.gantry.dev`, `app.gantry.dev:443`, or a full URL. */
+/** Accepts `app.carrack.dev`, `app.carrack.dev:443`, or a full URL. */
 function hostname(value: string | undefined): string | null {
   const trimmed = value?.trim().toLowerCase()
   if (!trimmed) return null

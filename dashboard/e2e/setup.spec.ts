@@ -12,34 +12,34 @@ import { dexSignIn, seeded } from './support'
  * administrator, and garbage collection from the instance pages. Nobody signs in with an API token.
  */
 
-const port = process.env.GANTRY_DEV_SETUP_PORT ?? '5586'
-const dashboardPort = process.env.GANTRY_DEV_SETUP_DASHBOARD_PORT ?? '5587'
+const port = process.env.CARRACK_DEV_SETUP_PORT ?? '5586'
+const dashboardPort = process.env.CARRACK_DEV_SETUP_DASHBOARD_PORT ?? '5587'
 const server = `http://localhost:${port}`
 const dashboard = `http://localhost:${dashboardPort}`
-const issuer = `http://localhost:${process.env.GANTRY_DEV_DEX_PORT ?? 5591}/dex`
+const issuer = `http://localhost:${process.env.CARRACK_DEV_DEX_PORT ?? 5591}/dex`
 
-let gantry: ChildProcess
+let carrack: ChildProcess
 let vite: ChildProcess
 let dir: string
 let setupToken: Promise<string>
 
 test.beforeAll(async () => {
   test.setTimeout(180_000)
-  // dev-gantry.sh runs the Dex this server signs in with.
+  // dev-carrack.sh runs the Dex this server signs in with.
   await seeded()
-  dir = mkdtempSync(join(tmpdir(), 'gantry-setup-'))
-  const binary = process.env.GANTRY_BIN ?? new URL('../../target/debug/gantry', import.meta.url).pathname
-  gantry = spawn(binary, [], {
+  dir = mkdtempSync(join(tmpdir(), 'carrack-setup-'))
+  const binary = process.env.CARRACK_BIN ?? new URL('../../target/debug/carrack', import.meta.url).pathname
+  carrack = spawn(binary, [], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
       NO_COLOR: '1',
-      GANTRY_DATA_DIR: dir,
-      GANTRY_LISTEN: `127.0.0.1:${port}`,
-      GANTRY_PUBLIC_URL: server,
-      GANTRY_DASHBOARD_ORIGINS: dashboard,
-      GANTRY_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
-      GANTRY_OUTBOUND_ALLOW_CIDRS: '127.0.0.1/32,::1/128',
+      CARRACK_DATA_DIR: dir,
+      CARRACK_LISTEN: `127.0.0.1:${port}`,
+      CARRACK_PUBLIC_URL: server,
+      CARRACK_DASHBOARD_ORIGINS: dashboard,
+      CARRACK_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      CARRACK_OUTBOUND_ALLOW_CIDRS: '127.0.0.1/32,::1/128',
     },
   })
   setupToken = new Promise((resolve) => {
@@ -49,12 +49,12 @@ test.beforeAll(async () => {
       const match = log.match(/setup_token=(gty_[A-Za-z0-9_]+)/)
       if (match) resolve(match[1]!)
     }
-    gantry.stdout!.on('data', read)
-    gantry.stderr!.on('data', read)
+    carrack.stdout!.on('data', read)
+    carrack.stderr!.on('data', read)
   })
   vite = spawn('pnpm', ['dev', '--bypass-lock'], {
     stdio: 'ignore',
-    env: { ...process.env, PORT: dashboardPort, GANTRY_API_URL: server },
+    env: { ...process.env, PORT: dashboardPort, CARRACK_API_URL: server },
   })
   await expect
     .poll(async () => (await fetch(`${dashboard}/favicon.svg`).catch(() => null))?.status ?? 0, { timeout: 120_000 })
@@ -62,7 +62,7 @@ test.beforeAll(async () => {
 })
 
 test.afterAll(() => {
-  gantry?.kill()
+  carrack?.kill()
   vite?.kill()
   if (dir) rmSync(dir, { recursive: true, force: true })
 })
@@ -86,8 +86,8 @@ test('sets up a fresh server, makes the first person to sign in its administrato
   await page.getByRole('button', { name: 'Create organization' }).click()
   await expect(page.getByText(`${server}/auth/callback`)).toBeVisible()
   await page.getByLabel('Issuer URL').fill(issuer)
-  await page.getByLabel('Client ID').fill('gantry')
-  await page.getByLabel('Client secret').fill('gantry-client-secret')
+  await page.getByLabel('Client ID').fill('carrack')
+  await page.getByLabel('Client secret').fill('carrack-client-secret')
   await page.getByLabel('Allowed email domains').fill('example.com')
   await page.getByRole('button', { name: 'Connect' }).click()
 

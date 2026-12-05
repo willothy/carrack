@@ -9,7 +9,7 @@ export const Route = createFileRoute('/')({
 
 /**
  * Signed in, a server with exactly one org goes straight to it (a single-tenant self-hosted server); otherwise to the
- * org list, which is also where a Gantry Cloud sign-in with invitations lands.
+ * org list, which is also where a Carrack Cloud sign-in with invitations lands.
  */
 function Home() {
   const { apiUrl } = useTarget()
