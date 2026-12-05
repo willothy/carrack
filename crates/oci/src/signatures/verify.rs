@@ -110,9 +110,11 @@ pub(crate) enum Candidate {
 pub(crate) type Signer = Value;
 
 /// Verifies a candidate signature of manifest `digest` with `trust`.
-pub(crate) fn verify(candidate: &Candidate, digest: &Digest, trust: &Trust) -> Check<Signer> {
+/// `repositories` are the names the repository goes by, which a simple
+/// signing payload's `docker-reference` must give when it has one.
+pub(crate) fn verify(candidate: &Candidate, digest: &Digest, repositories: &[String], trust: &Trust) -> Check<Signer> {
     let signed = match candidate {
-        Candidate::Simple { payload, annotations } => simple(payload, annotations, digest)?,
+        Candidate::Simple { payload, annotations } => simple(payload, annotations, digest, repositories)?,
         Candidate::Bundle(bundle) => bundle_content(bundle, digest)?,
     };
     let mut failures = Vec::new();
@@ -164,13 +166,19 @@ impl Signed {
     }
 }
 
-fn simple(payload: &[u8], annotations: &Value, digest: &Digest) -> Check<Signed> {
+fn simple(payload: &[u8], annotations: &Value, digest: &Digest, repositories: &[String]) -> Check<Signed> {
     let annotation = |name: &str| annotations.get(name).and_then(Value::as_str);
     let document: Value =
         serde_json::from_slice(payload).map_err(|e| format!("the signed payload is not JSON: {e}"))?;
     let signed_digest = document.pointer("/critical/image/docker-manifest-digest").and_then(Value::as_str);
     if signed_digest != Some(digest.as_str()) {
         return Err(format!("the signature is for {}, not this manifest", signed_digest.unwrap_or("nothing")));
+    }
+    if let Some(reference) = document.pointer("/critical/identity/docker-reference").and_then(Value::as_str)
+        && !reference.is_empty()
+        && !repositories.contains(&reference_repository(reference))
+    {
+        return Err(format!("the signature is for {reference}, not this repository"));
     }
     let kind = document.pointer("/critical/type").and_then(Value::as_str).unwrap_or_default();
     if !SIMPLE_SIGNING_TYPES.contains(&kind) {
@@ -216,6 +224,24 @@ fn simple(payload: &[u8], annotations: &Value, digest: &Digest) -> Check<Signed>
         entries,
         timestamps,
     })
+}
+
+/// The repository path of an image reference, without its registry host,
+/// tag, or digest; Docker Hub's single-component names get `library/`.
+fn reference_repository(reference: &str) -> String {
+    let name = reference.split('@').next().unwrap_or_default();
+    let name = match name.rsplit_once(':') {
+        Some((before, tag)) if !tag.contains('/') => before,
+        _ => name,
+    };
+    let (host, path) = match name.split_once('/') {
+        Some((first, rest)) if first.contains('.') || first.contains(':') || first == "localhost" => {
+            (Some(first), rest)
+        }
+        _ => (None, name),
+    };
+    let hub = host.is_none_or(|h| matches!(h, "docker.io" | "index.docker.io" | "registry-1.docker.io"));
+    if hub && !path.contains('/') { format!("library/{path}") } else { path.to_owned() }
 }
 
 fn certificate_from_pem(pem: &str) -> Check<Certificate> {
@@ -430,6 +456,11 @@ mod tests {
         }
     }
 
+    /// The repositories the recorded signatures were made for.
+    fn names() -> Vec<String> {
+        vec!["acme/apps/hello".into(), "chainguard/static".into()]
+    }
+
     fn digest(d: &str) -> Digest {
         d.parse().unwrap()
     }
@@ -453,21 +484,27 @@ mod tests {
     fn cosign_key_pair_signatures() {
         let legacy =
             simple(include_str!("testdata/key-legacy.layer.json"), include_bytes!("testdata/key-legacy.payload.json"));
-        assert_eq!(verify(&legacy, &digest(KEY_SIGNED), &keys()).unwrap(), json!({ "key": "ci" }));
+        assert_eq!(verify(&legacy, &digest(KEY_SIGNED), &names(), &keys()).unwrap(), json!({ "key": "ci" }));
         let bundle = Candidate::Bundle(serde_json::from_str(include_str!("testdata/key.bundle.json")).unwrap());
-        assert_eq!(verify(&bundle, &digest(KEY_SIGNED), &keys()).unwrap(), json!({ "key": "ci" }));
+        assert_eq!(verify(&bundle, &digest(KEY_SIGNED), &names(), &keys()).unwrap(), json!({ "key": "ci" }));
 
         let rotated = trust(&policy(&[("new", include_str!("testdata/other.pub"))], vec![]));
-        assert!(verify(&legacy, &digest(KEY_SIGNED), &rotated).unwrap_err().contains("not signed by a trusted key"));
-        assert!(verify(&bundle, &digest(KEY_SIGNED), &rotated).is_err());
+        assert!(
+            verify(&legacy, &digest(KEY_SIGNED), &names(), &rotated)
+                .unwrap_err()
+                .contains("not signed by a trusted key")
+        );
+        assert!(verify(&bundle, &digest(KEY_SIGNED), &names(), &rotated).is_err());
         let other = digest(CHAINGUARD_STATIC);
-        assert!(verify(&legacy, &other, &keys()).unwrap_err().contains("not this manifest"));
-        assert!(verify(&bundle, &other, &keys()).unwrap_err().contains("does not name this manifest"));
+        assert!(verify(&legacy, &other, &names(), &keys()).unwrap_err().contains("not this manifest"));
+        assert!(verify(&bundle, &other, &names(), &keys()).unwrap_err().contains("does not name this manifest"));
         let tampered = include_str!("testdata/key-legacy.payload.json").replace("hello", "hellp");
         let tampered = simple(include_str!("testdata/key-legacy.layer.json"), tampered.as_bytes());
-        assert!(verify(&tampered, &digest(KEY_SIGNED), &keys()).is_err());
+        assert!(verify(&tampered, &digest(KEY_SIGNED), &names(), &keys()).is_err());
+        let elsewhere = verify(&legacy, &digest(KEY_SIGNED), &["acme/apps/other".to_owned()], &keys()).unwrap_err();
+        assert_eq!(elsewhere, "the signature is for localhost:5261/acme/apps/hello, not this repository");
         let keyless_only = cosign_identity();
-        assert!(verify(&bundle, &digest(KEY_SIGNED), &keyless_only).unwrap_err().contains("only keyless"));
+        assert!(verify(&bundle, &digest(KEY_SIGNED), &names(), &keyless_only).unwrap_err().contains("only keyless"));
     }
 
     /// A public-good keyless signature in the legacy `.sig` layout, logged
@@ -482,21 +519,27 @@ mod tests {
         let github = "https://token.actions.githubusercontent.com";
         let workflow = "https://github.com/chainguard-images/images/.github/workflows/release.yaml@refs/heads/main";
         let exact = trust(&policy(&[], vec![identity(github, Some(workflow), None)]));
-        let signer = verify(&candidate, &digest(CHAINGUARD_STATIC), &exact).unwrap();
+        let signer = verify(&candidate, &digest(CHAINGUARD_STATIC), &names(), &exact).unwrap();
         assert_eq!(signer["subject"], workflow);
         assert_eq!(signer["logs"], json!(["https://rekor.sigstore.dev"]));
         let pattern =
             trust(&policy(&[], vec![identity(github, None, Some("https://github.com/chainguard-images/.*"))]));
-        assert!(verify(&candidate, &digest(CHAINGUARD_STATIC), &pattern).is_ok());
+        assert!(verify(&candidate, &digest(CHAINGUARD_STATIC), &names(), &pattern).is_ok());
 
         let prefix_only =
             trust(&policy(&[], vec![identity(github, None, Some("https://github.com/chainguard-images"))]));
-        assert!(verify(&candidate, &digest(CHAINGUARD_STATIC), &prefix_only).unwrap_err().contains("does not trust"));
+        assert!(
+            verify(&candidate, &digest(CHAINGUARD_STATIC), &names(), &prefix_only)
+                .unwrap_err()
+                .contains("does not trust")
+        );
         let wrong_issuer = trust(&policy(&[], vec![identity("https://accounts.google.com", Some(workflow), None)]));
-        assert!(verify(&candidate, &digest(CHAINGUARD_STATIC), &wrong_issuer).is_err());
+        assert!(verify(&candidate, &digest(CHAINGUARD_STATIC), &names(), &wrong_issuer).is_err());
         let keys_only = keys();
         assert!(
-            verify(&candidate, &digest(CHAINGUARD_STATIC), &keys_only).unwrap_err().contains("trusts no identities")
+            verify(&candidate, &digest(CHAINGUARD_STATIC), &names(), &keys_only)
+                .unwrap_err()
+                .contains("trusts no identities")
         );
 
         let mut layer: Value = serde_json::from_str(include_str!("testdata/chainguard-static.layer.json")).unwrap();
@@ -508,23 +551,32 @@ mod tests {
             payload: include_bytes!("testdata/chainguard-static.payload.json").to_vec(),
             annotations: layer["annotations"].clone(),
         };
-        assert!(verify(&forged, &digest(CHAINGUARD_STATIC), &exact).unwrap_err().contains("signed entry timestamp"));
+        assert!(
+            verify(&forged, &digest(CHAINGUARD_STATIC), &names(), &exact)
+                .unwrap_err()
+                .contains("signed entry timestamp")
+        );
         layer["annotations"].as_object_mut().unwrap().remove("dev.sigstore.cosign/bundle");
         let unlogged = Candidate::Simple {
             payload: include_bytes!("testdata/chainguard-static.payload.json").to_vec(),
             annotations: layer["annotations"].clone(),
         };
-        assert!(verify(&unlogged, &digest(CHAINGUARD_STATIC), &exact).unwrap_err().contains("transparency log"));
+        assert!(
+            verify(&unlogged, &digest(CHAINGUARD_STATIC), &names(), &exact).unwrap_err().contains("transparency log")
+        );
     }
 
     /// cosign v3's bundle (DSSE, Rekor SET, inclusion proof, and an RFC 3161
     /// timestamp), recorded from ghcr.io/sigstore/cosign/cosign:v3.1.6.
     #[test]
     fn keyless_bundle_with_a_signed_entry_timestamp() {
-        let signer = verify(&Candidate::Bundle(cosign_bundle()), &digest(COSIGN_IMAGE), &cosign_identity()).unwrap();
+        let signer =
+            verify(&Candidate::Bundle(cosign_bundle()), &digest(COSIGN_IMAGE), &names(), &cosign_identity()).unwrap();
         assert_eq!(signer["issuer"], "https://accounts.google.com");
         assert_eq!(signer["certificate_authority"], "https://fulcio.sigstore.dev");
-        assert!(verify(&Candidate::Bundle(cosign_bundle()), &digest(KEY_SIGNED), &cosign_identity()).is_err());
+        assert!(
+            verify(&Candidate::Bundle(cosign_bundle()), &digest(KEY_SIGNED), &names(), &cosign_identity()).is_err()
+        );
     }
 
     /// Without its SET the entry proves inclusion through the Merkle proof
@@ -536,17 +588,18 @@ mod tests {
         let entry = &mut bundle["verificationMaterial"]["tlogEntries"][0];
         entry.as_object_mut().unwrap().remove("inclusionPromise");
         let proven = bundle.clone();
-        assert!(verify(&Candidate::Bundle(proven), &digest(COSIGN_IMAGE), &cosign_identity()).is_ok());
+        assert!(verify(&Candidate::Bundle(proven), &digest(COSIGN_IMAGE), &names(), &cosign_identity()).is_ok());
 
         let mut untimed = bundle.clone();
         untimed["verificationMaterial"].as_object_mut().unwrap().remove("timestampVerificationData");
-        let err = verify(&Candidate::Bundle(untimed), &digest(COSIGN_IMAGE), &cosign_identity()).unwrap_err();
+        let err = verify(&Candidate::Bundle(untimed), &digest(COSIGN_IMAGE), &names(), &cosign_identity()).unwrap_err();
         assert!(err.contains("vouches for when"), "{err}");
 
         let mut wrong_path = bundle.clone();
         wrong_path["verificationMaterial"]["tlogEntries"][0]["inclusionProof"]["hashes"][0] =
             json!(B64.encode([0u8; 32]));
-        let err = verify(&Candidate::Bundle(wrong_path), &digest(COSIGN_IMAGE), &cosign_identity()).unwrap_err();
+        let err =
+            verify(&Candidate::Bundle(wrong_path), &digest(COSIGN_IMAGE), &names(), &cosign_identity()).unwrap_err();
         assert!(err.contains("inclusion proof"), "{err}");
 
         let mut forged_checkpoint = bundle.clone();
@@ -554,7 +607,8 @@ mod tests {
             &mut forged_checkpoint["verificationMaterial"]["tlogEntries"][0]["inclusionProof"]["checkpoint"];
         let note = checkpoint["envelope"].as_str().unwrap().replacen("rekor.sigstore.dev - ", "rekor.example - ", 1);
         checkpoint["envelope"] = json!(note);
-        let err = verify(&Candidate::Bundle(forged_checkpoint), &digest(COSIGN_IMAGE), &cosign_identity()).unwrap_err();
+        let err = verify(&Candidate::Bundle(forged_checkpoint), &digest(COSIGN_IMAGE), &names(), &cosign_identity())
+            .unwrap_err();
         assert!(err.contains("checkpoint"), "{err}");
 
         let mut other_signature = bundle;
@@ -563,8 +617,19 @@ mod tests {
         let last = token.len() - 1;
         token[last] ^= 1;
         timestamps[0]["signedTimestamp"] = json!(B64.encode(token));
-        let err = verify(&Candidate::Bundle(other_signature), &digest(COSIGN_IMAGE), &cosign_identity()).unwrap_err();
+        let err = verify(&Candidate::Bundle(other_signature), &digest(COSIGN_IMAGE), &names(), &cosign_identity())
+            .unwrap_err();
         assert!(err.contains("timestamp"), "{err}");
+    }
+
+    #[test]
+    fn reference_repositories() {
+        assert_eq!(reference_repository("localhost:5261/acme/apps/hello"), "acme/apps/hello");
+        assert_eq!(reference_repository("cgr.dev/chainguard/static:latest"), "chainguard/static");
+        assert_eq!(reference_repository("registry.example.com:443/a/b@sha256:abc"), "a/b");
+        assert_eq!(reference_repository("alpine"), "library/alpine");
+        assert_eq!(reference_repository("docker.io/alpine:3"), "library/alpine");
+        assert_eq!(reference_repository("acme/apps/api"), "acme/apps/api");
     }
 
     #[test]
@@ -581,7 +646,7 @@ mod tests {
         root["certificateAuthorities"].as_array_mut().unwrap().retain(|ca| ca["validFor"].get("end").is_some());
         private.trusted_root = Some(root);
         let trust = Trust::new(&private, None).unwrap();
-        let err = verify(&Candidate::Bundle(cosign_bundle()), &digest(COSIGN_IMAGE), &trust).unwrap_err();
+        let err = verify(&Candidate::Bundle(cosign_bundle()), &digest(COSIGN_IMAGE), &names(), &trust).unwrap_err();
         assert!(err.contains("certificate authority"), "{err}");
         private.trusted_root = Some(json!({ "tlogs": [] }));
         assert!(Trust::new(&private, None).is_err());
