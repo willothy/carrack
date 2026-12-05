@@ -783,6 +783,18 @@ async fn sessions_end_at_logout_and_cors_admits_dashboards() {
     assert_eq!(allowed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], DASHBOARD);
     let refused = preflight("http://evil.test").await.unwrap();
     assert!(!refused.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+
+    // An endpoint this server lacks is a 404 the dashboard can read, not a CORS failure.
+    let missing = h
+        .http
+        .get(format!("{}/api/v1/orgs/acme/no-such-thing", h.base))
+        .header(header::ORIGIN, DASHBOARD)
+        .bearer_auth(&h.admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], DASHBOARD);
 }
 
 #[tokio::test]
