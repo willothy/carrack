@@ -143,7 +143,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.context == '.' && 'rust' || matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.context == '.' && 'rust' || matrix.image }}
       - if: needs.prepare.outputs.publish == 'true'
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image (keyless)
         if: needs.prepare.outputs.publish == 'true'
         env:
@@ -272,7 +272,7 @@ jobs:
           helm push dist/carrack-*.tgz "oci://$IMAGE_PREFIX/charts" 2>&1 | tee push.log
           echo "digest=$(sed -n 's/^Digest: //p' push.log)" >> "$GITHUB_OUTPUT"
       - if: needs.prepare.outputs.publish == 'true'
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the chart (keyless)
         if: needs.prepare.outputs.publish == 'true'
         env:
@@ -322,7 +322,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - if: needs.prepare.outputs.publish == 'true'
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the checksums (keyless)
         if: needs.prepare.outputs.publish == 'true'
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
