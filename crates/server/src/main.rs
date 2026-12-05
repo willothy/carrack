@@ -6,7 +6,9 @@ mod storage;
 
 use clap::CommandFactory;
 
-use crate::cli::{Cli, Command, ConfigCommand, LAYOUT, TokenCommand};
+use gantry_core::audit::Actor;
+
+use crate::cli::{Cli, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -31,6 +33,14 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Config(ConfigCommand::Reference)) => {
             print!("{}", LAYOUT.reference(&Cli::command()));
+            Ok(())
+        }
+        Some(Command::Keys(KeysCommand::Rotate(args))) => {
+            serve::init_logs(args.log_json);
+            let opened = serve::open(&args).await?;
+            let key = opened.encryption_key.ok_or_else(|| anyhow::anyhow!("no encryption keyring is configured"))?;
+            let rotation = gantry_server::keys::rotate(opened.metadata.store.as_ref(), &key, &Actor::system()).await?;
+            println!("{}", serde_json::to_string_pretty(&rotation)?);
             Ok(())
         }
         Some(Command::Serve(args)) => serve::run(*args).await,

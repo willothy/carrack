@@ -6,6 +6,7 @@ mod domains;
 pub(crate) mod error;
 mod gc;
 mod invitations;
+mod keys;
 mod me;
 mod members;
 mod orgs;
@@ -55,6 +56,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(trust_policies::routes())
         .merge(audit::routes())
         .merge(gc::routes())
+        .merge(keys::routes())
         .merge(retention::routes())
         .with_state(state)
 }

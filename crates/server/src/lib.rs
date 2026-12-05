@@ -1,6 +1,7 @@
 pub mod api;
 mod auth;
 pub mod cloud;
+pub mod keys;
 
 use std::sync::Arc;
 

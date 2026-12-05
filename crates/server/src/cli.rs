@@ -46,6 +46,9 @@ pub enum Command {
     /// Check the configuration.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Manage the encryption keyring.
+    #[command(subcommand)]
+    Keys(KeysCommand),
 }
 
 #[derive(Subcommand)]
@@ -62,6 +65,16 @@ pub enum ConfigCommand {
     Check(Box<ServeArgs>),
     /// Print the reference of every setting as Markdown.
     Reference,
+}
+
+#[derive(Subcommand)]
+pub enum KeysCommand {
+    /// Re-encrypt every stored secret (IdP client secrets, upstream
+    /// passwords, the Gantry Cloud credentials) under the active key, so
+    /// older keys can leave the keyring. Each one is audited. With embedded
+    /// metadata, stop the server first (or use POST /api/v1/keys/rotate);
+    /// with Postgres it can run beside it.
+    Rotate(Box<ServeArgs>),
 }
 
 #[derive(Args, Clone)]

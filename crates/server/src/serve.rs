@@ -7,7 +7,8 @@ use anyhow::{Context, bail};
 use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
-    blob::BlobStore,
+    blob::{BlobStore, Bucket},
+    encryption::EncryptionKey,
     gc::Collector,
     model::{Org, new_id, validate_slug},
     outbound,
@@ -28,27 +29,45 @@ use crate::{
 /// How long a fenced server waits for in-flight requests before exiting.
 const FENCED_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
+/// What every command that works on the server's data opens.
+pub struct Opened {
+    pub secrets: Secrets,
+    pub metadata: meta::Metadata,
+    pub bucket: Bucket,
+    pub storage_location: String,
+    pub encryption_key: Option<EncryptionKey>,
+}
+
+pub fn init_logs(json: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,tower_http=info,turso_core=warn".into());
     let logs = tracing_subscriber::fmt().with_env_filter(filter);
-    if args.log_json {
+    if json {
         logs.json().init();
     } else {
         logs.init();
     }
+}
 
-    let mut secrets = settings::check(&args)?;
-    let gc = settings::gc(&args)?;
+/// Checks the settings, then opens storage, metadata, and the keyring.
+pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
+    let mut secrets = settings::check(args)?;
     let storage_url = match &args.storage_url {
         Some(url) => url.clone(),
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
     let (bucket, storage_location) = storage::open(&storage_url)?;
-    let metadata = meta::open(&args, &secrets, (&bucket, &storage_location)).await?;
+    let metadata = meta::open(args, &secrets, (&bucket, &storage_location)).await?;
     let store = metadata.store.clone();
     let encryption_key =
         std::mem::take(&mut secrets.keyring).open(async |name: &str, init| Ok(store.secret(name, init).await?)).await?;
+    Ok(Opened { secrets, metadata, bucket, storage_location, encryption_key })
+}
+
+pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
+    init_logs(args.log_json);
+    let gc = settings::gc(&args)?;
+    let Opened { secrets, metadata, bucket, storage_location, encryption_key } = open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
         .await?

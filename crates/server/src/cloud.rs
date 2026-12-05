@@ -179,6 +179,7 @@ impl CloudMode {
             client_secret: key
                 .encrypt(SECRET_CONTEXT, registration.client_secret.as_bytes())
                 .map_err(|e| e.to_string())?,
+            private_key: None,
             dashboard_origin: dashboard_origin.as_ref().map(|o| o.origin().ascii_serialization()),
             registered_at: Utc::now(),
         };
