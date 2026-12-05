@@ -407,3 +407,29 @@ async fn github_links_from_the_account_settings_to_the_signed_in_account() {
     assert!(page.text().await.unwrap().contains("linked to another Gantry account"));
     cloud.cloud.verify_audit().await.unwrap();
 }
+
+/// The cloud's own pages show the person's generated avatar: blobatar from
+/// the user id, drawn by a module script loading blobatar from the cloud
+/// itself, so nothing leaves it.
+#[tokio::test]
+async fn the_second_factor_page_shows_the_generated_avatar() {
+    let Some(cloud) = support::cloud(Default::default()).await else { return };
+    let mut browser = first_factor(&cloud, "ida@example.com").await;
+    let token = cloud.dashboard_token(&mut browser).await;
+    let (_, security) = cloud.api(Method::GET, "/v1/me/security", &token, None).await;
+    let user_id = security["user"]["id"].as_str().unwrap().to_owned();
+    enroll(&cloud, &token).await;
+
+    let mut next = first_factor(&cloud, "ida@example.com").await;
+    let page = next.get(&format!("{}/login/two-factor?return_to=%2F", cloud.url)).await;
+    let csp = page.headers()["content-security-policy"].to_str().unwrap().to_owned();
+    let body = page.text().await.unwrap();
+    let seed = gantry_core::identity::avatar_seed(&user_id);
+    assert!(body.contains(&format!(r#"data-blobatar="{seed}""#)), "{body}");
+    assert!(body.contains("from '/assets/blobatar-2.7.0.js'"));
+    assert!(csp.contains("script-src 'nonce-") && csp.contains(" 'self'"), "{csp}");
+
+    let script = cloud.http.get(format!("{}/assets/blobatar-2.7.0.js", cloud.url)).send().await.unwrap();
+    assert_eq!(script.headers()["content-type"], "text/javascript; charset=utf-8");
+    assert!(script.text().await.unwrap().contains("as blobatar"));
+}

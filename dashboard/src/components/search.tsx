@@ -79,7 +79,7 @@ function Palette({ onDone }: { onDone: () => void }) {
         key: `org:${org.slug}`,
         title: org.name || org.slug,
         detail: scope ? `Switch to ${org.slug}` : org.slug,
-        badge: <OrgTile name={org.name || org.slug} small />,
+        badge: <OrgTile org={org} small />,
         go: () => navigate({ to: '/$org', params: { org: org.slug } }),
       })
     }

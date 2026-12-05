@@ -416,8 +416,9 @@ async fn home(State(cloud): State<Arc<Cloud>>, headers: HeaderMap) -> Response {
     match accounts::session(&cloud, &headers).await {
         Ok(Some(session)) => {
             let body = format!(
-                r#"<div class="card"><p class="hint" role="status">Signed in as <strong>{}</strong>.</p>
+                r#"<div class="card"><p class="who" role="status">{}<span>Signed in as <strong>{}</strong>.</span></p>
 <form method="post" action="/logout"><button class="button" type="submit">Sign out</button></form></div>"#,
+                pages::avatar(&session.user.id),
                 escape(&session.user.email)
             );
             pages::page(StatusCode::OK, "Signed in", "You're signed in", None, &body)

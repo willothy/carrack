@@ -116,6 +116,7 @@ macro_rules! suite {
             manifest_parents_are_the_indexes_listing_a_manifest,
             instance_admins_grant_once_and_revoke,
             the_last_instance_admin_keeps_the_role,
+            identity_subjects_at_one_issuer,
             org_security_replaces_per_org,
             user_tokens_cover_every_org,
         );

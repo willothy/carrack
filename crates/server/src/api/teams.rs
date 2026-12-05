@@ -11,13 +11,19 @@ use chrono::Utc;
 use gantry_core::{
     Error,
     auth::Grant,
-    identity::{Team, TeamMember, TeamSource, User},
+    identity::{Team, TeamMember, TeamSource},
     model::{new_id, validate_slug},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, error::ApiError, member_org, validate_grants};
+use super::{
+    ApiState,
+    auth::Auth,
+    avatars::{self, UserView},
+    error::ApiError,
+    member_org, validate_grants,
+};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
@@ -37,7 +43,7 @@ struct TeamView {
 #[derive(Serialize)]
 struct TeamMemberView {
     #[serde(flatten)]
-    user: User,
+    user: UserView,
     source: TeamSource,
 }
 
@@ -101,7 +107,11 @@ async fn show(
     let org = member_org(&state, &ctx, &org, false).await?;
     let team = find(&state, &org.id, &team).await?;
     let members = state.gantry.meta.team_members(&team.id).await?;
-    let members = members.into_iter().map(|m: TeamMember| TeamMemberView { user: m.user, source: m.source }).collect();
+    let seeds = avatars::seeds(&state, members.iter().map(|m| m.user.id.clone()).collect()).await?;
+    let members = members
+        .into_iter()
+        .map(|m: TeamMember| TeamMemberView { user: avatars::view(m.user, &seeds), source: m.source })
+        .collect();
     Ok(Json(TeamView { team, members }))
 }
 

@@ -13,6 +13,8 @@ export type Credential = {
   /** The signed-in user's email and id; tokens have none. */
   email?: string
   userId?: string
+  /** Seeds the user's generated avatar (`User.avatar_seed`). */
+  avatarSeed?: string
   /** Every org the identity belongs to, for the org switcher. */
   memberships: Membership[]
   /**
@@ -92,6 +94,7 @@ export async function identify(client: Client, token: string, expiresAt: string 
       name: me.user.name || me.user.email,
       email: me.user.email,
       userId: me.user.id,
+      avatarSeed: me.user.avatar_seed ?? me.user.id,
       memberships: me.memberships,
       actsIn: sessionOrg ? [sessionOrg] : slugs(me.memberships),
       expiresAt: expiresAt ?? me.session?.expires_at ?? null,

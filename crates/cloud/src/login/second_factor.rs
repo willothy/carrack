@@ -55,7 +55,7 @@ async fn render(cloud: &Cloud, session: &Session, return_to: &str, error: Option
         Ok(status) => status,
         Err(err) => return failure(err),
     };
-    let mut body = String::new();
+    let mut body = pages::identity(&session.user.id, &session.user.email);
     if let Some((_, message)) = error {
         body.push_str(&format!(r#"<p class="alert" role="alert">{}</p>"#, escape(message)));
     }
@@ -118,7 +118,7 @@ document.getElementById('passkey').addEventListener('click', async () => {{
         error.map(|(status, _)| status).unwrap_or(StatusCode::OK),
         "Two-factor authentication",
         "Two-factor authentication",
-        Some(&format!("Signing in as {}", session.user.email)),
+        None,
         &body,
         script.as_deref(),
         &super::return_origins(cloud, return_to).await,

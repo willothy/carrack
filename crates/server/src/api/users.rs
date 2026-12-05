@@ -8,15 +8,16 @@ use axum::{
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
-use gantry_core::{
-    Ctx, Error,
-    identity::{Role, User},
-    model::Org,
-};
+use gantry_core::{Ctx, Error, identity::Role, model::Org};
 use serde::Serialize;
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, error::ApiError};
+use super::{
+    ApiState,
+    auth::Auth,
+    avatars::{self, UserView},
+    error::ApiError,
+};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
@@ -45,13 +46,13 @@ struct OrgMembership {
 #[derive(Serialize)]
 struct UserDetail {
     #[serde(flatten)]
-    user: User,
+    user: UserView,
     memberships: Vec<OrgMembership>,
 }
 
-async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<User>>, ApiError> {
+async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<UserView>>, ApiError> {
     instance_admin(&ctx)?;
-    Ok(Json(state.gantry.meta.list_users().await?))
+    Ok(Json(avatars::views(&state, state.gantry.meta.list_users().await?).await?))
 }
 
 async fn detail(state: &ApiState, user_id: &str) -> Result<UserDetail, ApiError> {
@@ -68,6 +69,7 @@ async fn detail(state: &ApiState, user_id: &str) -> Result<UserDetail, ApiError>
             });
         }
     }
+    let user = avatars::views(state, vec![user]).await?.remove(0);
     Ok(UserDetail { user, memberships })
 }
 

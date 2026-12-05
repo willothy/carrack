@@ -149,3 +149,26 @@ pub async fn teams_update_and_cascade(meta: &dyn MetaStore) {
         ]
     );
 }
+
+pub async fn identity_subjects_at_one_issuer(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let ada = user(meta, &org, "ada@acme.dev").await;
+    let bob = user(meta, &org, "bob@acme.dev").await;
+    let cloud = UserIdentity {
+        issuer: "https://cloud".into(),
+        subject: "cloud-ada".into(),
+        user_id: ada.id.clone(),
+        created_at: Utc::now(),
+    };
+    meta.add_user_identity(&cloud, &audit(None, "user.identity")).await.unwrap();
+
+    let ids = [ada.id.clone(), bob.id.clone(), new_id()];
+    let found = meta.identity_subjects("https://cloud", &ids).await.unwrap();
+    assert_eq!(found, [(ada.id.clone(), "cloud-ada".to_owned())]);
+    let mut at_idp = meta.identity_subjects("https://idp", &ids).await.unwrap();
+    at_idp.sort();
+    let mut expected = vec![(ada.id.clone(), "ada@acme.dev".to_owned()), (bob.id.clone(), "bob@acme.dev".to_owned())];
+    expected.sort();
+    assert_eq!(at_idp, expected);
+    assert!(meta.identity_subjects("https://cloud", &[]).await.unwrap().is_empty());
+}

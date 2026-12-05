@@ -189,6 +189,8 @@ export type AuditEvent = {
   at: string
   org_id: string | null
   actor: { kind: string; id: string | null; name: string | null }
+  /** Seeds the generated avatar of the user who acted (`User.avatar_seed`). */
+  actor_avatar_seed?: string
   action: string
   target: string
   details: unknown
@@ -220,6 +222,8 @@ export type User = {
   last_login_at?: string | null
   /** Set while an instance administrator has suspended the account everywhere. */
   suspended_at?: string | null
+  /** Seeds the generated avatar: a digest of the Gantry Cloud identity, the same on the cloud and every linked server, or else the user id. */
+  avatar_seed?: string
 }
 /** Why an org's rules keep a session out: it lacks two-factor authentication, or signed in a way the org does not allow. */
 export type MembershipBlock = 'two_factor_required' | 'sign_in_method'
@@ -274,7 +278,7 @@ export type ScimSettings = {
   token: { id: string; created_at: string; created_by: string | null; last_used_at: string | null } | null
   last_activity: { at: string; action: string; target: string; details: Record<string, unknown> } | null
 }
-export type Team = { slug: string; name: string; idp_group: string | null; grants: Grant[]; members?: TeamMember[] }
+export type Team = { id: string; slug: string; name: string; idp_group: string | null; grants: Grant[]; members?: TeamMember[] }
 export type NewTeam = { slug: string; name: string; idp_group?: string | null; grants: Grant[] }
 
 export type SsoConfig = {

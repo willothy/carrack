@@ -55,6 +55,7 @@ import { type Credential, credentialFor, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { GantryMark } from './brand'
+import { Avatar } from './avatar'
 import { Search } from './search'
 
 /**
@@ -175,12 +176,9 @@ function InstanceNav() {
   return <NavGroup label="Instance" items={items} />
 }
 
-export function OrgTile({ name, small }: { name: string; small?: boolean }) {
-  return (
-    <span aria-hidden="true" className={cn('grid shrink-0 place-items-center rounded-md bg-foreground font-semibold text-background uppercase', small ? 'size-5 text-[10px]' : 'size-8 text-xs')}>
-      {name.slice(0, 1)}
-    </span>
-  )
+/** An org's avatar, generated from its id. */
+export function OrgTile({ org, small }: { org: Pick<Org, 'id'>; small?: boolean }) {
+  return <Avatar id={org.id} size={small ? 20 : 32} square />
 }
 
 /** Every org the tab's credentials know of, by slug, with the role in each. */
@@ -217,7 +215,7 @@ function OrgSwitcher() {
         <DropdownMenu>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Switch organization" className="data-popup-open:bg-sidebar-accent" />}>
             {current ? (
-              <OrgTile name={title} />
+              <OrgTile org={current} />
             ) : (
               <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md border bg-card">
                 <GantryMark size={18} />
@@ -240,7 +238,7 @@ function OrgSwitcher() {
                       credential ? navigate({ to: '/$org', params: { org: org.slug } }) : navigate({ to: '/sign-in', search: { org: org.slug } })
                     }
                   >
-                    <OrgTile name={org.name || org.slug} small />
+                    <OrgTile org={org} small />
                     <span className="flex-1 truncate">{org.name || org.slug}</span>
                     {org.slug === current?.slug ? (
                       <CheckIcon className="text-primary-text" />
@@ -306,9 +304,13 @@ function AccountMenu() {
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Account" className="data-popup-open:bg-sidebar-accent" />}>
-            <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold uppercase">
-              {account.name.slice(0, 1)}
-            </span>
+            {account.credential?.userId ? (
+              <Avatar id={account.credential.avatarSeed ?? account.credential.userId} />
+            ) : (
+              <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold uppercase">
+                {account.name.slice(0, 1)}
+              </span>
+            )}
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
               <span className="truncate font-medium">{account.name}</span>
               <span className="truncate text-xs text-muted-foreground">{account.detail}</span>

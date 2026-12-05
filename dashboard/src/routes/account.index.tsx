@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Avatar } from '@/components/avatar'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useCloudAccount } from '@/components/cloud-account'
 import { OrgTile, useAccount, useKnownOrgs } from '@/components/shell'
@@ -34,8 +35,8 @@ function Profile() {
       <div className="flex flex-col gap-6">
         <Card>
           <CardContent className="flex items-center gap-4">
-            {user?.picture ? (
-              <img src={user.picture} alt="" referrerPolicy="no-referrer" className="size-14 rounded-full border object-cover" />
+            {account.credential?.userId ? (
+              <Avatar id={account.credential.avatarSeed ?? account.credential.userId} picture={user?.picture} size={56} />
             ) : (
               <span aria-hidden="true" className="grid size-14 place-items-center rounded-full bg-muted text-lg font-semibold uppercase">
                 {name.slice(0, 1)}
@@ -61,7 +62,7 @@ function Profile() {
               <ul className="-my-1 divide-y">
                 {orgs.map(({ org, role }) => (
                   <li key={org.slug} className="flex items-center gap-3 py-2">
-                    <OrgTile name={org.name || org.slug} small />
+                    <OrgTile org={org} small />
                     <Link to="/$org" params={{ org: org.slug }} className="flex-1 truncate text-sm font-medium hover:underline">
                       {org.name || org.slug}
                     </Link>

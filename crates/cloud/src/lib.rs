@@ -173,6 +173,7 @@ impl Cloud {
         Router::new()
             .route("/healthz", axum::routing::get(|| async { "ok" }))
             .route("/readyz", axum::routing::get(readyz))
+            .route(pages::BLOBATAR_PATH, axum::routing::get(pages::blobatar_js))
             .merge(cross_origin)
             .merge(oauth::router())
             .merge(login::router())

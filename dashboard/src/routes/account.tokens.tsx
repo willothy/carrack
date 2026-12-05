@@ -48,7 +48,7 @@ function Tokens() {
             return (
               <Card key={org.slug}>
                 <CardHeader className="flex flex-row items-center gap-3">
-                  <OrgTile name={org.name || org.slug} small />
+                  <OrgTile org={org} small />
                   <CardTitle className="flex-1">{org.name || org.slug}</CardTitle>
                   <Link to="/$org/tokens" params={{ org: org.slug }} search={{ create: '' }} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                     <PlusIcon />

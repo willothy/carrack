@@ -98,7 +98,7 @@ async fn new_passkey(
         Err(err) => return failure(err),
     }
     let body = format!(
-        r#"<p class="alert" role="alert" id="webauthn-error" hidden></p>
+        r#"{who}<p class="alert" role="alert" id="webauthn-error" hidden></p>
 <div class="card" id="add">
 <form id="passkey-form">
 <label for="name">Name</label>
@@ -114,6 +114,7 @@ async fn new_passkey(
 <a class="button primary" href="{back}">I saved them, continue</a>
 </div>"#,
         back = escape(back.as_str()),
+        who = pages::identity(&session.user.id, &session.user.email),
     );
     let script = format!(
         r#"
@@ -149,15 +150,7 @@ document.getElementById('passkey-form').addEventListener('submit', async (event)
 }});"#,
         back = pages::script_string(back.as_str()),
     );
-    pages::scripted(
-        StatusCode::OK,
-        "Add a passkey",
-        "Add a passkey or security key",
-        Some(&format!("For {}", session.user.email)),
-        &body,
-        Some(&script),
-        &[],
-    )
+    pages::scripted(StatusCode::OK, "Add a passkey", "Add a passkey or security key", None, &body, Some(&script), &[])
 }
 
 /// Whether `session` may change the account's sign-in: the account has no
@@ -208,7 +201,7 @@ async fn render_verify(cloud: &Cloud, session: &Session, return_to: Option<&str>
     if !status.enabled {
         return Redirect::to(&back).into_response();
     }
-    let mut body = String::new();
+    let mut body = pages::identity(&session.user.id, &session.user.email);
     if let Some(message) = error {
         body.push_str(&format!(r#"<p class="alert" role="alert">{}</p>"#, escape(message)));
     }
@@ -268,7 +261,7 @@ document.getElementById('passkey').addEventListener('click', async () => {{
         if error.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK },
         "Confirm it's you",
         "Confirm it's you",
-        Some(&format!("Before you change how {} signs in", session.user.email)),
+        Some("Before you change how you sign in"),
         &body,
         script.as_deref(),
         &targets,

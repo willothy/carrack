@@ -26,6 +26,16 @@ pub struct User {
     pub suspended_at: Option<DateTime<Utc>>,
 }
 
+/// The seed of the generated avatar of someone who signs in through Gantry
+/// Cloud: a digest of their cloud subject (the cloud's id for them), so the
+/// cloud and every server linked to it draw the same face, and the subject
+/// itself is not shown. Anyone else's seed is their user id on the server.
+pub fn avatar_seed(cloud_subject: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(format!("gantry avatar seed\0{cloud_subject}").as_bytes());
+    hex::encode(&digest[..16])
+}
+
 /// Who a user is at one identity provider: the ID token's `iss` and `sub`.
 #[derive(Clone, Debug, Serialize)]
 pub struct UserIdentity {

@@ -139,6 +139,9 @@ pub trait MetaStore: Send + Sync + 'static {
 
     async fn user(&self, id: &str) -> Result<Option<User>>;
     async fn user_by_identity(&self, issuer: &str, subject: &str) -> Result<Option<User>>;
+    /// The subject at `issuer` of each of `user_ids` that has an identity
+    /// there, as `(user id, subject)`.
+    async fn identity_subjects(&self, issuer: &str, user_ids: &[String]) -> Result<Vec<(String, String)>>;
     /// Creates a user with their first identity.
     async fn create_user(&self, user: &User, identity: &UserIdentity, audit: &AuditRecord) -> Result<()>;
     /// Refreshes a user's email and name from their IdP; audited only when

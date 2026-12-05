@@ -2,6 +2,8 @@
 //! SSO, by invitation, or through SCIM; administrators can also add existing
 //! users, change roles, and suspend, reactivate, or remove members.
 
+use std::collections::HashMap;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -11,14 +13,20 @@ use axum::{
 use chrono::{DateTime, Utc};
 use gantry_core::{
     Ctx, Error,
-    identity::{Role, User},
+    identity::Role,
     model::Org,
     scim::{ScimMember, ScimMemberFilter},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, error::ApiError, member_org};
+use super::{
+    ApiState,
+    auth::Auth,
+    avatars::{self, UserView},
+    error::ApiError,
+    member_org,
+};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
@@ -37,7 +45,7 @@ struct ScimInfo {
 
 #[derive(Serialize)]
 struct Member {
-    user: User,
+    user: UserView,
     role: Role,
     created_at: DateTime<Utc>,
     /// Set while the member is suspended in this org (see also
@@ -48,22 +56,28 @@ struct Member {
     scim: Option<ScimInfo>,
 }
 
-impl From<ScimMember> for Member {
-    fn from(member: ScimMember) -> Self {
+impl Member {
+    fn new(member: ScimMember, seeds: &HashMap<String, String>) -> Self {
         Self {
             role: member.membership.role,
             created_at: member.membership.created_at,
             suspended_at: member.membership.suspended_at,
             pending: !member.linked,
             scim: member.scim.map(|s| ScimInfo { user_name: s.user_name, external_id: s.external_id }),
-            user: member.user,
+            user: avatars::view(member.user, seeds),
         }
     }
 }
 
+/// `members`, with their users' avatar seeds.
+async fn members(state: &ApiState, members: Vec<ScimMember>) -> Result<Vec<Member>, ApiError> {
+    let seeds = avatars::seeds(state, members.iter().map(|m| m.user.id.clone()).collect()).await?;
+    Ok(members.into_iter().map(|m| Member::new(m, &seeds)).collect())
+}
+
 async fn find(state: &ApiState, org: &Org, user_id: &str) -> Result<Member, ApiError> {
     let found = state.gantry.meta.scim_members(&org.id, &ScimMemberFilter::UserId(user_id.to_owned())).await?;
-    Ok(found.into_iter().next().map(Member::from).ok_or_else(|| Error::not_found(format!("member {user_id}")))?)
+    Ok(members(state, found).await?.into_iter().next().ok_or_else(|| Error::not_found(format!("member {user_id}")))?)
 }
 
 async fn list(
@@ -72,9 +86,8 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<Member>>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    let mut members: Vec<Member> =
-        state.gantry.meta.scim_members(&org.id, &ScimMemberFilter::All).await?.into_iter().map(Member::from).collect();
-    members.sort_by(|a, b| (&a.user.email, &a.user.id).cmp(&(&b.user.email, &b.user.id)));
+    let mut members = members(&state, state.gantry.meta.scim_members(&org.id, &ScimMemberFilter::All).await?).await?;
+    members.sort_by(|a, b| (&a.user.user.email, &a.user.user.id).cmp(&(&b.user.user.email, &b.user.user.id)));
     Ok(Json(members))
 }
 
@@ -136,7 +149,7 @@ async fn set_suspended(
     }
     let member = find(state, &org, user_id).await?;
     let action = if suspended { "member.suspend" } else { "member.reactivate" };
-    let details = json!({ "email": member.user.email, "source": "api" });
+    let details = json!({ "email": member.user.user.email, "source": "api" });
     if !state
         .gantry
         .meta

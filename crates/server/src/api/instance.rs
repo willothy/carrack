@@ -10,17 +10,22 @@ use axum::{
     http::StatusCode,
     routing::{post, put},
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use gantry_core::{
     Ctx, Error,
     auth::{TokenKind, parse_token, secret_matches},
     identity::Role,
     security::{AdminRevoke, InstanceAdmin},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, error::ApiError};
+use super::{
+    ApiState,
+    auth::Auth,
+    avatars::{self, UserView},
+    error::ApiError,
+};
 use crate::setup::FIRST_ADMIN_CLAIM;
 
 pub(super) fn routes() -> Router<ApiState> {
@@ -37,16 +42,37 @@ fn instance_admin(ctx: &Ctx) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<InstanceAdmin>>, ApiError> {
-    instance_admin(&ctx)?;
-    Ok(Json(state.gantry.meta.instance_admins().await?))
+/// An instance administrator, with their avatar seed.
+#[derive(Serialize)]
+struct AdminView {
+    user: UserView,
+    granted_at: DateTime<Utc>,
+    granted_by: Option<String>,
 }
 
-async fn find(state: &ApiState, user_id: &str) -> Result<InstanceAdmin, ApiError> {
+async fn admins(state: &ApiState) -> Result<Vec<AdminView>, ApiError> {
     let admins = state.gantry.meta.instance_admins().await?;
+    let seeds = avatars::seeds(state, admins.iter().map(|a| a.user.id.clone()).collect()).await?;
     Ok(admins
         .into_iter()
-        .find(|a| a.user.id == user_id)
+        .map(|a: InstanceAdmin| AdminView {
+            user: avatars::view(a.user, &seeds),
+            granted_at: a.granted_at,
+            granted_by: a.granted_by,
+        })
+        .collect())
+}
+
+async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<AdminView>>, ApiError> {
+    instance_admin(&ctx)?;
+    Ok(Json(admins(&state).await?))
+}
+
+async fn find(state: &ApiState, user_id: &str) -> Result<AdminView, ApiError> {
+    Ok(admins(state)
+        .await?
+        .into_iter()
+        .find(|a| a.user.user.id == user_id)
         .ok_or_else(|| Error::NotFound("no such administrator".into()))?)
 }
 
@@ -55,7 +81,7 @@ async fn grant(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(user_id): Path<String>,
-) -> Result<(StatusCode, Json<InstanceAdmin>), ApiError> {
+) -> Result<(StatusCode, Json<AdminView>), ApiError> {
     instance_admin(&ctx)?;
     let meta = &state.gantry.meta;
     let user = meta.user(&user_id).await?.ok_or_else(|| Error::NotFound(format!("user {user_id}")))?;
@@ -99,7 +125,7 @@ async fn claim(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Json(body): Json<Claim>,
-) -> Result<(StatusCode, Json<InstanceAdmin>), ApiError> {
+) -> Result<(StatusCode, Json<AdminView>), ApiError> {
     let token = ctx.principal.token().ok_or(Error::Unauthenticated)?;
     let user = ctx.principal.user().ok_or_else(|| Error::forbidden("sign in through single sign-on to claim"))?;
     if token.kind != TokenKind::Session {
