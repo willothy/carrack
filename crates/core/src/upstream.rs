@@ -29,8 +29,14 @@ use futures::{
 };
 use gantry_outbound::{Policy, describe};
 use reqwest::{StatusCode, header};
+use tracing::Instrument;
 
-use crate::{Digest, Error, Gantry, Result, digest::Algorithm, encryption::EncryptionKey, model::Registry};
+use crate::{
+    Digest, Error, Gantry, Result,
+    digest::Algorithm,
+    encryption::EncryptionKey,
+    model::{Registry, RegistryFormat},
+};
 
 /// The response header that says how a proxied response was served.
 pub const CACHE_HEADER: &str = "x-gantry-cache";
@@ -201,6 +207,38 @@ fn duplicate(err: &Error) -> Error {
     }
 }
 
+/// Sends a request to a pull-through cache's upstream in a span, timing it by
+/// format and outcome (`gantry_upstream_request_duration_seconds`) until the
+/// response headers arrive.
+pub async fn send(format: RegistryFormat, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let (client, request) = request.build_split();
+    let request = request.map_err(|err| Error::upstream(describe(err)))?;
+    let span = tracing::debug_span!(
+        "upstream",
+        format = format.as_str(),
+        method = %request.method(),
+        host = request.url().host_str().unwrap_or_default(),
+        status = tracing::field::Empty,
+    );
+    let started = Instant::now();
+    let result = client.execute(request).instrument(span.clone()).await;
+    let outcome = match &result {
+        Ok(response) => {
+            span.record("status", response.status().as_u16());
+            match response.status().as_u16() / 100 {
+                1 | 2 => "2xx",
+                3 => "3xx",
+                4 => "4xx",
+                _ => "5xx",
+            }
+        }
+        Err(_) => "error",
+    };
+    metrics::histogram!("gantry_upstream_request_duration_seconds", "format" => format.as_str(), "outcome" => outcome)
+        .record(started.elapsed().as_secs_f64());
+    result.map_err(|err| Error::upstream(describe(err)))
+}
+
 /// A document served from a proxy registry's cache or its upstream.
 #[derive(Clone)]
 pub struct Document {
@@ -232,10 +270,10 @@ where
     {
         return Ok(Some(Document { body: body.clone(), status: CacheStatus::Hit }));
     }
-    let (gantry_, registry_id, key_) = (gantry.clone(), registry.id.clone(), key.to_owned());
+    let (gantry_, format, registry_id, key_) = (gantry.clone(), registry.format, registry.id.clone(), key.to_owned());
     let previous = entry.clone().filter(|_| cached.is_some());
     let (_, flight) = gantry.upstream.single_flight(format!("{}/document/{key}", registry.id), move || {
-        refresh(gantry_, registry_id, key_, previous, request)
+        refresh(gantry_, format, registry_id, key_, previous, request)
     });
     match (flight.await, cached) {
         (Err(Error::Upstream(message)), Some(body)) => {
@@ -248,6 +286,7 @@ where
 
 async fn refresh<R>(
     gantry: Arc<Gantry>,
+    format: RegistryFormat,
     registry_id: String,
     key: String,
     previous: Option<UpstreamEntry>,
@@ -260,7 +299,7 @@ where
     if let Some(etag) = previous.as_ref().and_then(|e| e.etag.as_deref()) {
         request = request.header(header::IF_NONE_MATCH, etag);
     }
-    let response = request.send().await.map_err(|err| Error::upstream(describe(err)))?;
+    let response = send(format, request).await?;
     let url = response.url().clone();
     let status = response.status();
     let now = Utc::now();

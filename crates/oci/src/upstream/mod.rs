@@ -14,7 +14,12 @@ mod manifests;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{Error, Gantry, Result, model::Registry, outbound, upstream::Credentials};
+use gantry_core::{
+    Error, Gantry, Result,
+    model::{Registry, RegistryFormat},
+    outbound,
+    upstream::{self, Credentials},
+};
 use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
 
@@ -72,7 +77,7 @@ impl Remote {
                 if let Some(authorization) = authorization {
                     request = request.header(header::AUTHORIZATION, authorization);
                 }
-                request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))
+                upstream::send(RegistryFormat::Oci, request).await
             }
         };
         let cached = self.gantry.upstream.cached_token(&token_key).map(|token| format!("Bearer {token}"));
@@ -121,7 +126,7 @@ impl Remote {
         if let Some(credentials) = credentials {
             request = request.header(header::AUTHORIZATION, basic(credentials));
         }
-        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let response = upstream::send(RegistryFormat::Oci, request).await?;
         if !response.status().is_success() {
             return Err(Error::upstream(format!("the upstream's token endpoint answered {}", response.status())));
         }

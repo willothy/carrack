@@ -20,7 +20,7 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     auth::Action,
     digest::Algorithm,
-    model::{BlobLink, Publish, RefKind, Registry, VersionRef},
+    model::{BlobLink, Publish, RefKind, Registry, RegistryFormat, VersionRef},
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Document, Fetched, Source},
 };
@@ -147,7 +147,7 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, token);
         }
-        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let response = upstream::send(RegistryFormat::Cargo, request).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(Error::not_found(format!("{url}"))),
             status if status.is_success() => Ok(Source {
