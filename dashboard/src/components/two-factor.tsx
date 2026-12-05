@@ -21,7 +21,8 @@ export function stepUpMessage(error: unknown): unknown {
 
 /**
  * Confirms a change to an account with two-factor authentication: a current code from the authenticator app or a
- * recovery code, which the cloud checks before it changes anything.
+ * recovery code, which the cloud checks before it changes anything. `passkeyHref` offers the cloud's page that
+ * confirms with a passkey instead, after which this browser needs no code for a few minutes.
  */
 export function StepUpDialog({
   trigger,
@@ -31,6 +32,7 @@ export function StepUpDialog({
   confirm,
   destructive,
   required,
+  passkeyHref,
   onConfirm,
 }: {
   trigger: ReactElement
@@ -41,6 +43,7 @@ export function StepUpDialog({
   destructive?: boolean
   /** Without two-factor authentication there is nothing to ask for. */
   required: boolean
+  passkeyHref?: string
   onConfirm: (code: string) => Promise<unknown>
 }) {
   const [open, setOpen] = useState(false)
@@ -79,7 +82,17 @@ export function StepUpDialog({
             <Field>
               <FieldLabel htmlFor={id}>Authentication code</FieldLabel>
               <Input id={id} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" autoFocus spellCheck={false} className="font-mono" />
-              <FieldDescription>The 6-digit code from your authenticator app, or one of your recovery codes.</FieldDescription>
+              <FieldDescription>
+                The 6-digit code from your authenticator app, or one of your recovery codes.
+                {passkeyHref && (
+                  <>
+                    {' '}
+                    <a href={passkeyHref} className="font-medium text-primary-text hover:underline">
+                      Use a passkey instead
+                    </a>
+                  </>
+                )}
+              </FieldDescription>
             </Field>
           )}
           <InlineError error={stepUpMessage(run.error)} />

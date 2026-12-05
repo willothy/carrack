@@ -25,6 +25,8 @@ export type CloudSecurity = {
   email_sign_in: boolean
   available: { github: boolean; google: boolean; passkeys: boolean }
   two_factor: { enabled: boolean; totp: string | null; passkeys: CloudPasskey[]; recovery_codes_remaining: number }
+  /** Until when this browser may change the account without another second factor, after confirming one. */
+  step_up_until?: string | null
 }
 export type TotpSetup = { secret: string; uri: string; qr_svg: string }
 export type CloudSession = {
@@ -115,7 +117,7 @@ export function createCloudClient(cloudUrl: string, token: string) {
     removeTotp: (code: string) => authed<void>('DELETE', '/v1/me/two-factor/totp', { code }),
     removePasskey: (id: string, code: string) => authed<void>('DELETE', `/v1/me/two-factor/passkeys/${seg(id)}`, { code }),
     regenerateRecoveryCodes: (code: string) => authed<{ recovery_codes: string[] }>('POST', '/v1/me/two-factor/recovery-codes', { code }),
-    linkEmail: () => authed<void>('POST', '/v1/me/identities/email'),
+    linkEmail: (code?: string) => authed<void>('POST', '/v1/me/identities/email', { code }),
     unlink: (provider: string, code?: string) => authed<void>('DELETE', `/v1/me/identities/${seg(provider)}`, { code }),
     sessions: () => authed<CloudSession[]>('GET', '/v1/me/sessions'),
     revokeSession: (id: string) => authed<void>('DELETE', `/v1/me/sessions/${seg(id)}`),

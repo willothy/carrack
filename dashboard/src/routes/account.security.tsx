@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { ExternalLinkIcon, FingerprintIcon, KeyRoundIcon, MailIcon, ShieldCheckIcon, SmartphoneIcon } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
@@ -11,7 +11,6 @@ import { RecoveryCodesDialog, StepUpDialog, TotpSetupDialog } from '@/components
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Spinner } from '@/components/ui/spinner'
 import type { CloudClient, CloudSecurity } from '@/lib/cloud'
 import { useTarget } from '@/lib/context'
 
@@ -118,6 +117,15 @@ function Row({ icon, title, detail, action }: { icon: ReactNode; title: ReactNod
   )
 }
 
+/** Whether a change needs a code now, and the cloud's page that confirms with a passkey instead. */
+function useStepUp(security: CloudSecurity) {
+  const target = useTarget()
+  const recent = security.step_up_until ? new Date(security.step_up_until).getTime() > Date.now() : false
+  const passkeyHref =
+    security.two_factor.passkeys.length > 0 ? `${target.cloud!.url}/account/verify?return_to=${encodeURIComponent(window.location.href)}` : undefined
+  return { required: security.two_factor.enabled && !recent, passkeyHref }
+}
+
 function SignInMethods({ client, security }: { client: CloudClient; security: CloudSecurity }) {
   const queryClient = useQueryClient()
   const target = useTarget()
@@ -127,14 +135,12 @@ function SignInMethods({ client, security }: { client: CloudClient; security: Cl
   const companies = security.identities.filter((i) => i.provider.startsWith('company:'))
   const methods = github.length + google.length + companies.length + (security.email_sign_in ? 1 : 0)
   const last = methods <= 1
-  const twoFactor = security.two_factor.enabled
-  const linkEmail = useMutation({
-    mutationFn: () => client.linkEmail(),
-    onSuccess: async () => {
+  const stepUp = useStepUp(security)
+  const linkEmail = (code: string) =>
+    client.linkEmail(code || undefined).then(async () => {
       toast.success('Email sign-in turned on')
       await refresh()
-    },
-  })
+    })
   const unlink = (provider: string) => (code: string) =>
     client.unlink(provider, code || undefined).then(async () => {
       toast.success(`${providerNames[provider]} unlinked`)
@@ -152,7 +158,8 @@ function SignInMethods({ client, security }: { client: CloudClient; security: Cl
       }
       confirm="Unlink"
       destructive
-      required={twoFactor}
+      required={stepUp.required}
+      passkeyHref={stepUp.passkeyHref}
       onConfirm={unlink(provider)}
     />
   )
@@ -173,10 +180,16 @@ function SignInMethods({ client, security }: { client: CloudClient; security: Cl
               security.email_sign_in ? (
                 unlinkButton('email')
               ) : (
-                <Button variant="outline" size="sm" disabled={linkEmail.isPending} onClick={() => linkEmail.mutate()}>
-                  {linkEmail.isPending && <Spinner />}
-                  Turn on
-                </Button>
+                <StepUpDialog
+                  trigger={<Button variant="outline" size="sm" />}
+                  label="Turn on"
+                  title="Turn on email sign-in?"
+                  description={`Email links to ${security.user.email} will sign you in again.`}
+                  confirm="Turn on"
+                  required={stepUp.required}
+                  passkeyHref={stepUp.passkeyHref}
+                  onConfirm={linkEmail}
+                />
               )
             }
           />
@@ -219,6 +232,7 @@ function TwoFactor({ client, security, onCodes }: { client: CloudClient; securit
   const target = useTarget()
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['cloud', 'security'] })
   const { enabled, totp, passkeys, recovery_codes_remaining: remaining } = security.two_factor
+  const stepUp = useStepUp(security)
   const returnTo = encodeURIComponent(window.location.href)
   return (
     <Card>
@@ -251,7 +265,8 @@ function TwoFactor({ client, security, onCodes }: { client: CloudClient; securit
                   description={passkeys.length === 0 ? 'This turns two-factor authentication off and deletes your recovery codes.' : 'Your passkeys keep two-factor authentication on.'}
                   confirm="Remove"
                   destructive
-                  required
+                  required={stepUp.required}
+                  passkeyHref={stepUp.passkeyHref}
                   onConfirm={(code) =>
                     client.removeTotp(code).then(async () => {
                       toast.success('Authenticator app removed')
@@ -288,7 +303,8 @@ function TwoFactor({ client, security, onCodes }: { client: CloudClient; securit
                   description={!totp && passkeys.length === 1 ? 'This turns two-factor authentication off and deletes your recovery codes.' : 'You can no longer sign in with this key.'}
                   confirm="Remove"
                   destructive
-                  required
+                  required={stepUp.required}
+                  passkeyHref={stepUp.passkeyHref}
                   onConfirm={(code) =>
                     client.removePasskey(passkey.id, code).then(async () => {
                       toast.success(`${passkey.name} removed`)
@@ -323,7 +339,8 @@ function TwoFactor({ client, security, onCodes }: { client: CloudClient; securit
                   title="Regenerate recovery codes?"
                   description="Your current recovery codes stop working, and you get 10 new ones."
                   confirm="Regenerate"
-                  required
+                  required={stepUp.required}
+                  passkeyHref={stepUp.passkeyHref}
                   onConfirm={(code) =>
                     client.regenerateRecoveryCodes(code).then(async (result) => {
                       onCodes(result.recovery_codes)
