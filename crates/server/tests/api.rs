@@ -307,3 +307,15 @@ async fn audit_filters() {
     let (status, _) = server.request(Method::GET, &format!("{audit}?since=yesterday"), &server.admin, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// The dashboard's own top-level paths cannot be org slugs.
+#[tokio::test]
+async fn reserved_org_slugs_are_refused() {
+    let server = start().await;
+    for slug in ["orgs", "self-host", "sign-in", "sso", "cloud", "gantry"] {
+        let (status, body) =
+            server.request(Method::POST, "/api/v1/orgs", &server.admin, Some(json!({ "slug": slug }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{slug}: {body}");
+        assert!(body["error"]["message"].as_str().unwrap().contains("reserved"));
+    }
+}

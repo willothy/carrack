@@ -16,8 +16,8 @@ use gantry_core::{
     auth::Token,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User,
-        UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
+        TeamSource, TrustPolicy, User, UserIdentity,
     },
     meta::MetaStore,
     model::{
@@ -47,7 +47,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_gc.sql")),
     (4, include_str!("../migrations/0004_search.sql")),
     (5, include_str!("../migrations/0005_upstreams.sql")),
-    (6, include_str!("../migrations/0006_tombstones.sql")),
+    (6, include_str!("../migrations/0006_cloud.sql")),
+    (7, include_str!("../migrations/0007_tombstones.sql")),
 ];
 const READERS: usize = 4;
 
@@ -476,6 +477,34 @@ impl MetaStore for TursoMeta {
             e => e,
         })?;
         Ok(())
+    }
+
+    async fn create_org_with_admin(
+        &self,
+        org: &Org,
+        user_id: &str,
+        org_audit: &AuditRecord,
+        member_audit: &AuditRecord,
+    ) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "INSERT INTO orgs (id, slug, name, created_at) VALUES (?, ?, ?, ?)",
+            params![org.id.clone(), org.slug.clone(), org.name.clone(), org.created_at.timestamp_millis()],
+        )
+        .await
+        .map_err(|e| match db_err(e) {
+            Error::Conflict(_) => Error::conflict(format!("org {} already exists", org.slug)),
+            e => e,
+        })?;
+        insert_audit(&tx, org_audit).await?;
+        tx.execute(
+            "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+            params![org.id.clone(), user_id, Role::Admin.as_str(), org.created_at.timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, member_audit).await?;
+        tx.commit().await
     }
 
     async fn org_by_slug(&self, slug: &str) -> Result<Option<Org>> {
@@ -1788,6 +1817,149 @@ impl MetaStore for TursoMeta {
         .await
         .map_err(db_err)?;
         tx.commit().await
+    }
+
+    async fn create_invitation(&self, invitation: &Invitation, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            &format!("INSERT INTO invitations ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows::INVITATION_COLS),
+            params![
+                invitation.id.clone(),
+                invitation.org_id.clone(),
+                invitation.email.clone(),
+                invitation.role.as_str(),
+                serde_json::json!(invitation.teams).to_string(),
+                invitation.created_at.timestamp_millis(),
+                invitation.expires_at.timestamp_millis(),
+                invitation.invited_by.clone(),
+            ],
+            audit,
+        )
+        .await
+        .map_err(|err| match err {
+            Error::Conflict(_) => Error::conflict(format!("{} already has an invitation", invitation.email)),
+            other => other,
+        })?;
+        Ok(())
+    }
+
+    async fn invitation(&self, id: &str) -> Result<Option<Invitation>> {
+        let sql = format!("SELECT {} FROM invitations WHERE id = ?", rows::INVITATION_COLS);
+        self.read_one(&sql, params![id], rows::invitation).await
+    }
+
+    async fn list_invitations(&self, org_id: &str) -> Result<Vec<Invitation>> {
+        let sql = format!("SELECT {} FROM invitations WHERE org_id = ? ORDER BY created_at, id", rows::INVITATION_COLS);
+        self.read_all(&sql, params![org_id], rows::invitation).await
+    }
+
+    async fn invitations_for_email(&self, email: &str) -> Result<Vec<Invitation>> {
+        let sql = format!("SELECT {} FROM invitations WHERE email = ? ORDER BY created_at, id", rows::INVITATION_COLS);
+        self.read_all(&sql, params![email], rows::invitation).await
+    }
+
+    async fn delete_invitation(&self, id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited("DELETE FROM invitations WHERE id = ?", params![id], audit).await? > 0)
+    }
+
+    async fn accept_invitation(&self, id: &str, user_id: &str, audit: &AuditRecord) -> Result<Option<Role>> {
+        let tx = self.begin().await?;
+        let sql = format!("SELECT {} FROM invitations WHERE id = ?", rows::INVITATION_COLS);
+        let Some(invitation) = query(&tx, &sql, params![id]).await?.first().map(rows::invitation).transpose()? else {
+            return Ok(None);
+        };
+        let now = Utc::now().timestamp_millis();
+        if invitation.expires_at.timestamp_millis() <= now {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (org_id, user_id) DO NOTHING",
+            params![invitation.org_id.clone(), user_id, invitation.role.as_str(), now],
+        )
+        .await
+        .map_err(db_err)?;
+        let role = query(
+            &tx,
+            "SELECT role FROM org_members WHERE org_id = ? AND user_id = ?",
+            params![invitation.org_id.clone(), user_id],
+        )
+        .await?
+        .first()
+        .map(|row| rows::text(row, 0))
+        .transpose()?
+        .ok_or_else(|| Error::Database("the membership was not written".into()))?
+        .parse()?;
+        for slug in &invitation.teams {
+            tx.execute(
+                "INSERT INTO team_members (team_id, user_id, source, created_at) \
+                 SELECT id, ?, 'manual', ? FROM teams WHERE org_id = ? AND slug = ? \
+                 ON CONFLICT (team_id, user_id) DO UPDATE SET source = 'manual'",
+                params![user_id, now, invitation.org_id.clone(), slug.clone()],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        tx.execute("DELETE FROM invitations WHERE id = ?", params![id]).await.map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await?;
+        Ok(Some(role))
+    }
+
+    async fn org_domains(&self, org_id: &str) -> Result<Vec<AutoJoinDomain>> {
+        self.read_all("SELECT domain, role FROM org_domains WHERE org_id = ? ORDER BY domain", params![org_id], |row| {
+            Ok(AutoJoinDomain { domain: rows::text(row, 0)?, role: rows::text(row, 1)?.parse()? })
+        })
+        .await
+    }
+
+    async fn put_org_domains(&self, org_id: &str, domains: &[AutoJoinDomain], audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM org_domains WHERE org_id = ?", params![org_id]).await.map_err(db_err)?;
+        for domain in domains {
+            tx.execute(
+                "INSERT INTO org_domains (org_id, domain, role) VALUES (?, ?, ?)",
+                params![org_id, domain.domain.clone(), domain.role.as_str()],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn domain_orgs(&self, domain: &str) -> Result<Vec<(String, Role)>> {
+        self.read_all("SELECT org_id, role FROM org_domains WHERE domain = ? ORDER BY org_id", params![domain], |row| {
+            Ok((rows::text(row, 0)?, rows::text(row, 1)?.parse()?))
+        })
+        .await
+    }
+
+    async fn cloud_link(&self) -> Result<Option<CloudLink>> {
+        let sql = format!("SELECT {} FROM cloud_link WHERE id = 1", rows::CLOUD_LINK_COLS);
+        self.read_one(&sql, vec![], rows::cloud_link).await
+    }
+
+    async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            &format!(
+                "INSERT OR REPLACE INTO cloud_link (id, {}) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows::CLOUD_LINK_COLS
+            ),
+            params![
+                link.cloud_url.clone(),
+                link.token_hash.clone(),
+                link.public_url.clone(),
+                link.tenant.clone(),
+                link.issuer.clone(),
+                link.client_id.clone(),
+                link.client_secret.clone(),
+                link.dashboard_origin.clone(),
+                link.registered_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
     }
 
     async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {

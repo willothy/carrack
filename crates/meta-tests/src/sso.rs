@@ -56,10 +56,10 @@ pub async fn sso_connections_replace(meta: &dyn MetaStore) {
     assert!(meta.sso_connection(&org.id).await.unwrap().is_none());
 }
 
-fn state(org_id: &str, id: &str, expires_in: Duration) -> SsoState {
+fn state(org_id: Option<&str>, id: &str, expires_in: Duration) -> SsoState {
     SsoState {
         id: id.into(),
-        org_id: org_id.into(),
+        org_id: org_id.map(str::to_owned),
         nonce: "n".into(),
         idp_verifier: "v".into(),
         redirect_uri: "http://localhost:3000/cb".into(),
@@ -72,21 +72,21 @@ fn state(org_id: &str, id: &str, expires_in: Duration) -> SsoState {
 pub async fn sso_states_and_codes_are_single_use(meta: &dyn MetaStore) {
     let (org, _) = setup(meta).await;
     let ada = user(meta, &org, "ada@acme.dev").await;
-    meta.create_sso_state(&state(&org.id, "s1", Duration::minutes(5))).await.unwrap();
+    meta.create_sso_state(&state(Some(&org.id), "s1", Duration::minutes(5))).await.unwrap();
     let taken = meta.take_sso_state("s1").await.unwrap().unwrap();
     assert_eq!(
-        (taken.org_id.as_str(), taken.nonce.as_str(), taken.idp_verifier.as_str(), taken.redirect_uri.as_str()),
-        (org.id.as_str(), "n", "v", "http://localhost:3000/cb")
+        (taken.org_id.as_deref(), taken.nonce.as_str(), taken.idp_verifier.as_str(), taken.redirect_uri.as_str()),
+        (Some(org.id.as_str()), "n", "v", "http://localhost:3000/cb")
     );
     assert_eq!((taken.client_state.as_str(), taken.code_challenge.as_str()), ("cs", "cc"));
     assert!(meta.take_sso_state("s1").await.unwrap().is_none());
-    meta.create_sso_state(&state(&org.id, "s2", Duration::seconds(-1))).await.unwrap();
+    meta.create_sso_state(&state(Some(&org.id), "s2", Duration::seconds(-1))).await.unwrap();
     assert!(meta.take_sso_state("s2").await.unwrap().is_none());
     assert!(meta.take_sso_state("missing").await.unwrap().is_none());
 
     let code = SsoCode {
         id: "c1".into(),
-        org_id: org.id.clone(),
+        org_id: Some(org.id.clone()),
         user_id: ada.id.clone(),
         code_challenge: "cc".into(),
         expires_at: Utc::now() + Duration::minutes(1),
@@ -98,16 +98,25 @@ pub async fn sso_states_and_codes_are_single_use(meta: &dyn MetaStore) {
     let expired = SsoCode { id: "c2".into(), expires_at: Utc::now() - Duration::seconds(1), ..code };
     meta.create_sso_code(&expired).await.unwrap();
     assert!(meta.take_sso_code("c2").await.unwrap().is_none());
+
+    // Sign-ins through Gantry Cloud have no org.
+    meta.create_sso_state(&state(None, "s3", Duration::minutes(5))).await.unwrap();
+    assert_eq!(meta.take_sso_state("s3").await.unwrap().unwrap().org_id, None);
+    let serverwide =
+        SsoCode { id: "c3".into(), org_id: None, expires_at: Utc::now() + Duration::minutes(1), ..expired };
+    meta.create_sso_code(&serverwide).await.unwrap();
+    let taken = meta.take_sso_code("c3").await.unwrap().unwrap();
+    assert_eq!((taken.org_id, taken.user_id), (None, ada.id));
 }
 
 /// Racing redemptions of one state or code: exactly one wins.
 pub async fn concurrent_takes_redeem_once(meta: &dyn MetaStore) {
     let (org, _) = setup(meta).await;
     let ada = user(meta, &org, "ada@acme.dev").await;
-    meta.create_sso_state(&state(&org.id, "s", Duration::minutes(5))).await.unwrap();
+    meta.create_sso_state(&state(Some(&org.id), "s", Duration::minutes(5))).await.unwrap();
     let code = SsoCode {
         id: "c".into(),
-        org_id: org.id.clone(),
+        org_id: Some(org.id.clone()),
         user_id: ada.id.clone(),
         code_challenge: "cc".into(),
         expires_at: Utc::now() + Duration::minutes(1),

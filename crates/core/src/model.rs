@@ -14,8 +14,17 @@ pub fn new_id() -> String {
     ulid::Ulid::new().to_string().to_lowercase()
 }
 
-/// Slugs name orgs and registries in URLs: lowercase alphanumerics and inner dashes.
+/// Org slugs the dashboard uses as its own top-level paths (`/orgs`,
+/// `/sign-in`, ...), so no org can take them.
+pub const RESERVED_ORG_SLUGS: &[&str] =
+    &["admin", "api", "auth", "cloud", "gantry", "new", "orgs", "self-host", "settings", "sign-in", "sso", "www"];
+
+/// Slugs name orgs and registries in URLs: lowercase alphanumerics and inner
+/// dashes. Orgs may not take a reserved slug.
 pub fn validate_slug(kind: &str, slug: &str) -> Result<()> {
+    if kind == "org" && RESERVED_ORG_SLUGS.contains(&slug) {
+        return Err(Error::invalid(format!("org {slug:?} is reserved")));
+    }
     let bytes = slug.as_bytes();
     let valid = (1..=63).contains(&bytes.len())
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
@@ -303,6 +312,18 @@ pub struct Published {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orgs_cannot_take_reserved_slugs() {
+        for slug in
+            ["orgs", "self-host", "sign-in", "sso", "cloud", "api", "auth", "admin", "settings", "new", "www", "gantry"]
+        {
+            assert!(validate_slug("org", slug).is_err(), "{slug}");
+            assert!(validate_slug("registry", slug).is_ok(), "{slug} is only reserved for orgs");
+        }
+        assert!(validate_slug("org", "acme").is_ok());
+        assert!(validate_slug("org", "-acme").is_err());
+    }
 
     fn version(id: &str, digest: &[u8], size: i64) -> Version {
         Version {

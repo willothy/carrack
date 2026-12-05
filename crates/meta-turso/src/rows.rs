@@ -4,7 +4,9 @@ use gantry_core::{
     audit::{Actor, AuditEvent},
     auth::Token,
     gc::{BlobCandidate, GcRun, Period, RetentionPolicy},
-    identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User},
+    identity::{
+        CloudLink, Invitation, Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User,
+    },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     upstream::UpstreamEntry,
 };
@@ -295,7 +297,7 @@ pub const SSO_STATE_COLS: &str =
 pub fn sso_state(row: &Row) -> Result<SsoState> {
     Ok(SsoState {
         id: text(row, 0)?,
-        org_id: text(row, 1)?,
+        org_id: opt_text(row, 1)?,
         nonce: text(row, 2)?,
         idp_verifier: text(row, 3)?,
         redirect_uri: text(row, 4)?,
@@ -310,7 +312,7 @@ pub const SSO_CODE_COLS: &str = "id, org_id, user_id, code_challenge, expires_at
 pub fn sso_code(row: &Row) -> Result<SsoCode> {
     Ok(SsoCode {
         id: text(row, 0)?,
-        org_id: text(row, 1)?,
+        org_id: opt_text(row, 1)?,
         user_id: text(row, 2)?,
         code_challenge: text(row, 3)?,
         expires_at: ts(row, 4)?,
@@ -371,5 +373,37 @@ pub fn gc_run(row: &Row) -> Result<GcRun> {
         finished_at: opt_ts(row, 9)?,
         stats: json(row, 10)?,
         errors: json(row, 11)?,
+    })
+}
+
+pub const INVITATION_COLS: &str = "id, org_id, email, role, teams, created_at, expires_at, invited_by";
+
+pub fn invitation(row: &Row) -> Result<Invitation> {
+    Ok(Invitation {
+        id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        email: text(row, 2)?,
+        role: text(row, 3)?.parse()?,
+        teams: json(row, 4)?,
+        created_at: ts(row, 5)?,
+        expires_at: ts(row, 6)?,
+        invited_by: opt_text(row, 7)?,
+    })
+}
+
+pub const CLOUD_LINK_COLS: &str =
+    "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at";
+
+pub fn cloud_link(row: &Row) -> Result<CloudLink> {
+    Ok(CloudLink {
+        cloud_url: text(row, 0)?,
+        token_hash: text(row, 1)?,
+        public_url: text(row, 2)?,
+        tenant: text(row, 3)?,
+        issuer: text(row, 4)?,
+        client_id: text(row, 5)?,
+        client_secret: blob(row, 6)?,
+        dashboard_origin: opt_text(row, 7)?,
+        registered_at: ts(row, 8)?,
     })
 }

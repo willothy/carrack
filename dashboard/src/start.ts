@@ -1,15 +1,22 @@
 import { createMiddleware, createStart } from '@tanstack/react-start'
-import { setResponseHeader } from '@tanstack/react-start/server'
+import { setResponseHeader, setResponseStatus } from '@tanstack/react-start/server'
 import { resolveTarget } from './server/target'
 
 /**
  * Every page gets a fresh nonce and a strict policy: scripts and styles only from this origin or carrying the nonce,
- * and network access only to this origin and the Gantry API. The router stamps the nonce on what it renders.
+ * and network access only to this origin, the resolved Gantry server, and (on the hosted dashboard, for the Self-host
+ * area) Gantry Cloud. The router stamps the nonce on what it renders.
  */
-const securityHeaders = createMiddleware().server(({ request, next }) => {
+const securityHeaders = createMiddleware().server(async ({ request, next }) => {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
-  const resolved = resolveTarget(request)
-  const api = resolved.ok ? ` ${resolved.target.apiUrl}` : ''
+  const resolved = await resolveTarget(request)
+  const connect = ["'self'"]
+  if (resolved.ok) {
+    connect.push(resolved.target.apiUrl)
+    if (resolved.target.mode === 'hosted' && resolved.target.cloud) connect.push(resolved.target.cloud.url)
+  } else if (request.headers.get('accept')?.includes('text/html')) {
+    setResponseStatus(resolved.reason === 'unknown' ? 404 : 503)
+  }
   if (!import.meta.env.DEV) {
     setResponseHeader(
       'Content-Security-Policy',
@@ -19,7 +26,7 @@ const securityHeaders = createMiddleware().server(({ request, next }) => {
         `style-src 'self' 'nonce-${nonce}'`,
         "img-src 'self' data:",
         "font-src 'self'",
-        `connect-src 'self'${api}`,
+        `connect-src ${[...new Set(connect)].join(' ')}`,
         "manifest-src 'self'",
         "base-uri 'none'",
         "form-action 'self'",
