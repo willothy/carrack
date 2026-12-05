@@ -24,7 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The dashboard's TypeScript, every Rust crate, and the workflows; none needs a build.
+        # The TypeScript of the dashboard and the homepage (site/), every Rust crate, and the workflows; none needs
+        # a build.
         language: [javascript-typescript, rust, actions]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

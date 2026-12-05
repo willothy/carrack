@@ -1,8 +1,9 @@
 name: Security
 
-# Supply chain checks: Rust dependencies (cargo-deny), the dashboard's (pnpm audit), new dependencies in a pull
-# request, the workflows themselves (zizmor), and the built images (Trivy). The schedule catches advisories published
-# against code that has not changed. Accepted exceptions live in deny.toml and .trivyignore, each with its reason.
+# Supply chain checks: Rust dependencies (cargo-deny), the dashboard's and the homepage's (pnpm audit), new
+# dependencies in a pull request, the workflows themselves (zizmor), and the built images (Trivy). The schedule
+# catches advisories published against code that has not changed. Accepted exceptions live in deny.toml and
+# .trivyignore, each with its reason.
 on:
   pull_request:
   push:
@@ -35,18 +36,23 @@ jobs:
           tool: cargo-deny@0.22.3
       - run: cargo deny --locked check
 
+  # The dashboard and the homepage (site/), each with its own lockfile.
   pnpm-audit:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [dashboard, site]
     defaults:
       run:
-        working-directory: dashboard
+        working-directory: ${{ matrix.directory }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
-          package_json_file: dashboard/package.json
+          package_json_file: ${{ matrix.directory }}/package.json
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
