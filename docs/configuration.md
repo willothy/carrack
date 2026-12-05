@@ -90,6 +90,7 @@ previous value and logs a warning.
 | `GANTRY_ENCRYPTION_KEY`, `GANTRY_ENCRYPTION_KEYS` | The keyring is rebuilt; an invalid file keeps the previous keyring |
 | `GANTRY_VAULT_TOKEN` | The next Vault request uses the new token (point it at Vault Agent's sink file) |
 | `GANTRY_CLOUD_CLIENT_SECRET` | The hosted server signs in with the new secret |
+| `GANTRY_AUDIT_EXPORT_TOKEN` | The next batch sent to the audit export endpoint carries the new token |
 | `GANTRY_CLOUD_PRIMARY_CLIENT_SECRET`, `GANTRY_CLOUD_GITHUB_CLIENT_SECRET`, `GANTRY_CLOUD_GOOGLE_CLIENT_SECRET` | The cloud uses the new secret |
 
 Secrets read once at startup (`GANTRY_BOOTSTRAP_TOKEN`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, `GANTRY_CLOUD_SMTP_URL`)

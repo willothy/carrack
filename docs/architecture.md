@@ -66,6 +66,7 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`. Do
 | `blobs/sha256/ab/abcd…` | Blob content |
 | `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
 | `meta/…` | The metadata change log, with `GANTRY_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
+| `audit/<chain>/<date>/<first>-<last>.jsonl` | Exported audit events, with `GANTRY_AUDIT_EXPORT_BUCKET` (see [Audit export](#audit-export)) |
 
 ## Redirect downloads
 
@@ -564,6 +565,117 @@ hash covers the event (keys canonically sorted) and the previous hash, so editin
 the chain. `GET /api/v1/orgs/{org}/audit/verify` recomputes it. Instance events (creating orgs) form their own
 chain, readable by instance administrators at `/api/v1/audit`.
 
+### Audit export
+
+For SIEMs, the server streams every chain (each org's, and the instance's) to one or two sinks:
+
+- **The bucket** (`GANTRY_AUDIT_EXPORT_BUCKET=true`): JSON lines, one event per line, in objects
+  `audit/<org id or instance>/<date>/<first seq>-<last seq>.jsonl` (sequence numbers padded to 20 digits so names
+  sort). An object is written once, create-only, when it holds `GANTRY_AUDIT_EXPORT_ROLL_EVENTS` events, reaches an
+  event of a later date, or its oldest event has waited `GANTRY_AUDIT_EXPORT_ROLL_AFTER`. Its date is its first
+  event's.
+- **An HTTP endpoint** (`GANTRY_AUDIT_EXPORT_URL`): batches of up to 500 events, in order, as `jsonl`
+  (`application/x-ndjson`, `Authorization: Bearer`), `splunk` (HEC events with `time`, `source`, `sourcetype`
+  `gantry:audit`, and the record as `event`; `Authorization: Splunk`), or `datadog` (a JSON array of logs with
+  `ddsource` and `service` `gantry` and the record's fields; `DD-API-KEY`). `GANTRY_AUDIT_EXPORT_TOKEN` is the
+  credential, and it reloads. The endpoint is the operator's, so it is reached whatever its address.
+
+Every record is the stored event: `seq`, `id`, `at`, `org_id`, `actor`, `action`, `target`, `details`, `ip`,
+`user_agent`, `prev_hash`, and `hash`, so a SIEM can recompute the chain.
+
+```mermaid
+sequenceDiagram
+  participant E as Exporter (lease holder)
+  participant M as MetaStore
+  participant S as Bucket or endpoint
+  E->>M: audit_export_cursors(sink)
+  E->>M: list_audit(chain, after cursor.seq, ascending)
+  E->>E: first event's prev_hash = cursor.hash, or stop
+  E->>S: PUT object (create only) or POST batch
+  E->>M: advance_audit_export_cursor(from cursor.seq, to last event)
+```
+
+- **Never skipped or reordered.** Each sink keeps a cursor per chain in the metadata store (`audit_export_cursors`:
+  the last delivered event's sequence number and hash). Within a chain, sequence numbers follow commit order (see
+  [Postgres](#postgres); Turso has one writer), so reading after the cursor misses nothing. The first event read
+  must link to the cursor's hash; if it does not, that chain's export stops with an error instead of jumping ahead.
+  The cursor moves only after the delivery succeeded, with a compare-and-swap.
+- **Restarts.** A restart resumes from the cursors. A crash between writing an object and moving the cursor leaves
+  an object the cursor does not know: the next pass finds the object that starts at the next event and takes it as
+  written. A crash after an HTTP batch and before the cursor sends that batch again (at least once). HTTP cursors are
+  keyed by the endpoint's URL (without query or credentials), so a new endpoint receives every chain from genesis.
+- **One exporter.** Replicas export under the `audit-export` lease (30 s, renewed every pass), released on a graceful
+  shutdown. A failing chain or sink is logged and retried on the next pass (every 1 to 5 seconds); the others go on.
+- **Verifying.** `gantry audit verify-export <dir>` takes a copy of the bucket (or its `audit/` directory, or one
+  chain's) and, chain by chain, checks that each object holds the events its name says, dated as its directory, in
+  order, with no overlap, and recomputes every hash from genesis, linking objects in sequence. It prints each chain's
+  head: compare it with the newest event the API returns to know nothing is missing at the end.
+
+## Webhooks
+
+Org administrators subscribe endpoints to events with `/api/v1/orgs/{org}/webhooks`: a URL, event types, an
+optional glob over `<registry>/<package>` that package events must match, and an enabled flag.
+
+| Events | From |
+| --- | --- |
+| `version.publish`, `version.delete`, `version.yank`, `version.unyank` | Publishes (OCI pushes with their tag in `data.tag`), deletes (API, npm unpublish, retention), cargo yanks |
+| `tag.set`, `tag.delete`, `package.delete` | npm dist-tags, OCI tag deletes, package deletes |
+| `token.create`, `token.revoke`, `token.exchange` | API tokens and trusted publishing exchanges |
+| `member.add`, `member.update`, `member.remove` | Membership changes, including sign-ins that add members |
+| `sso.update`, `sso.delete` | The org's SSO connection |
+
+A subscription names event types or a prefix ending in `*` (`token.*`; `*` for all). The filter narrows only
+package events; token, member, and SSO events have no package.
+
+**Enqueued with the change.** Events are the audit log's: when a store appends an audit event whose action is an
+event type, it enqueues, in the same transaction, a delivery for each enabled webhook of the org that wants it
+(`Webhook::wants`). Every mutation already records its audit event through `MetaStore`, so no caller can change
+something and forget its webhooks, and a rolled-back change sends nothing. The delivery's body is fixed then:
+
+```json
+{"id": "<audit event id>", "type": "version.publish", "created_at": "...", "org": "acme",
+ "actor": {"kind": "token", "id": "...", "name": "ci"}, "target": "acme/js/left-pad@1.0.0",
+ "registry": "js", "package": "left-pad", "version": "1.0.0", "data": {"tags": ["latest"], "size": 1234}}
+```
+
+`registry`, `package`, `version`, and `tag` are read from the target for package events; `data` is the audit
+event's details.
+
+**Delivery.** Every replica runs a worker that claims up to 32 due deliveries at a time
+(`MetaStore::claim_webhook_deliveries`) and posts them through `gantry_outbound` (no redirects; the same address
+rules as other user-configured URLs, checked again on save). A claim is a committed lease on the row (the request
+timeout twice, plus 30 s); on Postgres the claim's select takes rows `FOR UPDATE SKIP LOCKED`, so replicas claiming
+at once take different rows, and the lease keeps them apart after it commits. Recording the attempt
+(`record_webhook_attempt`) checks the claim still holds. So each delivery is sent by one replica at a time, and at
+least once: a replica that dies after sending lets the claim expire and another sends it again. Receivers drop
+duplicates by `Gantry-Event-Id`.
+
+| Header | Value |
+| --- | --- |
+| `Gantry-Event` | The event type (`ping` for a test) |
+| `Gantry-Event-Id` | The audit event's id: the same for every retry and redelivery |
+| `Gantry-Delivery` | The delivery's id |
+| `Gantry-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, keyed with the secret (the whole `gtw_…` string) |
+
+- **Retries.** A response other than 2xx, a timeout (`GANTRY_WEBHOOK_TIMEOUT`, 10 s), or a refused address is a
+  failure. The next attempt waits `GANTRY_WEBHOOK_FIRST_RETRY` (10 s), doubling up to an hour, give or take 10%,
+  until `GANTRY_WEBHOOK_RETRY_FOR` (24 h) after the delivery was enqueued; then it is failed. Pings are not retried.
+- **Auto-disable.** Each webhook counts consecutive failed attempts across its deliveries. When the streak reaches
+  `GANTRY_WEBHOOK_DISABLE_AFTER_FAILURES` (30) and has lasted `GANTRY_WEBHOOK_DISABLE_AFTER` (24 h), the worker
+  disables it (`disabled_reason: failing`) in the transaction that records the attempt, with a `webhook.disable`
+  audit event (actor `system`). Disabled webhooks get no new deliveries and their pending ones wait; enabling clears
+  the streak and resumes those still inside their retry window. A success ends a streak.
+- **Secrets.** A secret is `gtw_` and 40 random characters, shown once in the create or rotate answer and stored
+  sealed with the encryption keyring (bound to the webhook id), so webhooks need a keyring. Rotating keeps the old
+  secret signing for `previous_valid_for` (default 24 h, `0s` for none): requests carry a `v1` for each.
+  `gantry keys rotate` re-seals both.
+- **The log** (`GET .../deliveries`) keeps each webhook's newest 100 attempts with status, latency, the start of the
+  response (1 KiB), or the error. A finished delivery leaves with its last logged attempt. `POST
+  .../deliveries/{id}/redeliver` makes a delivery pending again with a fresh retry window (audited); `POST .../ping`
+  sends a `ping` now, even to a disabled webhook, and answers with the attempt.
+
+On a bucket-logged store every claim and attempt is a write, so one PUT each; an idle worker only reads.
+
 ## OCI mapping
 
 A repository `<org>/<registry>/<name>` is package `<name>` in an `oci` registry. Manifests are versions
@@ -786,6 +898,9 @@ it (and `/auth`) cross-origin.
   in the body, saved or not, which plans it without deleting, recording, or taking the lease
 - `POST /gc` (`?dry_run=true`) and `GET /gc/runs` (instance administrators); 409 while another run holds the lease
 - `POST /keys/rotate` (instance administrators): re-seals stored secrets under the active key
+- `GET|POST /orgs/{org}/webhooks`, `GET|PATCH|DELETE /orgs/{org}/webhooks/{id}`, `POST .../secret` (rotate),
+  `GET .../deliveries`, `POST .../deliveries/{delivery}/redeliver`, `POST .../ping` (org administrators);
+  `GET /webhook-events` lists the event types
 
 ### Listings, search, and sizes
 
@@ -885,6 +1000,10 @@ flowchart TD
   session that acts in every org they belong to. The org picker (`/orgs`) lists those memberships and the
   person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
   server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
+- Org admins manage webhooks under Webhooks: an event picker (whole groups become `token.*`-style patterns, so
+  later event types are included), the filter, the secret shown once with a verification snippet, rotation with
+  or without overlap, test pings, enable and disable, and the delivery log (refreshed every 5 seconds) with
+  redelivery.
 - Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
   server that answers their endpoints, so they work in full self-host too.
 - The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
@@ -909,4 +1028,4 @@ flowchart TD
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo
 7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
-   target resolution, cloud sign-in, invitations, and Self-host area (this phase); then SCIM, SAML, webhooks
+   target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; then SCIM, SAML
