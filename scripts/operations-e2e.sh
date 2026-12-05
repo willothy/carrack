@@ -126,7 +126,9 @@ step "tracing: the push is in Jaeger with metadata and storage spans, and its tr
 trace_id=$(grep '"message":"finished processing request"' "$work/gantry.log" | grep '"otel.name":"PUT /v2/{name}/manifests/{reference}"' |
   head -1 | jq -r '.span.trace_id')
 [ -n "$trace_id" ] && [ "$trace_id" != null ] || fail "no trace id in the manifest PUT's log line"
-until_ok 200 sh -c "curl -sf '$jaeger/api/traces/$trace_id' | jq -e '.data[0].spans | length > 2'" ||
+# The request span ends last, after the spans inside it.
+until_ok 200 sh -c "curl -sf '$jaeger/api/traces/$trace_id' |
+  jq -e '.data[0].spans | any(.operationName == \"PUT /v2/{name}/manifests/{reference}\")'" ||
   fail "trace $trace_id never reached Jaeger"
 curl -sf "$jaeger/api/traces/$trace_id" | jq -r '.data[0].spans[].operationName' | sort | uniq -c
 spans=$(curl -sf "$jaeger/api/traces/$trace_id" | jq -r '.data[0].spans[].operationName')
