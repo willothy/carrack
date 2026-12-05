@@ -1,2 +1,7 @@
 # Trivy findings accepted for Gantry's images, one ID per line, each with its reason and the date to look again.
 # The image scan (.github/workflows/security.yml) fails on critical and high findings that have a fix.
+
+# libssl3 in the distroless base images (cc-debian12, nodejs24-debian12): DTLS handshake retransmission. gantry
+# and gantry-cloud use rustls and link no OpenSSL (deny.toml bans openssl-sys), and nothing in the images speaks
+# DTLS. Remove once distroless rebuilds on 3.0.22 and Dependabot moves the digests.
+CVE-2026-84782 exp:2027-01-15

@@ -6,7 +6,8 @@
 #
 # The server bundle is plain JavaScript, so it builds once on the build machine and each platform's image only
 # copies it onto that platform's Node.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS build
+# Base images are pinned by digest; Dependabot moves the pins.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -15,7 +16,7 @@ RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
 
-FROM gcr.io/distroless/nodejs24-debian12:nonroot
+FROM gcr.io/distroless/nodejs24-debian12:nonroot@sha256:14d42e2511532589a7c7e01a753667a74fcc96266e137e8125006b87b0c32d0a
 LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
       org.opencontainers.image.description="The Gantry dashboard" \
       org.opencontainers.image.licenses=Apache-2.0
