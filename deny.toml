@@ -1,0 +1,70 @@
+# cargo-deny: `cargo deny check` (CI runs it on every pull request and daily, see .github/workflows/security.yml).
+# Every exception names its reason; review them when the crate that pulls it in moves.
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained and unsound crates fail too unless listed here.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = [
+  # lru 0.16 (LruCache::pop is not panic safe) comes only through tantivy in turso_core 0.8.4, which pins it; turso
+  # 0.8.4 is pinned until it builds on Rust 1.100 (rust-toolchain.toml). Gantry never calls lru itself, and turso's
+  # full-text search, which uses tantivy, is not enabled by any Gantry query.
+  { id = "RUSTSEC-2026-0253", reason = "only through turso_core 0.8.4's tantivy; no fixed turso release yet" },
+  # chrono and humantime are marked unmaintained with no successor release; chrono is part of Gantry's public
+  # types (timestamps everywhere) and humantime comes through object_store. Neither has a known vulnerability.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice, no vulnerability; no drop-in successor" },
+  { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained notice, through object_store; no vulnerability" },
+]
+
+[licenses]
+# Permissive licenses compatible with distributing Gantry under Apache-2.0 (and binaries that link them).
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-1-Clause",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+  "zlib-acknowledgement",
+]
+confidence-threshold = 0.9
+exceptions = [
+  # File-level copyleft, unmodified, through turso_core's tantivy: distributing binaries is fine; changes to its
+  # files would have to be published.
+  { allow = ["MPL-2.0"], crate = "htmlescape" },
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Several versions of one crate cost build time and binary size; they are reported, not refused.
+multiple-versions = "warn"
+# The workspace crates depend on each other by path without a version (they are not published to crates.io),
+# which cargo-deny counts as wildcards; Cargo.lock pins everything else.
+wildcards = "warn"
+highlight = "all"
+deny = [
+  # OpenSSL: Gantry uses rustls everywhere, so a crate pulling native TLS in is a mistake.
+  { crate = "openssl-sys", use-instead = "rustls" },
+  { crate = "native-tls", use-instead = "rustls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
