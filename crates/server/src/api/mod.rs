@@ -5,6 +5,7 @@ pub(crate) mod auth;
 mod domains;
 pub(crate) mod error;
 mod gc;
+mod instance;
 mod invitations;
 mod keys;
 mod me;
@@ -14,6 +15,7 @@ mod packages;
 mod registries;
 mod retention;
 mod scim;
+mod sessions;
 mod signatures;
 mod sso;
 mod teams;
@@ -49,6 +51,7 @@ pub(crate) struct ApiState {
 pub(crate) fn router(state: ApiState) -> Router {
     Router::new()
         .merge(me::routes())
+        .merge(sessions::routes())
         .merge(orgs::routes())
         .merge(registries::routes())
         .merge(packages::routes())
@@ -63,10 +66,12 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(trust_policies::routes())
         .merge(audit::routes())
         .merge(gc::routes())
+        .merge(instance::routes())
         .merge(keys::routes())
         .merge(retention::routes())
         .merge(signatures::routes())
         .merge(webhooks::routes())
+        .route("/api/{*rest}", axum::routing::any(unknown_endpoint))
         .with_state(state)
 }
 
@@ -141,4 +146,11 @@ async fn authorized_package(
         .await?
         .ok_or_else(|| Error::not_found(format!("package {package}")))?;
     Ok((org, registry, found))
+}
+
+/// A bare 404 for API paths no route serves, inside the CORS layer, so a
+/// dashboard newer than its server can tell a missing endpoint (no JSON
+/// body, unlike a missing resource) from an unreachable server.
+async fn unknown_endpoint() -> axum::http::StatusCode {
+    axum::http::StatusCode::NOT_FOUND
 }

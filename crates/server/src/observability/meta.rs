@@ -20,6 +20,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
+    security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -214,6 +215,13 @@ instrumented! {
     record_webhook_attempt(outcome: &AttemptOutcome) -> AttemptRecorded;
     webhook_attempts(webhook_id: &str, limit: usize) -> Vec<WebhookAttempt>;
     redeliver_webhook(delivery_id: &str, audit: &AuditRecord) -> bool;
+    instance_admins() -> Vec<InstanceAdmin>;
+    is_instance_admin(user_id: &str) -> bool;
+    grant_instance_admin(user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> bool;
+    revoke_instance_admin(user_id: &str, audit: &AuditRecord) -> bool;
+    org_security(org_id: &str) -> Option<OrgSecurity>;
+    put_org_security(security: &OrgSecurity, audit: &AuditRecord) -> ();
+    user_tokens(user_id: &str) -> Vec<Token>;
     audit_export_cursors(sink: &str) -> Vec<AuditExportCursor>;
     advance_audit_export_cursor(from: Option<i64>, to: &AuditExportCursor) -> bool;
 }

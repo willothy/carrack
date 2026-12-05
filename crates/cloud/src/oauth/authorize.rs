@@ -17,7 +17,7 @@ use sqlx::types::Json;
 use url::Url;
 
 use super::clients::{self, Client};
-use crate::{Cloud, accounts, db::db_err, pages};
+use crate::{Cloud, accounts, db::db_err, login::second_factor, pages};
 
 const CODE_TTL: Duration = Duration::seconds(60);
 
@@ -90,10 +90,13 @@ pub async fn authorize(
         _ => return fail("invalid_request", "an S256 code_challenge is required"),
     };
 
-    let session = match accounts::session(&cloud, &headers).await {
-        Ok(Some(session)) => session,
-        Ok(None) => {
+    let session = match accounts::pending_session(&cloud, &headers).await {
+        Ok(Some(session)) if !session.needs_second_factor => session,
+        Ok(pending) => {
             let back = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/oauth/authorize");
+            if pending.is_some() {
+                return Redirect::to(&second_factor::challenge_url(back)).into_response();
+            }
             let back: String = url::form_urlencoded::byte_serialize(back.as_bytes()).collect();
             let method = params
                 .login_method
@@ -106,10 +109,11 @@ pub async fn authorize(
         Err(err) => return super::super::login::failure(err),
     };
     let code = random_secret();
+    let amr = session.amr();
     let companies: Vec<String> = session.company_id.into_iter().collect();
     let stored = sqlx::query(
-        "INSERT INTO auth_codes (id, client_id, user_id, redirect_uri, scope, nonce, code_challenge, companies, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO auth_codes (id, client_id, user_id, redirect_uri, scope, nonce, code_challenge, companies, \
+         expires_at, amr, session_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(hash_secret(&code))
     .bind(client.id())
@@ -120,6 +124,8 @@ pub async fn authorize(
     .bind(&challenge)
     .bind(Json(&companies))
     .bind(Utc::now() + CODE_TTL)
+    .bind(Json(&amr))
+    .bind(&session.id)
     .execute(&cloud.db)
     .await;
     if let Err(err) = stored {

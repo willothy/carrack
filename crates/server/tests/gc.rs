@@ -712,3 +712,34 @@ async fn one_run_at_a_time_and_instance_admins_only() {
         "runs release the lease"
     );
 }
+
+#[tokio::test]
+async fn deleting_a_registry_frees_only_the_blobs_no_other_registry_uses() {
+    let server = start(NO_GRACE).await;
+    server.registry("c", "oci").await;
+    server.registry("d", "oci").await;
+    let shared = b"base layer both registries use".repeat(50);
+    let (status, _, c_blobs) = server.push_image("c/app", Some("v1"), &[&shared, b"only in c"]).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, d_blobs) = server.push_image("d/app", Some("v1"), &[&shared, b"only in d"]).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // Layers, the config (the same in both), and two manifests.
+    assert_eq!(server.objects("blobs").await.len(), 6);
+
+    let (status, _) = server.request(Method::DELETE, "/api/v1/orgs/acme/registries/c", &server.admin, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(server.objects("blobs").await.len(), 6, "deleting only changes metadata");
+    let report = server.gc(false).await;
+    let freed: BTreeSet<String> =
+        report["blobs"].as_array().unwrap().iter().map(|b| b["digest"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(freed, [&c_blobs[1], &c_blobs[3]].into_iter().cloned().collect(), "c's own layer and manifest");
+    let d_refs: Vec<&str> = d_blobs.iter().map(String::as_str).collect();
+    assert_eq!(server.objects("blobs").await, Server::keys(&d_refs), "the shared layer and config stay");
+    assert_eq!(server.pull("d/app", "v1").await, StatusCode::OK);
+
+    // A new registry with the same name starts empty.
+    server.registry("c", "oci").await;
+    assert_eq!(server.pull("c/app", "v1").await, StatusCode::NOT_FOUND);
+    let response = server.oci(Method::GET, &format!("c/app/blobs/{}", c_blobs[0])).await.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND, "the shared layer is not linked to the new registry");
+}

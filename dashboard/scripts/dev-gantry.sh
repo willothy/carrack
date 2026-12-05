@@ -2,8 +2,8 @@
 # Runs a local Gantry for dashboard development and seeds it once with OCI, npm, and cargo packages published by
 # the real docker, npm, and cargo CLIs, following the flows in scripts/*-e2e.sh. It also runs Dex as the org's
 # identity provider, like scripts/sso-e2e.sh, so single sign-on works: sign in to org acme as ada@example.com or
-# grace@example.com with the password "password". State lives in dashboard/.gantry (delete it to reseed); the org
-# admin token is written to dashboard/.gantry/admin-token. CORS allows the dashboard at GANTRY_DEV_DASHBOARDS.
+# grace@example.com with the password "password" (ada is acme's admin). State lives in dashboard/.gantry (delete it
+# to reseed); an org admin token for the CLI is written to dashboard/.gantry/admin-token. CORS allows the dashboard at GANTRY_DEV_DASHBOARDS.
 # Needs a built gantry (cargo build -p gantry-server), docker, node, cargo, jq, and openssl.
 set -euo pipefail
 
@@ -25,6 +25,8 @@ mkdir -p "$state"
 token=$(cat "$state/bootstrap-token")
 
 # The hash is bcrypt("password"), from Dex's example config.
+# lin signs her other sessions out in e2e/account.spec.ts, so no other test uses her. The second redirect URI is
+# the fresh server e2e/setup.spec.ts sets up. (Dex drops static clients from a config with comments in it.)
 cat >"$state/dex.yaml" <<EOF
 issuer: $issuer
 storage:
@@ -43,11 +45,15 @@ staticPasswords:
     hash: "\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: grace
     userID: 41f3bd3e-6b0e-4b8a-9d55-2f6a2a1c7d10
+  - email: lin@example.com
+    hash: "\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: lin
+    userID: 5c0e2b7a-91d4-4c39-8f0e-6d3b1f2a7e44
 staticClients:
   - id: gantry
     name: Gantry
     secret: gantry-client-secret
-    redirectURIs: ["$base/auth/callback"]
+    redirectURIs: ["$base/auth/callback", "http://localhost:${GANTRY_DEV_SETUP_PORT:-5586}/auth/callback"]
 EOF
 docker rm -f "$dex" >/dev/null 2>&1 || true
 docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$state/dex.yaml:/etc/dex/config.yaml:ro" \
@@ -187,7 +193,7 @@ if [ ! -f "$state/seeded" ]; then
   seed_npm
   seed_cargo
   touch "$state/seeded"
-  step "seeded; sign in to org acme with the token in $state/admin-token"
+  step "seeded; sign in to org acme through single sign-on as ada@example.com (password: password)"
 fi
 
 if [ ! -f "$state/sso-seeded" ]; then
@@ -195,6 +201,8 @@ if [ ! -f "$state/sso-seeded" ]; then
   api PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"gantry\",\"client_secret\":\"gantry-client-secret\",\"allowed_domains\":[\"example.com\"]}" >/dev/null
   api POST /orgs/acme/teams '{"slug":"platform","name":"Platform","idp_group":"eng-platform","grants":[{"actions":["read","write"]}]}' >/dev/null
   api POST /orgs/acme/teams '{"slug":"web","name":"Web","grants":[{"registries":"js","packages":"@acme/*","actions":["read","write"]}]}' >/dev/null
+  # ada administers acme from her first sign-in; the e2e helpers also grant her the instance administrator role.
+  api POST /orgs/acme/invitations '{"email":"ada@example.com","role":"admin"}' >/dev/null
   api POST /orgs/acme/trust-policies '{"name":"release workflow","issuer":"https://token.actions.githubusercontent.com","claims":{"repository":"acme/*","ref":"refs/heads/main"},"grants":[{"registries":"js","actions":["read","write"]}]}' >/dev/null
   touch "$state/sso-seeded"
 fi

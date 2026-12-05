@@ -20,6 +20,7 @@ pub struct Rotation {
 enum Kind {
     SigningKey,
     CompanySso,
+    Totp,
 }
 
 pub async fn rotate(cloud: &Cloud) -> Result<Rotation> {
@@ -31,10 +32,13 @@ pub async fn rotate(cloud: &Cloud) -> Result<Rotation> {
         .fetch_all(&cloud.db)
         .await
         .map_err(db_err)?;
+    let totp: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT user_id, secret FROM totp_factors").fetch_all(&cloud.db).await.map_err(db_err)?;
     let sealed = signing
         .into_iter()
         .map(|(id, value)| (Kind::SigningKey, id, value))
-        .chain(companies.into_iter().map(|(id, value)| (Kind::CompanySso, id, value)));
+        .chain(companies.into_iter().map(|(id, value)| (Kind::CompanySso, id, value)))
+        .chain(totp.into_iter().map(|(id, value)| (Kind::Totp, id, value)));
     for (kind, id, value) in sealed {
         if key.is_active(&value) {
             rotation.current += 1;
@@ -50,6 +54,11 @@ pub async fn rotate(cloud: &Cloud) -> Result<Rotation> {
                 secret_context(&id),
                 "UPDATE company_sso SET client_secret = $1 WHERE company_id = $2 AND client_secret = $3",
                 "company_sso",
+            ),
+            Kind::Totp => (
+                crate::two_factor::totp_context(&id),
+                "UPDATE totp_factors SET secret = $1 WHERE user_id = $2 AND secret = $3",
+                "totp",
             ),
         };
         let resealed = key.encrypt(&context, &key.decrypt(&context, &value)?)?;

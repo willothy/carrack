@@ -45,7 +45,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
     for (const hook of existing as { id: string; description: string | null }[]) {
       if (hook.description === 'playwright') await request.delete(`${gantry}/api/v1/orgs/acme/webhooks/${hook.id}`, { headers: auth })
     }
-    await signIn(page, instanceToken())
+    await signIn(page)
     await page.getByRole('link', { name: 'Webhooks' }).click()
     await expect(page.getByRole('heading', { name: 'Webhooks', exact: true })).toBeVisible()
 
@@ -75,8 +75,10 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
 
     await page.getByRole('button', { name: 'Send test' }).click()
     await expect(page.getByText(/Test delivered: 200/)).toBeVisible()
-    expect(endpoint.received.at(-1)!.event).toBe('ping')
-    expect(signedWith(endpoint.received.at(-1)!, secret)).toBe(true)
+    // Tests in parallel create tokens, so token.create deliveries can land after the ping.
+    const firstPing = endpoint.received.findLast((r) => r.event === 'ping')
+    expect(firstPing).toBeDefined()
+    expect(signedWith(firstPing!, secret)).toBe(true)
 
     // A real event: creating a token is token.create. Other tests create tokens too, so pick ours by name.
     const name = `hook-${Date.now()}`
@@ -114,7 +116,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
     await expect(page.getByText(/Signs until/)).toBeVisible()
     await page.getByRole('button', { name: 'Send test' }).click()
     await expect(page.getByText(/Test delivered: 200/).first()).toBeVisible()
-    const ping = endpoint.received.at(-1)!
+    const ping = endpoint.received.findLast((r) => r.event === 'ping')!
     expect(signedWith(ping, rotated) && signedWith(ping, secret)).toBe(true)
 
     await page.getByRole('button', { name: 'Disable' }).click()

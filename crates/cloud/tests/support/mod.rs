@@ -64,6 +64,9 @@ pub struct Options {
     pub signup_allowlist: Vec<String>,
     /// Where client addresses come from; the peer by default.
     pub client_ip: gantry_core::client_ip::ClientIp,
+    /// Serve at `http://localhost:<port>`, so the WebAuthn relying party
+    /// (`localhost`) is on and passkeys work.
+    pub localhost: bool,
 }
 
 pub async fn cloud(options: Options) -> Option<TestCloud> {
@@ -74,7 +77,10 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let schema = Schema::create(&url).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let base = match options.localhost {
+        true => format!("http://localhost:{}", listener.local_addr().unwrap().port()),
+        false => format!("http://{}", listener.local_addr().unwrap()),
+    };
     let outbox = Arc::new(Mutex::new(Vec::new()));
     let dns = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let primary_api = options.primary_api.unwrap_or_else(|| PRIMARY_API.to_owned());
@@ -99,6 +105,7 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         client_ip: options.client_ip,
         key_rotation: chrono::TimeDelta::days(30),
         signup_allowlist: options.signup_allowlist,
+        webauthn_rp_id: None,
     };
     let cloud = Cloud::connect(&schema.url(), 4, config).await.unwrap();
     let app = cloud.router().into_make_service_with_connect_info::<SocketAddr>();
@@ -219,9 +226,15 @@ impl Browser {
     }
 
     /// A form post from the cloud's own page.
+    /// POSTs a form as a browser does from the cloud's own pages, which send
+    /// no referrer: `Origin: null` and `Sec-Fetch-Site: same-origin`.
     pub async fn post_form(&mut self, url: &str, form: &[(&str, &str)]) -> reqwest::Response {
-        let origin = Url::parse(url).unwrap().origin().ascii_serialization();
-        let mut request = self.http.post(url).header("origin", origin).form(form);
+        self.post_form_from(url, form, "same-origin").await
+    }
+
+    /// POSTs a form from a page whose `Sec-Fetch-Site` is `site`.
+    pub async fn post_form_from(&mut self, url: &str, form: &[(&str, &str)], site: &str) -> reqwest::Response {
+        let mut request = self.http.post(url).header("origin", "null").header("sec-fetch-site", site).form(form);
         if let Some(cookie) = &self.cookie {
             request = request.header("cookie", format!("gantry_cloud={cookie}"));
         }

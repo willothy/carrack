@@ -1,7 +1,7 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useQuery } from '@tanstack/react-query'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { MailIcon, ShieldCheckIcon } from 'lucide-react'
-import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { GantryMark, GitHubMark } from '@/components/brand'
 import { InlineError } from '@/components/states'
 import { Button } from '@/components/ui/button'
@@ -10,11 +10,10 @@ import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, createClient } from '@/lib/api'
+import { createClient } from '@/lib/api'
 import { createCloudClient, type SignInMethod, signInOptions, useCloudToken } from '@/lib/cloud'
 import { useTarget } from '@/lib/context'
 import { beginCloudConnect, beginSignIn } from '@/lib/pkce'
-import { addCredential, signInWithToken } from '@/lib/session'
 
 type Search = { org?: string; reason?: 'expired'; step?: 'server' }
 
@@ -265,18 +264,14 @@ function OrgStep() {
 }
 
 /**
- * Self-hosted orgs sign in with their own single sign-on, or with an API token: instance administration (garbage
- * collection, key rotation) needs an instance administrator token, which no SSO session carries.
+ * Self-hosted orgs sign in with their own single sign-on. API tokens are for the CLI and automation, never a browser
+ * sign-in; instance administrators are people holding the role, so they sign in this way too. A new server without
+ * single sign-on is set up at /setup.
  */
 function Methods({ org }: { org: string }) {
   const { apiUrl } = useTarget()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const tokenId = useId()
-  const [token, setToken] = useState('')
-  const [pending, setPending] = useState(false)
   const [redirecting, setRedirecting] = useState(false)
-  const [error, setError] = useState<unknown>(null)
 
   const sso = useQuery({
     queryKey: ['sso-enabled', apiUrl, org],
@@ -285,22 +280,6 @@ function Methods({ org }: { org: string }) {
     staleTime: 60_000,
   })
   const ssoEnabled = sso.data?.enabled === true
-
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    setPending(true)
-    setError(null)
-    try {
-      const credential = await signInWithToken(apiUrl, token.trim())
-      if (!credential.actsIn.includes(org)) throw new Error(`This token does not belong to the ${org} org.`)
-      addCredential(apiUrl, credential)
-      queryClient.clear()
-      await navigate({ to: '/$org', params: { org } })
-    } catch (err) {
-      setError(err instanceof ApiError && err.status === 401 ? new Error('That token is not valid, or it has expired or been revoked.') : err)
-      setPending(false)
-    }
-  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -316,50 +295,26 @@ function Methods({ org }: { org: string }) {
 
       {sso.isPending ? (
         <Skeleton className="h-8" />
-      ) : (
-        ssoEnabled && (
-          <>
-            <Button
-              disabled={redirecting}
-              onClick={async () => {
-                setRedirecting(true)
-                window.location.assign(await beginSignIn(apiUrl, org))
-              }}
-            >
-              {redirecting ? <Spinner /> : <ShieldCheckIcon />}
-              Continue with single sign-on
-            </Button>
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
-              <span className="h-px flex-1 bg-border" />
-              or
-              <span className="h-px flex-1 bg-border" />
-            </div>
-          </>
-        )
-      )}
-
-      <form className="flex flex-col gap-3" onSubmit={submit}>
-        <Field data-invalid={error ? true : undefined}>
-          <FieldLabel htmlFor={tokenId}>Sign in with an API token</FieldLabel>
-          <Input
-            id={tokenId}
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="gty_…"
-            autoComplete="off"
-            spellCheck={false}
-            autoFocus={!ssoEnabled}
-            aria-invalid={error ? true : undefined}
-          />
-          <FieldDescription>The token stays in this tab and is cleared when you close it.</FieldDescription>
-        </Field>
-        <InlineError error={error} />
-        <Button type="submit" variant={ssoEnabled ? 'outline' : 'default'} disabled={pending || !token.trim()}>
-          {pending && <Spinner />}
-          Sign in
+      ) : ssoEnabled ? (
+        <Button
+          disabled={redirecting}
+          onClick={async () => {
+            setRedirecting(true)
+            window.location.assign(await beginSignIn(apiUrl, org))
+          }}
+        >
+          {redirecting ? <Spinner /> : <ShieldCheckIcon />}
+          Continue with single sign-on
         </Button>
-      </form>
+      ) : (
+        <p className="rounded-lg border px-3 py-2.5 text-sm text-muted-foreground" role="status">
+          Single sign-on is not set up for {org}. Ask an instance administrator of this server, or{' '}
+          <Link to="/setup" className="font-medium text-primary-text hover:underline">
+            set up a new server
+          </Link>
+          .
+        </p>
+      )}
     </div>
   )
 }

@@ -27,6 +27,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -57,6 +58,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (9, include_str!("../migrations/0009_webhooks.sql")),
     (10, include_str!("../migrations/0010_signatures.sql")),
     (11, include_str!("../migrations/0011_lifecycle.sql")),
+    (13, include_str!("../migrations/0013_security.sql")),
 ];
 const READERS: usize = 4;
 
@@ -2930,6 +2932,69 @@ impl MetaStore for TursoMeta {
             )
             .await?;
         Ok(changed > 0)
+    }
+
+    async fn instance_admins(&self) -> Result<Vec<InstanceAdmin>> {
+        let sql = format!(
+            "SELECT {}, a.granted_at, a.granted_by FROM instance_admins a JOIN users u ON u.id = a.user_id \
+             ORDER BY u.email, u.id",
+            rows::USER_COLS
+        );
+        self.read_all(&sql, params![], rows::instance_admin).await
+    }
+
+    async fn is_instance_admin(&self, user_id: &str) -> Result<bool> {
+        let found = self
+            .read_one("SELECT 1 FROM instance_admins WHERE user_id = ?", params![user_id], |row| rows::int(row, 0))
+            .await?;
+        Ok(found.is_some())
+    }
+
+    async fn grant_instance_admin(&self, user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> Result<bool> {
+        if self.user(user_id).await?.is_none() {
+            return Err(Error::NotFound(format!("user {user_id}")));
+        }
+        let changed = self
+            .audited(
+                "INSERT INTO instance_admins (user_id, granted_at, granted_by) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                params![user_id, Utc::now().timestamp_millis(), granted_by.map(str::to_owned)],
+                audit,
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
+    async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited("DELETE FROM instance_admins WHERE user_id = ?", params![user_id], audit).await? > 0)
+    }
+
+    async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>> {
+        let sql = format!("SELECT {} FROM org_security WHERE org_id = ?", rows::ORG_SECURITY_COLS);
+        self.read_one(&sql, params![org_id], rows::org_security).await
+    }
+
+    async fn put_org_security(&self, security: &OrgSecurity, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO org_security (org_id, require_two_factor, allowed_methods, updated_at, updated_by) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT (org_id) DO UPDATE SET require_two_factor = excluded.require_two_factor, \
+             allowed_methods = excluded.allowed_methods, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            params![
+                security.org_id.clone(),
+                i64::from(security.require_two_factor),
+                security.allowed_methods.as_ref().map(|m| serde_json::json!(m).to_string()),
+                security.updated_at.timestamp_millis(),
+                security.updated_by.clone(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn user_tokens(&self, user_id: &str) -> Result<Vec<Token>> {
+        let sql = format!("SELECT {} FROM tokens WHERE user_id = ? ORDER BY created_at, id", rows::TOKEN_COLS);
+        let tokens = self.read_all(&sql, params![user_id], rows::token).await?;
+        Ok(tokens.into_iter().map(|(token, _)| token).collect())
     }
 
     async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>> {

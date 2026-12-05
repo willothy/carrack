@@ -285,6 +285,7 @@ rotate each kind.
 | `smtp_url` | `GANTRY_CLOUD_SMTP_URL` |  | SMTP server for sign-in links: smtps://user:pass@host or smtp://host:port. Unset, links are only logged, which needs GANTRY_CLOUD_DEV. Read at startup. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_SMTP_URL_FILE`. |
 | `mail_from` | `GANTRY_CLOUD_MAIL_FROM` | `Gantry <no-reply@gantry.dev>` |  |
 | `signup_allowlist` | `GANTRY_CLOUD_SIGNUP_ALLOWLIST` |  | Limit new accounts to these comma-separated emails (ada@example.com) and domains (@example.com). Existing users always sign in, and sign-in links go only to allowed addresses and existing users. Unset, anyone may sign up. |
+| `webauthn_rp_id` | `GANTRY_CLOUD_WEBAUTHN_RP_ID` |  | The WebAuthn relying party id passkeys and security keys are bound to: the public URL's host (the default) or a domain it is under (auth.gantry.dev). Changing it orphans every registered key. |
 
 ### `[primary]`
 

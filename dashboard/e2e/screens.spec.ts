@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test'
-import { instanceToken, pushUntagged, seeded, signIn } from './support'
+import { pushUntagged, seeded, signIn } from './support'
 
 // Garbage collection and retention runs share one lease, so these run one at a time.
 test.describe.configure({ mode: 'serial' })
 test.beforeAll(seeded)
-test.beforeEach(async ({ page }) => signIn(page, instanceToken()))
+test.beforeEach(async ({ page }) => signIn(page))
 
 test('searches packages across the org from the header and inside a registry', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Search packages' })).toBeVisible()
@@ -102,12 +102,14 @@ test('runs garbage collection as an instance administrator', async ({ page }) =>
   await expect(page.getByRole('row', { name: /Full.*manual/ }).first()).toContainText('Succeeded')
 })
 
-test('hides garbage collection from org administrators', async ({ page }) => {
-  const { readFileSync } = await import('node:fs')
-  const { state } = await import('./support')
-  await signIn(page, readFileSync(`${state}/admin-token`, 'utf8').trim())
+test('hides garbage collection from people without the instance administrator role', async ({ browser }) => {
+  const page = await browser.newPage()
+  await signIn(page, 'grace@example.com')
   await expect(page.getByRole('link', { name: 'Tokens' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Garbage collection' })).toBeHidden()
+  await page.goto('/admin/gc')
+  await expect(page.getByRole('heading', { name: 'For instance administrators' })).toBeVisible()
+  await page.close()
 })
 
 test('filters the audit log by action prefix, actor, target, and time', async ({ page }) => {

@@ -219,12 +219,39 @@ export type User = {
   /** Set while an instance administrator has suspended the account everywhere. */
   suspended_at?: string | null
 }
-export type Membership = { org: Org; role: Role; suspended_at?: string | null }
+/** Why an org's rules keep a session out: it lacks two-factor authentication, or signed in a way the org does not allow. */
+export type MembershipBlock = 'two_factor_required' | 'sign_in_method'
+export type Membership = { org: Org; role: Role; suspended_at?: string | null; blocked?: MembershipBlock | null; sso_required?: boolean }
 
 /** `GET /api/v1/me` per the auth contract; older servers return the bare token. */
 export type Me =
   | { kind: 'token'; token: Token; user: User | null; memberships: Membership[] }
-  | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string | null; expires_at: string } }
+  | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string | null; expires_at: string }; instance_admin?: boolean }
+
+/** One of the signed-in user's sessions on this server. */
+export type ServerSession = {
+  id: string
+  created_at: string
+  last_used_at: string | null
+  expires_at: string | null
+  ip: string | null
+  user_agent: string | null
+  /** The org a per-org SSO session acts in; null for a Gantry Cloud session. */
+  org: string | null
+  /** How it signed in: `cloud`, `oidc`, or `saml`, and the cloud's `amr`. */
+  method: string | null
+  amr: string[]
+  current: boolean
+}
+
+/** How people sign in for an org: through Gantry Cloud, `github`, `email`, or `sso` (their company's). */
+export type SignInMethod = 'github' | 'email' | 'sso'
+/** An org's sign-in rules for sessions from Gantry Cloud. `allowed_methods` null allows every method. */
+export type OrgSecurity = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null; updated_at: string | null; updated_by: string | null }
+export type OrgSecurityUpdate = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null }
+
+/** A user holding the instance administrator role. */
+export type InstanceAdmin = { user: User; granted_at: string; granted_by: string | null }
 
 export type Member = {
   user: User
@@ -390,6 +417,14 @@ export function createClient(apiUrl: string, options: Options = {}) {
 
   return {
     me: () => call<Me | Token>('GET', `${v1}/me`),
+    mySessions: () => call<ServerSession[]>('GET', `${v1}/me/sessions`),
+    revokeMySession: (id: string) => call<void>('DELETE', `${v1}/me/sessions/${seg(id)}`),
+    revokeMyOtherSessions: () => call<{ revoked: number }>('POST', `${v1}/me/sessions/revoke-others`),
+    instanceAdmins: () => call<InstanceAdmin[]>('GET', `${v1}/instance/admins`),
+    grantInstanceAdmin: (user: string) => call<InstanceAdmin>('PUT', `${v1}/instance/admins/${seg(user)}`),
+    revokeInstanceAdmin: (user: string) => call<void>('DELETE', `${v1}/instance/admins/${seg(user)}`),
+    claimInstanceAdmin: (claim: string) => call<InstanceAdmin>('POST', `${v1}/instance/claim`, { claim }),
+    users: () => call<User[]>('GET', `${v1}/users`),
     orgs: () => call<Org[]>('GET', `${v1}/orgs`),
     org: (o: string) => call<Org>('GET', org(o)),
 
@@ -472,6 +507,8 @@ export function createClient(apiUrl: string, options: Options = {}) {
       call<void>('DELETE', `${org(o)}/teams/${seg(t)}/members/${seg(userId)}`),
 
     sso: (o: string) => call<SsoConfig>('GET', `${org(o)}/sso`),
+    orgSecurity: (o: string) => call<OrgSecurity>('GET', `${org(o)}/security`),
+    putOrgSecurity: (o: string, body: OrgSecurityUpdate) => call<OrgSecurity>('PUT', `${org(o)}/security`, body),
     saveSso: (o: string, body: SsoInput) => call<SsoConfig>('PUT', `${org(o)}/sso`, body),
     deleteSso: (o: string) => call<void>('DELETE', `${org(o)}/sso`),
 

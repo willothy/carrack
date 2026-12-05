@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
+import { signIn } from './support'
 
 const state = process.env.GANTRY_DEV_DIR ?? new URL('../.gantry/', import.meta.url).pathname
 
@@ -8,22 +9,11 @@ test.beforeAll(async () => {
   await expect.poll(() => existsSync(`${state}/seeded`), { timeout: 300_000 }).toBe(true)
 })
 
-test('signs in with a token and walks the main screens', async ({ page }) => {
-  const token = readFileSync(`${state}/admin-token`, 'utf8').trim()
-
+test('signs in with single sign-on and walks the main screens', async ({ page }) => {
   await page.goto('/')
   await expect(page).toHaveURL(/\/sign-in/)
-  await page.getByLabel('Organization').fill('acme')
-  await page.getByRole('button', { name: 'Continue' }).click()
-
-  const tokenInput = page.getByLabel('Sign in with an API token')
-  const signIn = page.getByRole('button', { name: 'Sign in', exact: true })
-  // Typing before hydration is lost, so retry until the form reacts.
-  await expect(async () => {
-    await tokenInput.fill(token)
-    await expect(signIn).toBeEnabled({ timeout: 500 })
-  }).toPass()
-  await signIn.click()
+  await expect(page.getByLabel('Sign in with an API token')).toHaveCount(0)
+  await signIn(page)
 
   await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
   for (const registry of ['containers', 'js', 'crates']) await expect(page.getByRole('link', { name: new RegExp(registry) })).toBeVisible()
@@ -70,7 +60,7 @@ test('signs in with a token and walks the main screens', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Account' }).click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()
-  await expect(page).toHaveURL(/\/sign-in\?org=acme/)
+  await expect(page).toHaveURL(/\/sign-in/)
   await page.goto('/acme/tokens')
   await expect(page).toHaveURL(/\/sign-in/)
 })
@@ -88,7 +78,7 @@ test('signs in with single sign-on through Dex and stays in the org that issued 
 
   await expect(page).toHaveURL(/\/acme$/)
   await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Account' })).toContainText('Single sign-on')
+  await expect(page.getByRole('button', { name: 'Account' })).toContainText('grace@example.com')
 
   await page.getByRole('link', { name: 'Members' }).click()
   await expect(page.getByRole('cell', { name: /grace@example\.com/ })).toBeVisible()

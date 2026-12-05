@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { instanceToken, seeded, signIn } from './support'
+import { seeded, signIn } from './support'
 
 /** Captures the retention, garbage collection, search, image, and audit screens in both themes into SCREENSHOTS_DIR. */
 const dir = process.env.SCREENSHOTS_DIR
@@ -12,7 +12,7 @@ for (const theme of ['light', 'dark'] as const) {
   test(`screens in ${theme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' })
     const shot = (name: string) => page.screenshot({ path: `${dir}/${theme}-${name}.png`, animations: 'disabled' })
-    await signIn(page, instanceToken())
+    await signIn(page)
 
     await page.getByRole('button', { name: 'Search packages' }).click()
     await page.getByRole('combobox', { name: 'Search packages' }).fill('a')

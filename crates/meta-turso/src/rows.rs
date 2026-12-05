@@ -9,6 +9,7 @@ use gantry_core::{
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     scim::{ScimGroup, ScimMember, ScimUser},
+    security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -229,6 +230,28 @@ pub fn user_at(row: &Row, at: usize) -> Result<User> {
 
 pub fn user(row: &Row) -> Result<User> {
     user_at(row, 0)
+}
+
+/// `USER_COLS`, then the grant's time and grantor.
+pub fn instance_admin(row: &Row) -> Result<InstanceAdmin> {
+    Ok(InstanceAdmin { user: user_at(row, 0)?, granted_at: ts(row, 6)?, granted_by: opt_text(row, 7)? })
+}
+
+pub const ORG_SECURITY_COLS: &str = "org_id, require_two_factor, allowed_methods, updated_at, updated_by";
+
+pub fn org_security(row: &Row) -> Result<OrgSecurity> {
+    let allowed_methods = opt_text(row, 2)?
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|e| Error::Database(format!("org_security.allowed_methods: {e}")))
+        })
+        .transpose()?;
+    Ok(OrgSecurity {
+        org_id: text(row, 0)?,
+        require_two_factor: int(row, 1)? != 0,
+        allowed_methods,
+        updated_at: ts(row, 3)?,
+        updated_by: opt_text(row, 4)?,
+    })
 }
 
 pub const MEMBERSHIP_COLS: &str = "m.org_id, m.user_id, m.role, m.created_at, m.suspended_at";

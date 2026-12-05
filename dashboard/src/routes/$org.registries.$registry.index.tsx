@@ -4,6 +4,7 @@ import { BoxesIcon, SearchIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Mono } from '@/components/copy'
 import { FormatBadge, VisibilityLabel } from '@/components/registry'
+import { RegistrySettings } from '@/components/registry-settings'
 import { RetentionEditor } from '@/components/retention'
 import { SetupInstructions } from '@/components/setup'
 import { SignaturePolicyEditor } from '@/components/signatures'
@@ -20,8 +21,8 @@ import { useOrg } from '@/lib/context'
 import { shortDigest } from '@/lib/format'
 import { queries } from '@/lib/queries'
 
-type Tab = 'packages' | 'setup' | 'retention' | 'signatures'
-const tabs: Tab[] = ['setup', 'retention', 'signatures']
+type Tab = 'packages' | 'setup' | 'retention' | 'signatures' | 'settings'
+const tabs: Tab[] = ['setup', 'retention', 'signatures', 'settings']
 
 export const Route = createFileRoute('/$org/registries/$registry/')({
   validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
@@ -70,6 +71,7 @@ function RegistryPage() {
           <TabsTrigger value="setup">Setup</TabsTrigger>
           {scope.isAdmin && <TabsTrigger value="retention">Retention</TabsTrigger>}
           {scope.isAdmin && registry.data.format === 'oci' && <TabsTrigger value="signatures">Signatures</TabsTrigger>}
+          {scope.isAdmin && <TabsTrigger value="settings">Settings</TabsTrigger>}
         </TabsList>
         <TabsContent value="packages">
           <Packages registry={registry.data} />
@@ -85,6 +87,11 @@ function RegistryPage() {
         {scope.isAdmin && registry.data.format === 'oci' && (
           <TabsContent value="signatures">
             <SignaturePolicyEditor registry={registry.data} />
+          </TabsContent>
+        )}
+        {scope.isAdmin && (
+          <TabsContent value="settings">
+            <RegistrySettings registry={registry.data} />
           </TabsContent>
         )}
       </Tabs>

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,17 +17,44 @@ export async function seeded() {
 /** The instance administrator token dev-gantry.sh bootstraps with; it administers every org. */
 export const instanceToken = () => readFileSync(`${state}/bootstrap-token`, 'utf8').trim()
 
-export async function signIn(page: Page, token: string, org = 'acme') {
+/** Dex's password page (dev-gantry.sh), reached through the org's single sign-on. */
+export async function dexSignIn(page: Page, email: string) {
+  await page.locator('input[name=login]').fill(email)
+  await page.locator('input[name=password]').fill('password')
+  await page.locator('button[type=submit]').click()
+}
+
+/**
+ * Signs in to `org` through its single sign-on (Dex) as `email`, the only way into a self-hosted dashboard: API tokens
+ * are for the CLI. ada@example.com, invited as acme's admin, also holds the instance administrator role, granted here
+ * with the bootstrap token once her user exists.
+ */
+export async function signIn(page: Page, email = 'ada@example.com', org = 'acme') {
   await page.goto(`/sign-in?org=${org}`)
-  const tokenInput = page.getByLabel('Sign in with an API token')
-  const signInButton = page.getByRole('button', { name: 'Sign in', exact: true })
-  // Typing before hydration is lost, so retry until the form reacts.
+  const sso = page.getByRole('button', { name: 'Continue with single sign-on' })
+  // A click before hydration is lost, so retry until the page leaves for Dex.
   await expect(async () => {
-    await tokenInput.fill(token)
-    await expect(signInButton).toBeEnabled({ timeout: 500 })
+    await sso.click({ timeout: 1000 })
+    await expect(page).toHaveURL(/\/dex\//, { timeout: 2000 })
   }).toPass()
-  await signInButton.click()
+  await dexSignIn(page, email)
   await expect(page).toHaveURL(new RegExp(`/${org}$`))
+  if (email === 'ada@example.com') await makeInstanceAdmin(page, email, org)
+}
+
+/** Grants `email` the instance administrator role, then lets the dashboard reread who the session is. */
+async function makeInstanceAdmin(page: Page, email: string, org: string) {
+  const headers = { authorization: `Bearer ${instanceToken()}` }
+  const members = (await (await page.request.get(`${gantry}/api/v1/orgs/${org}/members`, { headers })).json()) as { user: { id: string; email: string } }[]
+  const user = members.find((m) => m.user.email === email)!.user
+  const granted = await page.request.put(`${gantry}/api/v1/instance/admins/${user.id}`, { headers })
+  expect([200, 201]).toContain(granted.status())
+  if (granted.status() === 201) {
+    await page.goto('/orgs?all=true')
+    await expect(page.getByRole('link', { name: 'Garbage collection' })).toBeVisible()
+    await page.goto(`/${org}`)
+    await expect(page).toHaveURL(new RegExp(`/${org}$`))
+  }
 }
 
 const digest = (data: Buffer | string) => `sha256:${createHash('sha256').update(data).digest('hex')}`
@@ -100,9 +127,10 @@ export async function cloudEmailSignIn(page: Page, email: string) {
 /**
  * Signs in through Gantry Cloud from a cloud-mode dashboard and lands on the org picker: by email on the hosted
  * dashboard, which signs in at the cloud first, or with the linked server's own button. A browser that already has a
- * cloud session (ada's storage state) passes the cloud without a prompt.
+ * cloud session (ada's storage state) passes the cloud without a prompt. `secondFactor` answers the cloud's
+ * two-factor page for an account that has it on.
  */
-export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com') {
+export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com', secondFactor?: (page: Page) => Promise<void>) {
   await page.goto(`${base}/sign-in`)
   const button = page.getByRole('button', { name: base === hosted ? 'Continue with email' : 'Sign in with Gantry Cloud' })
   await expect(button).toBeEnabled({ timeout: 30_000 })
@@ -113,6 +141,10 @@ export async function cloudSignIn(page: Page, base: string, email = 'ada@example
   }).toPass()
   await page.waitForURL((url) => url.origin === new URL(cloudApi).origin || url.pathname === '/orgs')
   if (page.url().startsWith(cloudApi)) await cloudEmailSignIn(page, email)
+  if (secondFactor) {
+    await expect(page).toHaveURL(new RegExp(`^${cloudApi}/login/two-factor`))
+    await secondFactor(page)
+  }
   await expect(page).toHaveURL(`${base}/orgs`)
 }
 
@@ -144,4 +176,17 @@ export function startLinkedServer(token: string, encryptionKey: string): { url: 
       rmSync(dir, { recursive: true, force: true })
     },
   }
+}
+
+/** The RFC 6238 code (SHA-1, 6 digits, 30-second steps) an authenticator app shows for a base32 `secret`, `steps` from now. */
+export function totp(secret: string, steps = 0): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = ''
+  for (const char of secret.replace(/[\s=]/g, '').toUpperCase()) bits += alphabet.indexOf(char).toString(2).padStart(5, '0')
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => Number.parseInt(byte, 2)))
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + steps))
+  const mac = createHmac('sha1', key).update(counter).digest()
+  const offset = mac[mac.length - 1]! & 0xf
+  return ((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).toString().padStart(6, '0')
 }

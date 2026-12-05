@@ -3,21 +3,27 @@ import {
   BoxesIcon,
   CheckIcon,
   ChevronsUpDownIcon,
+  CircleUserRoundIcon,
   KeyRoundIcon,
   LayoutGridIcon,
   LogInIcon,
   LogOutIcon,
+  type LucideIcon,
+  MonitorSmartphoneIcon,
   PlusIcon,
   RecycleIcon,
   ScrollTextIcon,
   ServerIcon,
   ShieldCheckIcon,
+  ShieldIcon,
   UserCogIcon,
   UsersIcon,
   WebhookIcon,
   WorkflowIcon,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { useSignOut } from '@/components/account'
+import { useAdminClaim } from '@/hooks/use-admin-claim'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -34,6 +40,7 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
@@ -42,32 +49,21 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
-import { revokeCloudToken } from '@/lib/cloud'
-import { useOrg, useTarget } from '@/lib/context'
-import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
+import type { Org } from '@/lib/api'
+import { useOptionalOrg, useTarget } from '@/lib/context'
+import { type Credential, credentialFor, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
 import { GantryMark } from './brand'
-import { PackageSearch } from './search'
+import { Search } from './search'
 
-type Features = { members: boolean; sso: boolean; scim: boolean; trust: boolean; webhooks: boolean }
-
-export function Shell({ features, onSignOut, children }: { features: Features; onSignOut: () => Promise<void>; children: ReactNode }) {
-  const { org, isAdmin, credential } = useOrg()
-  const pathname = useLocation({ select: (location) => location.pathname })
-  const base = `/${encodeURIComponent(org.slug)}`
-  const nav = [
-    { to: '/$org', label: 'Registries', icon: BoxesIcon, show: true, active: pathname === base || pathname === `${base}/` || pathname.startsWith(`${base}/registries`) },
-    { to: '/$org/tokens', label: 'Tokens', icon: KeyRoundIcon, show: true },
-    { to: '/$org/audit', label: 'Audit log', icon: ScrollTextIcon, show: isAdmin },
-    { to: '/$org/members', label: 'Members', icon: UsersIcon, show: features.members },
-    { to: '/$org/sso', label: 'Single sign-on', icon: ShieldCheckIcon, show: features.sso },
-    { to: '/$org/scim', label: 'Provisioning', icon: UserCogIcon, show: features.scim },
-    { to: '/$org/trust', label: 'Trust policies', icon: WorkflowIcon, show: features.trust },
-    { to: '/$org/webhooks', label: 'Webhooks', icon: WebhookIcon, show: features.webhooks },
-    { to: '/$org/gc', label: 'Garbage collection', icon: RecycleIcon, show: credential.instanceAdmin === true },
-  ] as const
-
+/**
+ * The one frame every signed-in page uses: the org list, an org's pages, account settings, the Self-host area, and
+ * instance administration. The org switcher (top left), the account menu (bottom left), and search (top right) stay
+ * in the same place everywhere; only the navigation between them changes with where you are.
+ */
+export function AppShell({ nav, children }: { nav?: ReactNode; children: ReactNode }) {
+  useAdminClaim()
   return (
     <SidebarProvider>
       <Sidebar>
@@ -75,26 +71,11 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
           <OrgSwitcher />
         </SidebarHeader>
         <SidebarContent>
-          <SidebarGroup>
-            <SidebarMenu aria-label="Org">
-              {nav
-                .filter((item) => item.show)
-                .map((item) => {
-                  const active = 'active' in item ? item.active : pathname.startsWith(`${base}${item.to.slice('/$org'.length)}`)
-                  return (
-                    <SidebarMenuItem key={item.to}>
-                      <SidebarMenuButton isActive={active} render={<Link to={item.to} params={{ org: org.slug }} />}>
-                        <item.icon className={cn(active ? 'text-primary-text' : 'text-muted-foreground')} />
-                        <span>{item.label}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  )
-                })}
-            </SidebarMenu>
-          </SidebarGroup>
+          {nav}
+          <InstanceNav />
         </SidebarContent>
         <SidebarFooter>
-          <AccountMenu onSignOut={onSignOut} />
+          <AccountMenu />
         </SidebarFooter>
       </Sidebar>
       <SidebarInset>
@@ -104,7 +85,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
             <GantryMark size={18} />
           </div>
           <div className="mx-auto flex w-full max-w-[1080px] justify-end">
-            <PackageSearch />
+            <Search />
           </div>
         </header>
         <div className="px-5 py-7 md:px-10 md:py-9">
@@ -115,6 +96,85 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
   )
 }
 
+export type NavItem = { to: string; params?: Record<string, string>; search?: Record<string, unknown>; label: string; icon: LucideIcon; active: boolean }
+
+/** A titled group of sidebar links. */
+export function NavGroup({ label, items }: { label?: string; items: NavItem[] }) {
+  return (
+    <SidebarGroup>
+      {label && <SidebarGroupLabel>{label}</SidebarGroupLabel>}
+      <SidebarMenu aria-label={label}>
+        {items.map((item) => (
+          <SidebarMenuItem key={item.to}>
+            <SidebarMenuButton isActive={item.active} render={<Link to={item.to} params={item.params} search={item.search} />}>
+              <item.icon className={cn(item.active ? 'text-primary-text' : 'text-muted-foreground')} />
+              <span>{item.label}</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ))}
+      </SidebarMenu>
+    </SidebarGroup>
+  )
+}
+
+export type OrgFeatures = { members: boolean; trust: boolean; webhooks: boolean; security: boolean }
+
+/** Paths under the org whose pages count as part of another nav entry. */
+const securityPages = ['/security', '/sso', '/scim']
+
+export function OrgNav({ org, isAdmin, features }: { org: Org; isAdmin: boolean; features: OrgFeatures }) {
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const base = `/${encodeURIComponent(org.slug)}`
+  const under = (...paths: string[]) => paths.some((path) => pathname === `${base}${path}` || pathname.startsWith(`${base}${path}/`))
+  const items: (NavItem & { show: boolean })[] = [
+    { to: '/$org', label: 'Registries', icon: BoxesIcon, show: true, active: pathname === base || pathname === `${base}/` || under('/registries') },
+    { to: '/$org/tokens', label: 'Tokens', icon: KeyRoundIcon, show: true, active: under('/tokens') },
+    { to: '/$org/members', label: 'Members', icon: UsersIcon, show: features.members, active: under('/members') },
+    { to: '/$org/audit', label: 'Audit log', icon: ScrollTextIcon, show: isAdmin, active: under('/audit') },
+    { to: '/$org/trust', label: 'Trust policies', icon: WorkflowIcon, show: features.trust, active: under('/trust') },
+    { to: '/$org/webhooks', label: 'Webhooks', icon: WebhookIcon, show: features.webhooks, active: under('/webhooks') },
+    { to: '/$org/security', label: 'Security', icon: ShieldCheckIcon, show: features.security, active: under(...securityPages) },
+  ]
+  return (
+    <NavGroup
+      items={items.filter((item) => item.show).map(({ show: _, ...item }) => ({ ...item, params: { org: org.slug } }))}
+    />
+  )
+}
+
+/** Navigation outside an org: the org list, and on the hosted dashboard, the Self-host area. */
+export function HomeNav() {
+  const { mode } = useTarget()
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const items: NavItem[] = [{ to: '/orgs', search: { all: true }, label: 'Organizations', icon: LayoutGridIcon, active: pathname === '/orgs' }]
+  if (mode === 'hosted') items.push({ to: '/self-host', label: 'Self-host', icon: ServerIcon, active: pathname.startsWith('/self-host') })
+  return <NavGroup items={items} />
+}
+
+export function AccountNav() {
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const items: NavItem[] = [
+    { to: '/account', label: 'Profile', icon: CircleUserRoundIcon, active: pathname === '/account' || pathname === '/account/' },
+    { to: '/account/security', label: 'Sign-in & security', icon: ShieldIcon, active: pathname.startsWith('/account/security') },
+    { to: '/account/sessions', label: 'Sessions', icon: MonitorSmartphoneIcon, active: pathname.startsWith('/account/sessions') },
+    { to: '/account/tokens', label: 'API tokens', icon: KeyRoundIcon, active: pathname.startsWith('/account/tokens') },
+  ]
+  return <NavGroup label="Account" items={items} />
+}
+
+/** Instance administration, for instance administrators on every page. */
+function InstanceNav() {
+  const { apiUrl } = useTarget()
+  const credentials = useCredentials(apiUrl)
+  const pathname = useLocation({ select: (location) => location.pathname })
+  if (!credentials.some((c) => c.instanceAdmin)) return null
+  const items: NavItem[] = [
+    { to: '/admin', label: 'Administrators', icon: UserCogIcon, active: pathname === '/admin' || pathname === '/admin/' },
+    { to: '/admin/gc', label: 'Garbage collection', icon: RecycleIcon, active: pathname.startsWith('/admin/gc') },
+  ]
+  return <NavGroup label="Instance" items={items} />
+}
+
 export function OrgTile({ name, small }: { name: string; small?: boolean }) {
   return (
     <span aria-hidden="true" className={cn('grid shrink-0 place-items-center rounded-md bg-foreground font-semibold text-background uppercase', small ? 'size-5 text-[10px]' : 'size-8 text-xs')}>
@@ -123,76 +183,93 @@ export function OrgTile({ name, small }: { name: string; small?: boolean }) {
   )
 }
 
+/** Every org the tab's credentials know of, by slug, with the role in each. */
+export function useKnownOrgs(): { org: Org; role: string; credential: Credential | undefined }[] {
+  const { apiUrl } = useTarget()
+  const credentials = useCredentials(apiUrl)
+  const seen = new Map<string, { org: Org; role: string; credential: Credential | undefined }>()
+  for (const credential of credentials) {
+    for (const m of credential.memberships) {
+      if (!seen.has(m.org.slug)) seen.set(m.org.slug, { org: m.org, role: m.role, credential: credentialFor(credentials, m.org.slug) })
+    }
+  }
+  return [...seen.values()].sort((a, b) => (a.org.name || a.org.slug).localeCompare(b.org.name || b.org.slug))
+}
+
 /**
- * Lists every org the signed-in credentials know about. An org this tab has no credential for (another org's SSO
- * session, for instance) goes through sign-in rather than just changing the URL. A Gantry Cloud session covers
- * every org on the server, so switching there never signs in again.
+ * Lists every org the signed-in credentials know about, plus the org list and creating an org. An org this tab has
+ * no credential for (another org's SSO session, for instance) goes through sign-in rather than just changing the URL.
+ * A Gantry Cloud session covers every org on the server, so switching there never signs in again.
  */
 function OrgSwitcher() {
-  const { org, role } = useOrg()
-  const { apiUrl, mode } = useTarget()
+  const scope = useOptionalOrg()
+  const target = useTarget()
   const navigate = useNavigate()
-  const credentials = useCredentials(apiUrl)
-  const orgs = new Map(credentials.flatMap((c) => c.memberships.map((m) => [m.org.slug, m.org] as const)))
+  const credentials = useCredentials(target.apiUrl)
+  const orgs = useKnownOrgs()
+  const canCreate = target.mode === 'hosted' && credentials.some((c) => c.kind === 'user')
+  const current = scope?.org
+  const title = current ? current.name || current.slug : (target.displayName ?? 'All organizations')
+  const subtitle = current ? (scope.role === 'admin' ? 'Administrator' : 'Member') : target.displayName ? 'All organizations' : `${orgs.length} ${orgs.length === 1 ? 'organization' : 'organizations'}`
   return (
     <SidebarMenu>
       <SidebarMenuItem>
         <DropdownMenu>
-          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" className="data-popup-open:bg-sidebar-accent" />}>
-            <OrgTile name={org.name || org.slug} />
+          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Switch organization" className="data-popup-open:bg-sidebar-accent" />}>
+            {current ? (
+              <OrgTile name={title} />
+            ) : (
+              <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md border bg-card">
+                <GantryMark size={18} />
+              </span>
+            )}
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
-              <span className="truncate font-semibold">{org.name || org.slug}</span>
-              <span className="truncate text-xs text-muted-foreground">{role === 'admin' ? 'Administrator' : 'Member'}</span>
+              <span className="truncate font-semibold">{title}</span>
+              <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
             </span>
             <ChevronsUpDownIcon className="text-muted-foreground" />
           </DropdownMenuTrigger>
           <DropdownMenuContent className="min-w-(--anchor-width)" align="start">
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Organizations</DropdownMenuLabel>
-              {[...orgs.values()].map((o) => {
-                const signedIn = credentialFor(credentials, o.slug) !== undefined
-                return (
+            {orgs.length > 0 && (
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Organizations</DropdownMenuLabel>
+                {orgs.map(({ org, credential }) => (
                   <DropdownMenuItem
-                    key={o.slug}
-                    onClick={() => (signedIn ? navigate({ to: '/$org', params: { org: o.slug } }) : navigate({ to: '/sign-in', search: { org: o.slug } }))}
+                    key={org.slug}
+                    onClick={() =>
+                      credential ? navigate({ to: '/$org', params: { org: org.slug } }) : navigate({ to: '/sign-in', search: { org: org.slug } })
+                    }
                   >
-                    <OrgTile name={o.name || o.slug} small />
-                    <span className="flex-1 truncate">{o.name || o.slug}</span>
-                    {o.slug === org.slug ? (
+                    <OrgTile name={org.name || org.slug} small />
+                    <span className="flex-1 truncate">{org.name || org.slug}</span>
+                    {org.slug === current?.slug ? (
                       <CheckIcon className="text-primary-text" />
                     ) : (
-                      !signedIn && <span className="text-xs text-muted-foreground">Sign in</span>
+                      !credential && <span className="text-xs text-muted-foreground">Sign in</span>
                     )}
                   </DropdownMenuItem>
-                )
-              })}
-            </DropdownMenuGroup>
-            <DropdownMenuSeparator />
-            {mode === 'self-hosted' ? (
-              <DropdownMenuItem onClick={() => navigate({ to: '/sign-in', search: {} })}>
-                <LogInIcon />
-                Sign in to another org
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => navigate({ to: '/orgs' })}>
-                  <LayoutGridIcon />
-                  All organizations
-                </DropdownMenuItem>
-                {mode === 'hosted' && (
-                  <>
-                    <DropdownMenuItem onClick={() => navigate({ to: '/orgs', search: { create: true } })}>
-                      <PlusIcon />
-                      Create an org
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => navigate({ to: '/self-host' })}>
-                      <ServerIcon />
-                      Self-host Gantry
-                    </DropdownMenuItem>
-                  </>
-                )}
+                ))}
               </DropdownMenuGroup>
             )}
+            {orgs.length > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => navigate({ to: '/orgs', search: { all: true } })}>
+                <LayoutGridIcon />
+                All organizations
+              </DropdownMenuItem>
+              {canCreate && (
+                <DropdownMenuItem onClick={() => navigate({ to: '/orgs', search: { create: true } })}>
+                  <PlusIcon />
+                  Create organization
+                </DropdownMenuItem>
+              )}
+              {target.mode === 'self-hosted' && (
+                <DropdownMenuItem onClick={() => navigate({ to: '/sign-in', search: {} })}>
+                  <LogInIcon />
+                  Sign in to another org
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
@@ -206,23 +283,56 @@ const themes: { value: ThemePreference; label: string }[] = [
   { value: 'dark', label: 'Dark' },
 ]
 
-function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
-  const { credential, org } = useOrg()
-  const { apiUrl, mode, cloud } = useTarget()
+/** Who is signed in, for the account menu: the person's session, else an API token. */
+export function useAccount(): { name: string; detail: string; credential: Credential | undefined } {
+  const target = useTarget()
+  const credentials = useCredentials(target.apiUrl)
+  const scope = useOptionalOrg()
+  const credential = credentials.find((c) => c.kind === 'user') ?? scope?.credential ?? credentials[0]
+  if (!credential) return { name: 'Signed out', detail: '', credential }
+  if (credential.kind === 'token') return { name: credential.name, detail: 'API token', credential }
+  const via = target.mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'
+  return { name: credential.name, detail: credential.email && credential.email !== credential.name ? credential.email : via, credential }
+}
+
+function AccountMenu() {
+  const { mode } = useTarget()
   const navigate = useNavigate()
   const theme = useTheme()
+  const signOut = useSignOut()
+  const account = useAccount()
   return (
     <SidebarMenu>
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Account" className="data-popup-open:bg-sidebar-accent" />}>
+            <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-xs font-semibold uppercase">
+              {account.name.slice(0, 1)}
+            </span>
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
-              <span className="truncate font-medium">{credential.name}</span>
-              <span className="truncate text-xs text-muted-foreground">{credential.kind === 'token' ? 'API token' : mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'}</span>
+              <span className="truncate font-medium">{account.name}</span>
+              <span className="truncate text-xs text-muted-foreground">{account.detail}</span>
             </span>
             <ChevronsUpDownIcon className="text-muted-foreground" />
           </DropdownMenuTrigger>
           <DropdownMenuContent className="min-w-(--anchor-width)" side="top" align="start">
+            {account.credential?.kind === 'user' && (
+              <>
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onClick={() => navigate({ to: '/account' })}>
+                    <CircleUserRoundIcon />
+                    Account settings
+                  </DropdownMenuItem>
+                  {mode === 'hosted' && (
+                    <DropdownMenuItem onClick={() => navigate({ to: '/self-host' })}>
+                      <ServerIcon />
+                      Self-host Gantry
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuGroup>
               <DropdownMenuLabel>Theme</DropdownMenuLabel>
               <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value as ThemePreference)}>
@@ -234,14 +344,7 @@ function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
               </DropdownMenuRadioGroup>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={async () => {
-                await onSignOut()
-                removeCredential(apiUrl, credential.token)
-                if (cloud) await revokeCloudToken(cloud.url)
-                navigate({ to: '/sign-in', search: mode === 'self-hosted' ? { org: org.slug } : {} })
-              }}
-            >
+            <DropdownMenuItem onClick={signOut}>
               <LogOutIcon />
               Sign out
             </DropdownMenuItem>

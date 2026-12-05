@@ -3,7 +3,8 @@
 //! (a path on the cloud, usually `/oauth/authorize?...`).
 
 mod email;
-mod github;
+pub mod github;
+pub mod second_factor;
 mod upstream;
 
 use std::sync::Arc;
@@ -45,6 +46,9 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/login/sso/callback", get(upstream::callback))
         .route("/login/email", post(email::send))
         .route("/login/email/verify", get(email::confirm).post(email::verify))
+        .route("/login/two-factor", get(second_factor::page).post(second_factor::verify))
+        .route("/login/two-factor/passkey/start", post(second_factor::passkey_start))
+        .route("/login/two-factor/passkey/finish", post(second_factor::passkey_finish))
 }
 
 /// Only paths on the cloud itself, so a sign-in link cannot send people
@@ -61,6 +65,27 @@ pub fn safe_return(return_to: Option<&str>) -> String {
             path.to_owned()
         }
         _ => "/".to_owned(),
+    }
+}
+
+/// Where a form on a sign-in page that returns to `return_to` may land
+/// through the cloud's redirects: the origin of the OAuth client's
+/// registered redirect URI when it returns to `/oauth/authorize`. The
+/// pages' `form-action` allows these and the cloud itself, nothing else.
+pub async fn return_origins(cloud: &Cloud, return_to: &str) -> Vec<String> {
+    let Ok(url) = cloud.config.public_url.join(return_to) else { return Vec::new() };
+    if url.path() != "/oauth/authorize" {
+        return Vec::new();
+    }
+    let param = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    let (Some(client_id), Some(redirect_uri)) = (param("client_id"), param("redirect_uri")) else {
+        return Vec::new();
+    };
+    match crate::oauth::clients::find(cloud, &client_id).await {
+        Ok(Some(client)) if client.redirect_allowed(cloud, &redirect_uri) => {
+            url::Url::parse(&redirect_uri).map(|uri| vec![uri.origin().ascii_serialization()]).unwrap_or_default()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -115,12 +140,20 @@ pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<Logi
     }))
 }
 
-/// Opens the session and goes back to where the sign-in started.
+/// Opens the session and goes back to where the sign-in started, through
+/// the second factor when the account has one and did not sign in with
+/// company SSO.
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    let company = verified.company_id.is_some();
     match accounts::sign_in(cloud, origin, verified).await {
         Ok((user, cookie)) => {
             tracing::info!(user = user.id, "signed in to the cloud");
-            let mut response = Redirect::to(return_to).into_response();
+            let second = match cloud.db.acquire().await {
+                Ok(mut conn) => !company && matches!(crate::two_factor::enabled(&mut conn, &user.id).await, Ok(true)),
+                Err(_) => true,
+            };
+            let next = if second { second_factor::challenge_url(return_to) } else { return_to.to_owned() };
+            let mut response = Redirect::to(&next).into_response();
             response.headers_mut().insert(header::SET_COOKIE, accounts::set_cookie(cloud, &cookie));
             response
         }
@@ -220,7 +253,8 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
         }
         Some("sso") => {
             let body = format!(r#"<div class="card">{sso_form}</div>"#);
-            return pages::page(StatusCode::OK, "Sign in", "Sign in with SSO", None, &body);
+            let any_idp = ["https:".to_owned(), "http:".to_owned()];
+            return pages::scripted(StatusCode::OK, "Sign in", "Sign in with SSO", None, &body, None, &any_idp);
         }
         _ => {}
     }
@@ -248,7 +282,17 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
     body.push_str(r#"<div class="or" aria-hidden="true">or</div>"#);
     body.push_str(&sso_form);
     body.push_str("</div>");
-    pages::page(StatusCode::OK, "Sign in", "Sign in to Gantry", Some("One account for every Gantry registry"), &body)
+    // Its SSO form redirects to whichever IdP the email's company uses.
+    let any_idp = ["https:".to_owned(), "http:".to_owned()];
+    pages::scripted(
+        StatusCode::OK,
+        "Sign in",
+        "Sign in to Gantry",
+        Some("One account for every Gantry registry"),
+        &body,
+        None,
+        &any_idp,
+    )
 }
 
 /// Signed in: who, and a way out. Signed out: the sign-in page.
@@ -271,7 +315,7 @@ async fn logout(State(cloud): State<Arc<Cloud>>, origin: Origin, headers: Header
     if !accounts::same_site(&cloud, &headers) {
         return pages::error(StatusCode::FORBIDDEN, "Sign out from the Gantry Cloud page.");
     }
-    if let Ok(Some(session)) = accounts::session(&cloud, &headers).await
+    if let Ok(Some(session)) = accounts::pending_session(&cloud, &headers).await
         && let Err(err) = accounts::end_session(&cloud, &session, &origin).await
     {
         return failure(err);
