@@ -20,17 +20,26 @@ Fly's proxy with HTTPS forced, checks `/healthz`, never auto-stops, and runs on 
 fly apps create gantry-registry
 fly volumes create gantry_data --app gantry-registry --region iad --size 5
 fly storage create --app gantry-registry --name gantry-registry   # Tigris; sets AWS_* secrets on the app
-
-fly secrets set --app gantry-registry \
-  GANTRY_BOOTSTRAP_TOKEN="$(docker run --rm ghcr.io/willothy/gantry token generate)" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+fly secrets set --app gantry-registry ENCRYPTION_KEY_B64="$(openssl rand -base64 32 | base64)"
 
 fly deploy -c deploy/fly/gantry.toml
+fly logs --app gantry-registry | grep setup_token                 # then open https://<app>.fly.dev/setup
 ```
 
+**Secrets.** `gantry.toml` writes the encryption key to `/run/secrets/encryption-key` with a `[[files]]` entry and
+points `GANTRY_ENCRYPTION_KEY_FILE` at it, the same `_FILE` form the compose files and the chart use. A file's
+source is a Fly secret holding the value base64-encoded (hence the `| base64`). Fly also exposes every secret to the
+machine as an environment variable, and changing one restarts the machines, so on Fly the file form keeps the
+configuration uniform rather than hiding the value; `fly secrets set GANTRY_ENCRYPTION_KEY=...` without the
+`[[files]]` entry works the same. Instead of a key, `GANTRY_KMS_KEY` can name a KMS that Fly's OIDC identity can
+reach (AWS KMS with `AWS_ROLE_ARN`, see [docs/secrets.md](../../docs/secrets.md#keyless-bucket-access)).
+
+**First administrator.** On its first start Gantry logs a one-time setup token (valid for an hour): open
+`/setup`, enter it, and keep the administrator token it shows. For unattended setup, set `GANTRY_BOOTSTRAP_TOKEN`
+as a secret (or as a file, like the key) and revoke that token once you have your own.
+
 `fly storage create` sets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`,
-which Gantry's S3 client reads as they are; `GANTRY_STORAGE_URL` names the bucket (`s3://<bucket name>`). Keep the
-bootstrap token somewhere safe: it is the instance administrator.
+which Gantry's S3 client reads as they are; `GANTRY_STORAGE_URL` names the bucket (`s3://<bucket name>`).
 
 **One machine.** The bucket log allows one writer: a second machine would be fenced at its first write and exit.
 Do not `fly scale count 2`, and keep the single volume (`fly deploy` replaces the machine in place, so there is
@@ -42,8 +51,10 @@ For several machines, keep Tigris for blobs and move metadata to Postgres
 ([Fly Managed Postgres](https://fly.io/docs/mpg/) or any other):
 
 1. In `gantry.toml`, delete `GANTRY_META_LOG` and the `[[mounts]]` section (machines then keep nothing locally).
-2. `fly secrets set --app gantry-registry GANTRY_DATABASE_URL='postgres://user:pass@host:5432/gantry'`
-   (for Managed Postgres, `fly mpg attach` sets `DATABASE_URL`; copy it into `GANTRY_DATABASE_URL`).
+2. Give it the database URL as a file: add `GANTRY_DATABASE_URL_FILE = "/run/secrets/database-url"` to `[env]`, a
+   `[[files]]` entry with `guest_path = "/run/secrets/database-url"` and `secret_name = "DATABASE_URL_B64"`, and
+   `fly secrets set --app gantry-registry DATABASE_URL_B64="$(printf %s 'postgres://user:pass@host:5432/gantry' | base64)"`
+   (for Managed Postgres, `fly mpg attach` prints the URL as `DATABASE_URL`).
 3. `fly deploy -c deploy/fly/gantry.toml && fly scale count 3 --app gantry-registry`.
 
 A single machine with only the volume (no bucket, no log) also works: remove `GANTRY_STORAGE_URL` and
@@ -68,15 +79,18 @@ OIDC issuer they trust.
 ```sh
 fly apps create gantry-cloud
 fly secrets set --app gantry-cloud \
-  GANTRY_CLOUD_DATABASE_URL='postgres://user:pass@host:5432/gantry_cloud' \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
-  GANTRY_CLOUD_SMTP_URL='smtps://user:pass@smtp.example.com' \
+  ENCRYPTION_KEY_B64="$(openssl rand -base64 32 | base64)" \
+  DATABASE_URL_B64="$(printf %s 'postgres://user:pass@host:5432/gantry_cloud' | base64)" \
+  SMTP_URL_B64="$(printf %s 'smtps://user:pass@smtp.example.com' | base64)" \
   GANTRY_CLOUD_GITHUB_CLIENT_ID=... GANTRY_CLOUD_GITHUB_CLIENT_SECRET=...
 fly deploy -c deploy/fly/gantry-cloud.toml
 fly certs add cloud.example.com --app gantry-cloud
 ```
 
-Without `GANTRY_CLOUD_SMTP_URL` it refuses to start unless `GANTRY_CLOUD_DEV=true`, which is for development only.
+The encryption key, database URL, and SMTP URL arrive as files (`[[files]]` and `_FILE` variables), as for the
+registry; every other secret setting takes a `_FILE` variable the same way.
+
+Without an SMTP URL it refuses to start unless `GANTRY_CLOUD_DEV=true`, which is for development only.
 The other settings (Google, the hosted server, the tenant domain) are in the
 [README](../../README.md#gantry-cloud-gantry-cloud).
 
@@ -100,5 +114,7 @@ It can also run on Vercel ([../vercel](../vercel/README.md)).
 ## Checked without an account
 
 The three files pass the validation `fly config validate --strict` runs (flyctl v0.5.5's own validator, run
-locally), and the images were run with exactly the `[env]` each file sets, against MinIO standing in for Tigris
-(with the variables `fly storage create` sets) and a local Postgres. Nothing has been deployed to Fly.
+locally), and the images were run with exactly the `[env]` each file sets and the `[[files]]` written to their
+paths, against MinIO standing in for Tigris (with the variables `fly storage create` sets) and a local Postgres.
+Nothing has been deployed to Fly, so how Fly writes `[[files]]` (owner and mode) is unverified: the images run as
+UID 65532 and need the files readable.

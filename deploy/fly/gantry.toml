@@ -24,8 +24,15 @@ kill_timeout = 40
   GANTRY_STORAGE_URL = "s3://gantry-registry"
   # Every metadata write is in the bucket before it is acknowledged; an empty volume restores from it.
   GANTRY_META_LOG = "bucket"
+  # Secrets are files ([[files]] below), read through Gantry's _FILE variables.
+  GANTRY_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"
   # With the dashboard app (dashboard.toml): its URL, so browsers on it may call the API and finish SSO.
   # GANTRY_DASHBOARD_ORIGINS = "https://gantry-dashboard.fly.dev"
+
+# Each file is a Fly secret, set base64-encoded: fly secrets set ENCRYPTION_KEY_B64="$(openssl rand -base64 32 | base64)"
+[[files]]
+  guest_path = "/run/secrets/encryption-key"
+  secret_name = "ENCRYPTION_KEY_B64"
 
 [[mounts]]
   source = "gantry_data"
