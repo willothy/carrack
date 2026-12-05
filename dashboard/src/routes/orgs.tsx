@@ -27,7 +27,7 @@ export const Route = createFileRoute('/orgs')({
   ssr: false,
   validateSearch: (search: Record<string, unknown>): { create?: boolean; all?: boolean } => ({
     create: search.create === true || search.create === '1' ? true : undefined,
-    all: search.all === true || search.all === '1' ? true : undefined,
+    all: search.all === true || search.all === 1 || search.all === '1' ? true : undefined,
   }),
   head: () => ({ meta: [{ title: 'Organizations · Gantry' }] }),
   component: OrgsPage,

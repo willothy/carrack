@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { LaptopIcon, MonitorSmartphoneIcon, SmartphoneIcon } from 'lucide-react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import { useCloudAccount } from '@/components/cloud-account'
 import { ConfirmDialog } from '@/components/confirm'
@@ -87,12 +88,14 @@ function Sessions() {
   const hosted = target.mode === 'hosted'
   const refresh = () => Promise.all([queryClient.invalidateQueries({ queryKey: ['me', 'sessions'] }), queryClient.invalidateQueries({ queryKey: ['cloud', 'sessions'] })])
 
+  const [confirming, setConfirming] = useState(false)
   const revokeOthers = useMutation({
     mutationFn: async () => {
       const [mine, theirs] = await Promise.all([client?.revokeMyOtherSessions(), cloud.client?.revokeOtherSessions()])
       return (mine?.revoked ?? 0) + (theirs?.revoked ?? 0)
     },
     onSuccess: async (revoked) => {
+      setConfirming(false)
       toast.success(revoked === 1 ? 'Signed out 1 other session' : `Signed out ${revoked} other sessions`)
       await refresh()
     },
@@ -121,7 +124,13 @@ function Sessions() {
         description="Where you are signed in. Signing a session out ends it at once; anything it was doing has to sign in again."
         actions={
           <ConfirmDialog
-            trigger={<Button variant="outline" disabled={others === 0} />}
+            open={confirming}
+            onOpenChange={setConfirming}
+            trigger={
+              <Button variant="outline" disabled={others === 0}>
+                Sign out others
+              </Button>
+            }
             title="Sign out every other session?"
             description="Every session except this browser's ends now, here and on Gantry Cloud."
             confirm="Sign out others"

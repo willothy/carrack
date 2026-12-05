@@ -144,7 +144,7 @@ function Palette({ onDone }: { onDone: () => void }) {
           ) : (
             <Hint>
               <PackageSearchIcon className="mx-auto mb-2 size-5 text-subtle" />
-              Nothing matches “{text.trim()}”.
+              {scope ? `No packages match “${text.trim()}”.` : `No organizations match “${text.trim()}”.`}
             </Hint>
           )
         ) : (
