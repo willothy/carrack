@@ -78,6 +78,7 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
         Box::new(carrack_oci::Oci::new(settings.signatures.clone())),
         Box::new(carrack_npm::Npm),
         Box::new(carrack_cargo::Cargo),
+        Box::new(carrack_luarocks::LuaRocks),
     ];
     if let Some(cloud) = &settings.cloud {
         carrack.set_cloud_sessions(cloud.clone());
@@ -142,7 +143,7 @@ fn request_span(request: &Request) -> tracing::Span {
         otel.name = format!("{} {}", request.method(), route.unwrap_or("unmatched")),
         otel.kind = "server",
         method = %request.method(),
-        path = request.uri().path(),
+        path = %carrack_luarocks::redact_path(request.uri().path()),
         http.route = route,
         http.response.status_code = tracing::field::Empty,
         trace_id = tracing::field::Empty,

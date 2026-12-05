@@ -1014,3 +1014,39 @@ async fn people_list_and_sign_out_their_sessions() {
     let (_, left) = h.api(Method::GET, "/api/v1/me/sessions", &laptop, None).await;
     assert_eq!(left.as_array().unwrap().len(), 1);
 }
+
+/// `luarocks upload --temp-key=<exchanged token>`: the key is in the path.
+#[tokio::test]
+async fn trusted_publishing_uploads_rocks() {
+    let h = start().await;
+    let body = json!({ "slug": "rocks", "format": "luarocks" });
+    assert_eq!(h.api(Method::POST, "/api/v1/orgs/acme/registries", &h.admin, Some(body)).await.0, StatusCode::CREATED);
+    let policy = json!({
+        "name": "rocks", "issuer": h.idp.issuer(), "claims": { "sub": "repo:acme/rock:ref:refs/heads/main" },
+        "grants": [{ "registries": "rocks", "actions": ["read", "write"] }],
+    });
+    let (status, created) = h.api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(policy)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let claims = json!({
+        "iss": h.idp.issuer(), "aud": h.base, "sub": "repo:acme/rock:ref:refs/heads/main", "iat": now(), "exp": now() + 300,
+    });
+    let (status, minted) = h.exchange(h.idp.sign(&claims)).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let key = minted["token"].as_str().unwrap();
+    let spec = "package = \"ci-rock\"\nversion = \"1.0-1\"\nsource = { url = \"https://example.com/x.tar.gz\" }\n";
+    let body = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"rockspec_file\"; filename=\"ci-rock-1.0-1.rockspec\"\r\n\r\n{spec}\r\n--b--\r\n"
+    );
+    let response = h
+        .http
+        .post(format!("{}/luarocks/acme/rocks/api/1/{key}/upload", h.base))
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, audit) = h.api(Method::GET, "/api/v1/orgs/acme/audit?action=version.publish", &h.admin, None).await;
+    assert_eq!(audit[0]["target"], "acme/rocks/ci-rock@1.0-1");
+    assert_eq!(audit[0]["actor"]["name"], "trusted publishing: rocks", "{audit}");
+}
