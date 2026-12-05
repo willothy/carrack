@@ -190,6 +190,14 @@ rotate each kind.
 | --- | --- | --- | --- |
 | `trusted_root` | `CARRACK_SIGNATURE_TRUSTED_ROOT` |  | A Sigstore trusted_root.json to verify keyless signatures against, replacing the public-good root built into Carrack: a private Sigstore deployment's (`cosign trusted-root create`), or a newer public-good root from Sigstore's TUF repository. Read at startup; verification never makes network calls. A registry's signature policy may carry its own. |
 
+### `[go]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `sumdb` | `CARRACK_GO_SUMDB` | `sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8` | The checksum database Go pull-through caches check go.mod files and module zips against before caching them, as a GOSUMDB verifier key (`name+hash+key`), and that they pass through to go clients at `sumdb/<name>/`. `off` checks nothing. |
+| `sumdb_url` | `CARRACK_GO_SUMDB_URL` | `https://sum.golang.org` | Where that checksum database is served. |
+| `nosumdb` | `CARRACK_GO_NOSUMDB` |  | Comma-separated module path prefixes (globs, as in GONOSUMDB) that the checksum database does not know, such as a private upstream's modules: caches fetch them unchecked. Default: none. |
+
 ### `[webhooks]`
 
 | Key | Environment | Default | Description |

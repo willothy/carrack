@@ -156,9 +156,22 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         }
         None => carrack_oci::Signatures::default(),
     };
+    let go = carrack_go::GoConfig {
+        sumdb: match args.go_sumdb.as_str() {
+            "off" => None,
+            key => Some(carrack_go::SumDb {
+                verifier: carrack_go::sumdb::Verifier::parse(key)
+                    .map_err(anyhow::Error::msg)
+                    .context("CARRACK_GO_SUMDB")?,
+                url: args.go_sumdb_url.clone(),
+            }),
+        },
+        nosumdb: args.go_nosumdb.clone(),
+    };
     let settings = Settings {
         dashboard_origins: args.dashboard_origins,
         signatures: Arc::new(signatures),
+        go,
         encryption_key,
         gc,
         cloud,

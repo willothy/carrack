@@ -21,6 +21,7 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "cloud", heading: "Carrack Cloud", prefixes: &["cloud_"] },
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
         Section { name: "signatures", heading: "Signatures", prefixes: &["signature_"] },
+        Section { name: "go", heading: "Go modules", prefixes: &["go_"] },
         Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
         Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
         Section { name: "limits", heading: "Limits", prefixes: &[] },
@@ -61,6 +62,40 @@ pub enum Command {
     /// Work with the audit log offline.
     #[command(subcommand)]
     Audit(AuditCommand),
+    /// Publish Go modules to a Carrack Go registry.
+    #[command(subcommand)]
+    Go(GoCommand),
+}
+
+#[derive(Subcommand)]
+pub enum GoCommand {
+    /// Zip a module the way the go command does (leaving out VCS
+    /// directories, nested modules, and vendored packages), check it, and
+    /// upload it as one version. Prints the go.sum lines consumers will record.
+    Publish(GoPublishArgs),
+}
+
+#[derive(Args)]
+pub struct GoPublishArgs {
+    /// The registry's GOPROXY URL: `https://<host>/go/<org>/<registry>`.
+    #[arg(long, env = "CARRACK_GO_REGISTRY", required_unless_present = "output")]
+    pub registry: Option<Url>,
+    /// A Carrack token with write on the registry, such as one from
+    /// `POST /auth/oidc/exchange` in CI.
+    #[arg(long, env = "CARRACK_TOKEN", hide_env_values = true, required_unless_present = "output")]
+    pub token: Option<String>,
+    /// The version: a tag such as `v1.2.3`, or a pseudo-version.
+    #[arg(long)]
+    pub version: String,
+    /// The module path. Default: the module directive of `<dir>/go.mod`.
+    #[arg(long)]
+    pub module: Option<String>,
+    /// Write the zip to this file instead of uploading it.
+    #[arg(long)]
+    pub output: Option<PathBuf>,
+    /// The module's root directory.
+    #[arg(default_value = ".")]
+    pub dir: PathBuf,
 }
 
 #[derive(Subcommand)]
@@ -288,6 +323,21 @@ pub struct ServeArgs {
     /// makes network calls. A registry's signature policy may carry its own.
     #[arg(help_heading = "Signatures", long, env = "CARRACK_SIGNATURE_TRUSTED_ROOT")]
     pub signature_trusted_root: Option<PathBuf>,
+
+    /// The checksum database Go pull-through caches check go.mod files and
+    /// module zips against before caching them, as a GOSUMDB verifier key
+    /// (`name+hash+key`), and that they pass through to go clients at
+    /// `sumdb/<name>/`. `off` checks nothing.
+    #[arg(help_heading = "Go modules", long, env = "CARRACK_GO_SUMDB", default_value = carrack_go::sumdb::SUM_GOLANG_ORG)]
+    pub go_sumdb: String,
+    /// Where that checksum database is served.
+    #[arg(help_heading = "Go modules", long, env = "CARRACK_GO_SUMDB_URL", default_value = "https://sum.golang.org")]
+    pub go_sumdb_url: Url,
+    /// Comma-separated module path prefixes (globs, as in GONOSUMDB) that the
+    /// checksum database does not know, such as a private upstream's modules:
+    /// caches fetch them unchecked. Default: none.
+    #[arg(help_heading = "Go modules", long, env = "CARRACK_GO_NOSUMDB", value_delimiter = ',')]
+    pub go_nosumdb: Vec<String>,
 
     /// How long a webhook delivery is retried after it is enqueued (or
     /// redelivered) before it is given up as failed.
