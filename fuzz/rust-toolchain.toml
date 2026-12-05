@@ -1,0 +1,5 @@
+# cargo-fuzz needs nightly. This is the 1.98 nightly: turso 0.8.4 does not build on 1.100 (see the root
+# rust-toolchain.toml), so the fuzzers stay on the same release as the workspace.
+[toolchain]
+channel = "nightly-2026-06-23"
+components = ["rustfmt"]

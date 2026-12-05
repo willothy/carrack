@@ -482,3 +482,18 @@ async fn owners_access_and_stars_explain_themselves() {
     refused(server.npm(Method::PUT, "hello", t, Some(star)).await, "stars");
     refused(server.npm(Method::GET, "-/_view/starredByUser?key=%22ci%22", t, None).await, "stars");
 }
+
+/// Versions must be semver, as on npmjs: the version names the tarball file
+/// and shares `GET /{name}/{spec}` with dist-tags.
+#[tokio::test]
+async fn versions_must_be_semver() {
+    let (server, token) = registry().await;
+    let t = Some(token.as_str());
+    for version in ["latest", "1.0", "../../1.0.0", "1.0.0/x", ""] {
+        let (status, body) =
+            server.npm(Method::PUT, "hello", t, Some(publish_doc("hello", version, b"x", "beta"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{version:?}: {body}");
+    }
+    let doc = publish_doc("hello", "1.0.0-rc.1+build.5", b"x", "next");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED);
+}

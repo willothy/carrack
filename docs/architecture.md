@@ -119,7 +119,7 @@ sequenceDiagram
 - **Response headers.** The bucket answers with the object's stored `Content-Type` (none is set when blobs are
   written, so S3 reports `binary/octet-stream` and MinIO `application/octet-stream`) rather than the format's own.
   docker, npm, and cargo ignore it. Per-request `response-content-type` and `response-content-disposition`
-  overrides need object_store 0.14.2's `signed_url_opts` (S3 only); with 0.13 there are none.
+  overrides (object_store's `signed_url_opts`, S3 only) are not used.
 
 ## Retention and garbage collection
 

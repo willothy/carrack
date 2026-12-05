@@ -224,7 +224,7 @@ pub fn verify_signature(header: &str, secret: &str, body: &[u8], now: i64, toler
         }
     }
     let Some(timestamp) = timestamp else { return false };
-    if (now - timestamp).abs() > tolerance {
+    if u64::try_from(tolerance).ok().is_none_or(|tolerance| now.abs_diff(timestamp) > tolerance) {
         return false;
     }
     let expected = signature(&[secret], timestamp, body);
@@ -401,5 +401,10 @@ mod tests {
         assert!(!verify_signature(&header, "other", body, 1_700_000_100, 300));
         assert!(!verify_signature(&header, "new", b"tampered", 1_700_000_100, 300));
         assert!(!verify_signature(&header, "new", body, 1_700_001_000, 300), "too old");
+        // Found by the webhook_signature fuzz target: the difference overflowed.
+        let extreme = signature(&["new"], i64::MIN, body);
+        assert!(!verify_signature(&extreme, "new", body, 0, 300));
+        assert!(!verify_signature(&extreme, "new", body, i64::MAX, i64::MAX));
+        assert!(verify_signature(&extreme, "new", body, i64::MIN + 5, 5));
     }
 }

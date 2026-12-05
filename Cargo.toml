@@ -45,7 +45,7 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "h
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
-object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
+object_store = { version = "0.14", features = ["aws", "gcp", "azure", "fs"] }
 opentelemetry = "0.33"
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "grpc-tonic", "tls-aws-lc", "tls-webpki-roots", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }

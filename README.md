@@ -406,6 +406,25 @@ pick a durable backend.
 
 See [Metadata durability](docs/architecture.md#metadata-durability) for the consistency details.
 
+## Security
+
+Report vulnerabilities privately through [GitHub security advisories](https://github.com/willothy/gantry/security/advisories/new);
+[SECURITY.md](SECURITY.md) has the supported versions and response targets. [docs/security.md](docs/security.md) is
+the threat model: the assets, the trust boundaries (clients, IdPs, Gantry Cloud, the bucket, the metadata store,
+upstreams), the mitigation for each threat, and the known gaps.
+
+Releases are signed and attested. Check an image or an archive before you run it:
+
+```sh
+cosign verify ghcr.io/willothy/gantry:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/willothy/gantry/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/willothy/gantry:0.1.0 --repo willothy/gantry
+gh attestation verify gantry-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/gantry
+```
+
+[docs/releasing.md](docs/releasing.md#verifying-a-release) covers the checksums, the SBOMs, and the Helm chart.
+
 ## Develop
 
 ```sh
@@ -422,7 +441,13 @@ cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, nod
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
 cargo build -p gantry-server -p gantry-cloud && scripts/scim-e2e.sh    # docker, node, cargo, jq; ports 5234-5238
 cargo build -p gantry-server && scripts/signing-e2e.sh       # docker, cosign v3, jq, the internet (cgr.dev); port 5265
+cargo deny check                                             # advisories, licenses, bans, sources (deny.toml)
+scripts/fuzz.sh 60                                           # every fuzz target for a minute; needs cargo-fuzz
 ```
+
+The fuzz targets in `fuzz/` drive the real handlers in process (docs/security.md lists what each covers) and build
+with the nightly in `fuzz/rust-toolchain.toml`. A crash leaves its input in `fuzz/artifacts/<target>/`; fix it with
+a regression test beside the code, not in the fuzz crate.
 
 Releases are cut by pushing a `v*` tag; [docs/releasing.md](docs/releasing.md) covers the version, the changelog
 (`git cliff`), what the release workflow publishes, its dry runs, and how to verify signatures.
