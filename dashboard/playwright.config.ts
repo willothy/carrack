@@ -31,7 +31,7 @@ export default defineConfig({
     { name: 'cloud-setup', testMatch: /cloud\.setup\.ts/, use: chrome },
     // The cloud screenshots need the seed untouched, so they run before the cloud tests change it.
     { name: 'cloud-screenshots', testMatch: /cloud-screenshots\.spec\.ts/, dependencies: ['cloud-setup'], use: { ...chrome, storageState: adaState } },
-    { name: 'cloud', testMatch: /cloud\.spec\.ts/, dependencies: ['cloud-screenshots'], use: { ...chrome, storageState: adaState } },
+    { name: 'cloud', testMatch: /cloud(-security)?\.spec\.ts/, dependencies: ['cloud-screenshots'], use: { ...chrome, storageState: adaState } },
   ],
   webServer: [
     ...(process.env.PLAYWRIGHT_BASE_URL || side === 'cloud'

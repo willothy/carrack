@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -127,9 +127,10 @@ export async function cloudEmailSignIn(page: Page, email: string) {
 /**
  * Signs in through Gantry Cloud from a cloud-mode dashboard and lands on the org picker: by email on the hosted
  * dashboard, which signs in at the cloud first, or with the linked server's own button. A browser that already has a
- * cloud session (ada's storage state) passes the cloud without a prompt.
+ * cloud session (ada's storage state) passes the cloud without a prompt. `secondFactor` answers the cloud's
+ * two-factor page for an account that has it on.
  */
-export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com') {
+export async function cloudSignIn(page: Page, base: string, email = 'ada@example.com', secondFactor?: (page: Page) => Promise<void>) {
   await page.goto(`${base}/sign-in`)
   const button = page.getByRole('button', { name: base === hosted ? 'Continue with email' : 'Sign in with Gantry Cloud' })
   await expect(button).toBeEnabled({ timeout: 30_000 })
@@ -140,6 +141,10 @@ export async function cloudSignIn(page: Page, base: string, email = 'ada@example
   }).toPass()
   await page.waitForURL((url) => url.origin === new URL(cloudApi).origin || url.pathname === '/orgs')
   if (page.url().startsWith(cloudApi)) await cloudEmailSignIn(page, email)
+  if (secondFactor) {
+    await expect(page).toHaveURL(new RegExp(`^${cloudApi}/login/two-factor`))
+    await secondFactor(page)
+  }
   await expect(page).toHaveURL(`${base}/orgs`)
 }
 
@@ -171,4 +176,17 @@ export function startLinkedServer(token: string, encryptionKey: string): { url: 
       rmSync(dir, { recursive: true, force: true })
     },
   }
+}
+
+/** The RFC 6238 code (SHA-1, 6 digits, 30-second steps) an authenticator app shows for a base32 `secret`, `steps` from now. */
+export function totp(secret: string, steps = 0): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+  let bits = ''
+  for (const char of secret.replace(/[\s=]/g, '').toUpperCase()) bits += alphabet.indexOf(char).toString(2).padStart(5, '0')
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => Number.parseInt(byte, 2)))
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + steps))
+  const mac = createHmac('sha1', key).update(counter).digest()
+  const offset = mac[mac.length - 1]! & 0xf
+  return ((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).toString().padStart(6, '0')
 }
