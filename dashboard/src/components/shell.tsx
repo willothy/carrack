@@ -4,10 +4,13 @@ import {
   CheckIcon,
   ChevronsUpDownIcon,
   KeyRoundIcon,
+  LayoutGridIcon,
   LogInIcon,
   LogOutIcon,
+  PlusIcon,
   RecycleIcon,
   ScrollTextIcon,
+  ServerIcon,
   ShieldCheckIcon,
   UsersIcon,
   WorkflowIcon,
@@ -37,6 +40,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
+import { revokeCloudToken } from '@/lib/cloud'
 import { useOrg, useTarget } from '@/lib/context'
 import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
@@ -107,7 +111,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
   )
 }
 
-function OrgTile({ name, small }: { name: string; small?: boolean }) {
+export function OrgTile({ name, small }: { name: string; small?: boolean }) {
   return (
     <span aria-hidden="true" className={cn('grid shrink-0 place-items-center rounded-md bg-foreground font-semibold text-background uppercase', small ? 'size-5 text-[10px]' : 'size-8 text-xs')}>
       {name.slice(0, 1)}
@@ -117,11 +121,12 @@ function OrgTile({ name, small }: { name: string; small?: boolean }) {
 
 /**
  * Lists every org the signed-in credentials know about. An org this tab has no credential for (another org's SSO
- * session, for instance) goes through sign-in rather than just changing the URL.
+ * session, for instance) goes through sign-in rather than just changing the URL. A Gantry Cloud session covers
+ * every org on the server, so switching there never signs in again.
  */
 function OrgSwitcher() {
   const { org, role } = useOrg()
-  const { apiUrl } = useTarget()
+  const { apiUrl, mode } = useTarget()
   const navigate = useNavigate()
   const credentials = useCredentials(apiUrl)
   const orgs = new Map(credentials.flatMap((c) => c.memberships.map((m) => [m.org.slug, m.org] as const)))
@@ -159,10 +164,31 @@ function OrgSwitcher() {
               })}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => navigate({ to: '/sign-in', search: {} })}>
-              <LogInIcon />
-              Sign in to another org
-            </DropdownMenuItem>
+            {mode === 'self-hosted' ? (
+              <DropdownMenuItem onClick={() => navigate({ to: '/sign-in', search: {} })}>
+                <LogInIcon />
+                Sign in to another org
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => navigate({ to: '/orgs' })}>
+                  <LayoutGridIcon />
+                  All organizations
+                </DropdownMenuItem>
+                {mode === 'hosted' && (
+                  <>
+                    <DropdownMenuItem onClick={() => navigate({ to: '/orgs', search: { create: true } })}>
+                      <PlusIcon />
+                      Create an org
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => navigate({ to: '/self-host' })}>
+                      <ServerIcon />
+                      Self-host Gantry
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuGroup>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
@@ -178,7 +204,7 @@ const themes: { value: ThemePreference; label: string }[] = [
 
 function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
   const { credential, org } = useOrg()
-  const { apiUrl } = useTarget()
+  const { apiUrl, mode, cloud } = useTarget()
   const navigate = useNavigate()
   const theme = useTheme()
   return (
@@ -188,7 +214,7 @@ function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
           <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Account" className="data-popup-open:bg-sidebar-accent" />}>
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
               <span className="truncate font-medium">{credential.name}</span>
-              <span className="truncate text-xs text-muted-foreground">{credential.kind === 'user' ? 'Single sign-on' : 'API token'}</span>
+              <span className="truncate text-xs text-muted-foreground">{credential.kind === 'token' ? 'API token' : mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'}</span>
             </span>
             <ChevronsUpDownIcon className="text-muted-foreground" />
           </DropdownMenuTrigger>
@@ -208,7 +234,8 @@ function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
               onClick={async () => {
                 await onSignOut()
                 removeCredential(apiUrl, credential.token)
-                navigate({ to: '/sign-in', search: { org: org.slug } })
+                if (cloud) await revokeCloudToken(cloud.url)
+                navigate({ to: '/sign-in', search: mode === 'self-hosted' ? { org: org.slug } : {} })
               }}
             >
               <LogOutIcon />

@@ -178,7 +178,7 @@ export type Membership = { org: Org; role: Role }
 /** `GET /api/v1/me` per the auth contract; older servers return the bare token. */
 export type Me =
   | { kind: 'token'; token: Token; user: User | null; memberships: Membership[] }
-  | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string; expires_at: string } }
+  | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string | null; expires_at: string } }
 
 export type Member = { user: User; role: Role; created_at?: string }
 export type TeamMember = User & { source?: 'manual' | 'idp' }
@@ -196,6 +196,23 @@ export type SsoConfig = {
 }
 /** `client_secret` may be omitted when the issuer and client ID are unchanged. */
 export type SsoInput = Omit<SsoConfig, 'redirect_uri'> & { client_secret?: string }
+
+/** An invitation to an org, as its admins see it. Teams are slugs. */
+export type Invitation = {
+  id: string
+  email: string
+  role: Role
+  teams: string[]
+  created_at: string
+  expires_at: string | null
+  invited_by: User | null
+}
+export type NewInvitation = { email: string; role: Role; teams?: string[] }
+/** An invitation for the signed-in user, matched by their verified email. */
+export type MyInvitation = Omit<Invitation, 'email'> & { org: Org; email?: string }
+
+/** People who sign in with a verified email at `domain` join the org with `role`. */
+export type AutoJoinDomain = { domain: string; role: Role }
 
 export type TrustPolicy = {
   id: string
@@ -345,7 +362,21 @@ export function createClient(apiUrl: string, options: Options = {}) {
     createTrustPolicy: (o: string, body: NewTrustPolicy) => call<TrustPolicy>('POST', `${org(o)}/trust-policies`, body),
     deleteTrustPolicy: (o: string, id: string) => call<void>('DELETE', `${org(o)}/trust-policies/${seg(id)}`),
 
-    ssoEnabled: (o: string) => call<{ enabled: boolean }>('GET', `/auth/${seg(o)}/sso`),
+    createOrg: (body: { slug: string; name: string }) => call<Org>('POST', `${v1}/orgs`, body),
+
+    invitations: (o: string) => call<Invitation[]>('GET', `${org(o)}/invitations`),
+    createInvitation: (o: string, body: NewInvitation) => call<Invitation>('POST', `${org(o)}/invitations`, body),
+    revokeInvitation: (o: string, id: string) => call<void>('DELETE', `${org(o)}/invitations/${seg(id)}`),
+    myInvitations: () => call<MyInvitation[]>('GET', `${v1}/invitations`),
+    acceptInvitation: (id: string) => call<Membership>('POST', `${v1}/invitations/${seg(id)}/accept`),
+    domains: (o: string) => call<{ domains: AutoJoinDomain[] }>('GET', `${org(o)}/domains`).then((body) => body.domains),
+    saveDomains: (o: string, domains: AutoJoinDomain[]) =>
+      call<{ domains: AutoJoinDomain[] }>('PUT', `${org(o)}/domains`, { domains }).then((body) => body.domains),
+
+    /** `provider` is `gantry-cloud` on a cloud-mode server, where every org signs in through Gantry Cloud. */
+    ssoEnabled: (o: string) => call<{ enabled: boolean; provider?: string }>('GET', `/auth/${seg(o)}/sso`),
+    /** On a cloud-mode server, false until the server has registered with Gantry Cloud. */
+    cloudSignInEnabled: () => call<{ enabled: boolean; provider?: string }>('GET', '/auth/sso'),
     exchangeCode: (body: { code: string; code_verifier: string }) =>
       call<{ token: string; expires_at: string; user: User }>('POST', '/auth/token', body),
     logout: () => call<void>('POST', '/auth/logout'),
@@ -360,6 +391,7 @@ export const signInErrors: Record<string, string> = {
   sso_not_configured: 'Single sign-on is not set up for this organization.',
   temporarily_unavailable: 'The identity provider could not be reached. Try again in a moment.',
   access_denied: 'The identity provider refused the sign-in, or your account is not allowed in this organization.',
+  login_required: 'Gantry Cloud needs you to sign in again.',
   server_error: 'The Gantry server failed to complete the sign-in.',
 }
 

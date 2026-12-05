@@ -55,7 +55,7 @@ docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$state/dex.yaml:/e
 
 GANTRY_DATA_DIR="$state/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
   GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboards" \
-  GANTRY_ENCRYPTION_KEY="$(cat "$state/encryption-key")" "$gantry" &
+  GANTRY_ENCRYPTION_KEY="$(cat "$state/encryption-key")" GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 "$gantry" &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
