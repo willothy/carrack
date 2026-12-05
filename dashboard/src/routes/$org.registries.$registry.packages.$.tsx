@@ -78,16 +78,17 @@ function PackagePage() {
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
         {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
-        {registry.data.format !== 'cargo' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
+        {(registry.data.format === 'oci' || registry.data.format === 'npm') && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
     </>
   )
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, or cargo's newest unyanked version. */
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, or LuaRocks' newest. */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
+  if (registry.format === 'luarocks') return versions[0]?.version
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
 }
@@ -102,11 +103,12 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    luarocks: `luarocks install --server=${registry.visibility === 'public' ? new URL(registryUrl).origin : `${new URL(registryUrl).protocol}//token:\${CARRACK_TOKEN}@${host}`}/luarocks/${org.slug}/${registry.slug} ${name}${current ? ` ${current}` : ''}`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
     { label: registry.format === 'oci' ? 'Manifests' : 'Versions', value: versions.length },
-    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' },
+    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' || registry.format === 'luarocks' },
     { label: registry.format === 'oci' ? 'Image size' : 'Size', value: currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—' },
     { label: 'Last published', value: <RelativeTime iso={versions[0]?.created_at} fallback="Never" /> },
   ].filter((s) => !s.hide)
@@ -121,7 +123,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         ))}
       </Card>
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{registry.format === 'cargo' ? 'Add to Cargo.toml' : registry.format === 'npm' ? 'Install' : 'Pull'}</span>
+        <span className="text-xs font-medium text-muted-foreground">{registry.format === 'cargo' ? 'Add to Cargo.toml' : registry.format === 'oci' ? 'Pull' : 'Install'}</span>
         <CodeBlock code={install} />
       </div>
     </div>
@@ -204,13 +206,13 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
       <Table>
         <TableHeader>
           <TableRow>
-            {oci && (
+            {expandable(registry) && (
               <TableHead className="w-8">
                 <span className="sr-only">Contents</span>
               </TableHead>
             )}
             <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : 'Checksum'}</TableHead>
+            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : registry.format === 'luarocks' ? 'Rockspec digest' : 'Checksum'}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -266,12 +268,12 @@ function VersionRow({ registry, version, columns, children }: { registry: Regist
   const [open, setOpen] = useState(false)
   const id = useId()
   const name = Route.useParams()._splat ?? ''
-  if (registry.format !== 'oci') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
+  if (!expandable(registry)) return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
   return (
     <Fragment>
       <TableRow className={cn(open && 'bg-muted/40')}>
         <TableCell className="pr-0">
-          <Button variant="ghost" size="icon-xs" aria-expanded={open} aria-controls={id} aria-label={`Contents of ${shortDigest(version.version)}`} onClick={() => setOpen(!open)} className="text-muted-foreground">
+          <Button variant="ghost" size="icon-xs" aria-expanded={open} aria-controls={id} aria-label={`Contents of ${registry.format === 'oci' ? shortDigest(version.version) : version.version}`} onClick={() => setOpen(!open)} className="text-muted-foreground">
             <ChevronRightIcon className={cn('transition-transform duration-150 ease-(--ease-out)', open && 'rotate-90')} />
           </Button>
         </TableCell>
@@ -280,11 +282,48 @@ function VersionRow({ registry, version, columns, children }: { registry: Regist
       {open && (
         <TableRow id={id} className="bg-muted/40 hover:bg-muted/40">
           <TableCell colSpan={columns} className="px-4 py-3 whitespace-normal">
-            <ManifestContents registry={registry.slug} name={name} digest={version.version} />
+            {registry.format === 'oci' ? <ManifestContents registry={registry.slug} name={name} digest={version.version} /> : <RockFiles version={version} />}
           </TableCell>
         </TableRow>
       )}
     </Fragment>
+  )
+}
+
+/** Versions whose rows open to show what they hold: an OCI manifest's contents, or a LuaRocks version's files. */
+function expandable(registry: Registry): boolean {
+  return registry.format === 'oci' || registry.format === 'luarocks'
+}
+
+/** The rockspec, rocks, and signatures of a LuaRocks version, from its metadata. */
+function RockFiles({ version }: { version: Version }) {
+  const files = Object.entries((version.metadata?.files ?? {}) as Record<string, { digest: string; size: number }>)
+  const order = (key: string) => (key === 'rockspec' ? 0 : key.endsWith('.asc') ? 2 : 1)
+  files.sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
+  const summary = typeof version.metadata?.summary === 'string' ? version.metadata.summary : null
+  const dependencies = Array.isArray(version.metadata?.dependencies) ? (version.metadata.dependencies as string[]) : []
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      {summary && <p className="text-muted-foreground">{summary}</p>}
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)_max-content] items-center gap-x-6 gap-y-1.5">
+        {files.map(([key, file]) => (
+          <Fragment key={key}>
+            <dt>
+              <Mono className="text-xs">{key === 'rockspec' ? 'rockspec' : key.endsWith('.asc') ? `${key.slice(0, -4)} signature` : `${key} rock`}</Mono>
+            </dt>
+            <dd className="text-muted-foreground">
+              <Digest digest={file.digest} />
+            </dd>
+            <dd className="text-right text-muted-foreground tabular-nums">{formatBytes(file.size)}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      {dependencies.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Depends on <Mono className="text-xs">{dependencies.join(', ')}</Mono>
+        </p>
+      )}
+    </div>
   )
 }
 

@@ -11,7 +11,7 @@ export type Grant = { registries: string; packages: string; actions: Action[] }
 
 export type Org = { id: string; slug: string; name: string; created_at: string }
 
-export type RegistryFormat = 'oci' | 'npm' | 'cargo'
+export type RegistryFormat = 'oci' | 'npm' | 'cargo' | 'luarocks'
 export type Visibility = 'private' | 'public'
 export type Registry = {
   id: string
