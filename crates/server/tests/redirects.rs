@@ -1,5 +1,5 @@
 //! Downloads redirected to presigned URLs, as with CARRACK_STORAGE_REDIRECTS=on,
-//! with a test signer: whole OCI blobs, npm tarballs, and .crate files are
+//! with a test signer: whole OCI blobs, npm tarballs, .crate files, and PyPI files are
 //! 307s to the object's URL once authorized; HEAD, ranges, and manifests are
 //! served here; a denied request never sees a URL; and a pull-through cache
 //! streams a miss and redirects only once the content is cached.
@@ -400,6 +400,36 @@ async fn caches_redirect_only_once_cached() {
     let response = server.get(path, Some(&token)).await;
     assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(location(&response), Some(object_url("sha256", &sha256(file)[7..]).as_str()));
+}
+
+#[tokio::test]
+async fn pypi_downloads_redirect() {
+    let server = start().await;
+    server.registry("py", "pypi", None).await;
+    server.registry("other", "pypi", None).await;
+    let file = b"an sdist".as_slice();
+    let writer = server.token("py").await;
+    let form = reqwest::multipart::Form::new()
+        .text("name", "demo")
+        .text("version", "1.0")
+        .part("content", reqwest::multipart::Part::bytes(file.to_vec()).file_name("demo-1.0.tar.gz"));
+    let upload =
+        server.http.post(format!("{}/pypi/acme/py/legacy/", server.base)).basic_auth("__token__", Some(&writer));
+    assert_eq!(upload.multipart(form).send().await.unwrap().status(), StatusCode::OK);
+
+    let path = "/pypi/acme/py/files/demo/demo-1.0.tar.gz";
+    let response = server.get(path, Some(&writer)).await;
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(location(&response), Some(object_url("sha256", &sha256(file)[7..]).as_str()));
+    let page = server.get("/pypi/acme/py/simple/demo/", Some(&writer)).await;
+    assert_eq!((page.status(), location(&page)), (StatusCode::OK, None), "index pages are served here");
+
+    let outsider = server.token("other").await;
+    for token in [Some(outsider.as_str()), None] {
+        let response = server.get(path, token).await;
+        assert!(matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), "{}", response.status());
+        assert_eq!(location(&response), None);
+    }
 }
 
 /// Startup refuses settings it cannot honor.

@@ -47,7 +47,7 @@ fn request(carrack: &Carrack, registry: &Registry, path: &str) -> Result<reqwest
 }
 
 /// The largest `maven-metadata.xml` read from an upstream.
-const METADATA_LIMIT: usize = 16 << 20;
+const METADATA_LIMIT: u64 = 16 << 20;
 
 /// The largest checksum file read from an upstream: a hex digest, and
 /// perhaps a file name after it.
@@ -58,7 +58,7 @@ async fn cached_metadata(access: &Access, path: &str) -> Result<Option<Document>
     let (carrack, registry, path_) = (access.carrack.clone(), access.registry.clone(), path.to_owned());
     let key = format!("meta/{path}");
     let fetch = move |_: &carrack_core::outbound::Client| request(&carrack, &registry, &path_);
-    upstream::document_capped(&access.carrack, &access.registry, &key, METADATA_LIMIT, fetch).await
+    upstream::document_within(&access.carrack, &access.registry, &key, METADATA_LIMIT, fetch).await
 }
 
 /// Metadata from the upstream. With the upstream down and nothing cached,

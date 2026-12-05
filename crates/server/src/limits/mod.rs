@@ -30,6 +30,7 @@ use carrack_core::Carrack;
 use carrack_maven::MavenError;
 use carrack_npm::NpmError;
 use carrack_oci::OciError;
+use carrack_pypi::PypiError;
 use serde_json::json;
 
 pub use self::rate::{Rate, RateLimit};
@@ -171,6 +172,7 @@ fn reject(surface: Surface, status: StatusCode, message: &str) -> Response {
         }
         Surface::Npm => NpmError::new(status, message).into_response(),
         Surface::Cargo => CargoError::new(status, message).into_response(),
+        Surface::Pypi => PypiError::new(status, message).into_response(),
         Surface::Maven => MavenError::new(status, message).into_response(),
         Surface::Scim => crate::scim::ScimError::status(status, message).into_response(),
         _ => {

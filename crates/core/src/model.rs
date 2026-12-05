@@ -43,6 +43,7 @@ pub enum RegistryFormat {
     Oci,
     Npm,
     Cargo,
+    Pypi,
     Maven,
 }
 
@@ -52,16 +53,18 @@ impl RegistryFormat {
             Self::Oci => "oci",
             Self::Npm => "npm",
             Self::Cargo => "cargo",
+            Self::Pypi => "pypi",
             Self::Maven => "maven",
         }
     }
 
     /// Whether deleting `version` from a hosted registry of this format
     /// keeps its number from being published again: every npm and cargo
-    /// version, and Maven releases (snapshots are mutable by design).
+    /// version (and PyPI filename), and Maven releases (snapshots are mutable
+    /// by design).
     pub fn tombstones(self, version: &str) -> bool {
         match self {
-            Self::Npm | Self::Cargo => true,
+            Self::Npm | Self::Cargo | Self::Pypi => true,
             Self::Maven => !is_maven_snapshot(version),
             Self::Oci => false,
         }
@@ -93,6 +96,7 @@ impl FromStr for RegistryFormat {
             "oci" => Ok(Self::Oci),
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
+            "pypi" => Ok(Self::Pypi),
             "maven" => Ok(Self::Maven),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
@@ -159,8 +163,9 @@ pub struct Registry {
 
 /// The registry a pull-through cache fetches from: an OCI registry's base URL
 /// (`https://registry-1.docker.io`), an npm registry
-/// (`https://registry.npmjs.org`), or a cargo sparse index
-/// (`https://index.crates.io`).
+/// (`https://registry.npmjs.org`), a cargo sparse index
+/// (`https://index.crates.io`), or a Python simple index
+/// (`https://pypi.org/simple`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Upstream {
     pub url: String,
@@ -211,9 +216,9 @@ pub struct Tag {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A deleted version number of a hosted npm or cargo registry (or a Maven
-/// release; see [`RegistryFormat::tombstones`]), which may never
-/// be published again, kept by registry and package name so it outlives the
+/// A deleted version number of a hosted npm or cargo registry (a filename for
+/// PyPI, a release for Maven; see [`RegistryFormat::tombstones`]), which may
+/// never be published again, kept by registry and package name so it outlives the
 /// package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VersionTombstone {

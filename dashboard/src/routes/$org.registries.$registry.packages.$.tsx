@@ -78,16 +78,26 @@ function PackagePage() {
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
         {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
-        {registry.data.format !== 'cargo' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
+        {registry.data.format !== 'cargo' && registry.data.format !== 'pypi' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
     </>
   )
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, or Maven's newest release (else its newest snapshot). */
+/** The release a PyPI file belongs to. */
+function releaseOf(version: Version): string | undefined {
+  const release = version.metadata?.version
+  return typeof release === 'string' && release ? release : undefined
+}
+
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, or Maven's newest release (else its newest snapshot). */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
+  if (registry.format === 'pypi') {
+    const file = versions.find((v) => !v.yanked && releaseOf(v)) ?? versions[0]
+    return file && releaseOf(file)
+  }
   if (registry.format === 'maven') return versions.find((v) => !isSnapshot(v.version))?.version ?? tags[0]?.name
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
@@ -98,19 +108,26 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
   const { registryUrl } = useTarget()
   const host = new URL(registryUrl).host
   const current = defaultVersion(registry, versions, tags)
+  const pypi = registry.format === 'pypi'
   const currentVersion = registry.format === 'oci' || current?.endsWith('-SNAPSHOT') ? versionOfTag(versions, tags, current) : versions.find((v) => v.version === current)
+  const releaseFiles = pypi ? versions.filter((v) => releaseOf(v) === current) : []
+  const releaseSize = releaseFiles.reduce((sum, v) => sum + (v.total_size ?? v.size), 0)
   const [group, artifact] = name.split(':')
   const install = {
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    pypi: `pip install --index-url "${new URL(registryUrl).protocol}//__token__:\${CARRACK_TOKEN}@${host}/pypi/${org.slug}/${registry.slug}/simple/" ${name}${current ? `==${current}` : ''}`,
     maven: `<dependency>\n  <groupId>${group}</groupId>\n  <artifactId>${artifact}</artifactId>\n  <version>${current ?? ''}</version>\n</dependency>\n\n// Gradle\nimplementation("${name}:${current ?? '+'}")`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
-    { label: registry.format === 'oci' ? 'Manifests' : 'Versions', value: versions.length },
-    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' },
-    { label: registry.format === 'oci' ? 'Image size' : 'Size', value: currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—' },
+    { label: registry.format === 'oci' ? 'Manifests' : pypi ? 'Releases' : 'Versions', value: pypi ? new Set(versions.map(releaseOf)).size : versions.length },
+    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' },
+    {
+      label: registry.format === 'oci' ? 'Image size' : pypi ? 'Release size' : 'Size',
+      value: pypi ? (releaseFiles.length ? formatBytes(releaseSize) : '—') : currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—',
+    },
     { label: 'Last published', value: <RelativeTime iso={versions[0]?.created_at} fallback="Never" /> },
   ].filter((s) => !s.hide)
   return (
@@ -124,7 +141,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         ))}
       </Card>
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{{ oci: 'Pull', npm: 'Install', cargo: 'Add to Cargo.toml', maven: 'Add to pom.xml or build.gradle.kts' }[registry.format]}</span>
+        <span className="text-xs font-medium text-muted-foreground">{{ oci: 'Pull', npm: 'Install', cargo: 'Add to Cargo.toml', pypi: 'Install', maven: 'Add to pom.xml or build.gradle.kts' }[registry.format]}</span>
         <CodeBlock code={install} />
       </div>
     </div>
@@ -201,10 +218,11 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
 function Versions({ registry, versions, tags }: { registry: Registry; versions: Version[]; tags: Tag[] }) {
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
+  const pypi = registry.format === 'pypi'
   const expandable = oci || registry.format === 'maven'
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold">{oci ? 'Manifests' : 'Versions'}</h2>
+      <h2 className="text-sm font-semibold">{oci ? 'Manifests' : pypi ? 'Files' : 'Versions'}</h2>
       <Table>
         <TableHeader>
           <TableRow>
@@ -213,8 +231,8 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                 <span className="sr-only">Contents</span>
               </TableHead>
             )}
-            <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : { npm: 'Tarball digest', cargo: 'Checksum', maven: 'Files' }[registry.format as 'npm' | 'cargo' | 'maven']}</TableHead>
+            <TableHead>{oci ? 'Digest' : pypi ? 'File' : 'Version'}</TableHead>
+            <TableHead>{oci ? 'Media type' : { npm: 'Tarball digest', cargo: 'Checksum', pypi: 'Release', maven: 'Files' }[registry.format as 'npm' | 'cargo' | 'pypi' | 'maven']}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -223,6 +241,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
         <TableBody>
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
+            const yankReason = v.yanked && typeof v.metadata?.yanked_reason === 'string' ? v.metadata.yanked_reason : null
             return (
               <VersionRow key={v.id} registry={registry} version={v} columns={expandable ? 6 : 5}>
                 <TableCell>
@@ -235,7 +254,9 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : registry.format === 'maven' ? Object.keys(mavenFiles(v)).length : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : pypi ? <Mono>{releaseOf(v) ?? '—'}</Mono> : registry.format === 'maven' ? Object.keys(mavenFiles(v)).length : v.digest ? <Digest digest={v.digest} /> : '—'}
+                </TableCell>
                 <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
                   {formatBytes(v.total_size ?? v.size)}
                 </TableCell>
@@ -245,7 +266,15 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1.5">
                     <SignatureBadge signature={v.signature} />
-                    {v.yanked && <Badge variant="destructive">Yanked</Badge>}
+                    {v.yanked &&
+                      (yankReason ? (
+                        <Tooltip>
+                          <TooltipTrigger render={<Badge variant="destructive" tabIndex={0} />}>Yanked</TooltipTrigger>
+                          <TooltipContent>{yankReason}</TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Badge variant="destructive">Yanked</Badge>
+                      ))}
                     {deprecated && (
                       <Tooltip>
                         <TooltipTrigger render={<Badge variant="warning" tabIndex={0} />}>Deprecated</TooltipTrigger>

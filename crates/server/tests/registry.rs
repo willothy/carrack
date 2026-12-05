@@ -136,7 +136,7 @@ async fn push_pull_and_permissions() {
         assert_eq!(status, StatusCode::CREATED);
     }
     let (status, _) = server
-        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "py", "format": "pypi" })))
+        .api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(json!({ "slug": "conda", "format": "conda" })))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "unknown formats are refused");
 

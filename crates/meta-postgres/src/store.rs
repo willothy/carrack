@@ -255,8 +255,8 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
 
 /// The statement that records a tombstone for each version `$filter`
 /// selects (over versions `v` and packages `p`, with the parameter `$1`) in a
-/// hosted npm or cargo registry, or that is a Maven release: those never let a
-/// deleted version number be published again (`RegistryFormat::tombstones`,
+/// hosted npm, cargo, or PyPI registry, or that is a Maven release: those never
+/// let a deleted version number be published again (`RegistryFormat::tombstones`,
 /// whose snapshot test the pattern repeats). OCI versions are digests, and
 /// pull-through caches follow their upstream.
 macro_rules! bury {
@@ -266,7 +266,7 @@ macro_rules! bury {
              SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
              JOIN registries r ON r.id = p.registry_id WHERE ",
             $filter,
-            " AND (r.format IN ('npm', 'cargo') OR (r.format = 'maven' AND v.version !~ \
+            " AND (r.format IN ('npm', 'cargo', 'pypi') OR (r.format = 'maven' AND v.version !~ \
              '(-SNAPSHOT|-[0-9]{8}\\.[0-9]{6}-[0-9]+)$')) AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
         )
     };
