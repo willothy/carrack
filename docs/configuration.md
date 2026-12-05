@@ -152,6 +152,7 @@ rotate each kind.
 | `bootstrap_token` | `GANTRY_BOOTSTRAP_TOKEN` |  | An instance administrator token from `gantry token generate`, for automation. Without it, the first start of an empty server logs a one-time setup URL and token instead. Revoke it once setup is done. Secret: takes `file:` and `env:` references, or `GANTRY_BOOTSTRAP_TOKEN_FILE`. |
 | `bootstrap_token_expires` | `GANTRY_BOOTSTRAP_TOKEN_EXPIRES` |  | When the bootstrap token expires: an RFC 3339 time, or a period like 24h from when the token is created (its first start). |
 | `session_key_rotation` | `GANTRY_SESSION_KEY_ROTATION` | `24h` | How long each key signing protocol sessions (docker's bearer tokens) signs before a new one takes over. Replaced keys verify only until the sessions they signed expire. Replicas sharing a database rotate once, under a lease, and pick up new keys without a restart. |
+| `dns_server` | `GANTRY_DNS_SERVER` |  | A DNS server (address:port) for the TXT lookups that verify an org's email domains for SSO enforcement, instead of the system's resolver. |
 
 ### `[encryption]`
 
@@ -276,6 +277,7 @@ rotate each kind.
 | `google_issuer` | `GANTRY_CLOUD_GOOGLE_ISSUER` | `https://accounts.google.com` |  |
 | `smtp_url` | `GANTRY_CLOUD_SMTP_URL` |  | SMTP server for sign-in links: smtps://user:pass@host or smtp://host:port. Unset, links are only logged, which needs GANTRY_CLOUD_DEV. Read at startup. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_SMTP_URL_FILE`. |
 | `mail_from` | `GANTRY_CLOUD_MAIL_FROM` | `Gantry <no-reply@gantry.dev>` |  |
+| `dns_server` | `GANTRY_CLOUD_DNS_SERVER` |  | A DNS server (address:port) for the TXT lookups that verify company domains, instead of the system's resolver. |
 
 ### `[primary]`
 
