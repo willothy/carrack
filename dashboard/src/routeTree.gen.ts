@@ -25,6 +25,8 @@ import { Route as CloudCallbackRouteImport } from './routes/cloud.callback'
 import { Route as SelfHostIndexRouteImport } from './routes/self-host.index'
 import { Route as SelfHostSlugRouteImport } from './routes/self-host.$slug'
 import { Route as SsoCallbackRouteImport } from './routes/sso.callback'
+import { Route as OrgWebhooksIndexRouteImport } from './routes/$org.webhooks.index'
+import { Route as OrgWebhooksWebhookRouteImport } from './routes/$org.webhooks.$webhook'
 import { Route as OrgRegistriesRegistryIndexRouteImport } from './routes/$org.registries.$registry.index'
 import { Route as OrgRegistriesRegistryPackagesSplatRouteImport } from './routes/$org.registries.$registry.packages.$'
 
@@ -108,6 +110,16 @@ const SsoCallbackRoute = SsoCallbackRouteImport.update({
   path: '/sso/callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OrgWebhooksIndexRoute = OrgWebhooksIndexRouteImport.update({
+  id: '/webhooks/',
+  path: '/webhooks/',
+  getParentRoute: () => OrgRoute,
+} as any)
+const OrgWebhooksWebhookRoute = OrgWebhooksWebhookRouteImport.update({
+  id: '/webhooks/$webhook',
+  path: '/webhooks/$webhook',
+  getParentRoute: () => OrgRoute,
+} as any)
 const OrgRegistriesRegistryIndexRoute =
   OrgRegistriesRegistryIndexRouteImport.update({
     id: '/registries/$registry/',
@@ -138,6 +150,8 @@ export interface FileRoutesByFullPath {
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
   '/self-host/': typeof SelfHostIndexRoute
+  '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
+  '/$org/webhooks/': typeof OrgWebhooksIndexRoute
   '/$org/registries/$registry/': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -156,6 +170,8 @@ export interface FileRoutesByTo {
   '/sso/callback': typeof SsoCallbackRoute
   '/$org': typeof OrgIndexRoute
   '/self-host': typeof SelfHostIndexRoute
+  '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
+  '/$org/webhooks': typeof OrgWebhooksIndexRoute
   '/$org/registries/$registry': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -177,6 +193,8 @@ export interface FileRoutesById {
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
   '/self-host/': typeof SelfHostIndexRoute
+  '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
+  '/$org/webhooks/': typeof OrgWebhooksIndexRoute
   '/$org/registries/$registry/': typeof OrgRegistriesRegistryIndexRoute
   '/$org/registries/$registry/packages/$': typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -199,6 +217,8 @@ export interface FileRouteTypes {
     | '/sso/callback'
     | '/$org/'
     | '/self-host/'
+    | '/$org/webhooks/$webhook'
+    | '/$org/webhooks/'
     | '/$org/registries/$registry/'
     | '/$org/registries/$registry/packages/$'
   fileRoutesByTo: FileRoutesByTo
@@ -217,6 +237,8 @@ export interface FileRouteTypes {
     | '/sso/callback'
     | '/$org'
     | '/self-host'
+    | '/$org/webhooks/$webhook'
+    | '/$org/webhooks'
     | '/$org/registries/$registry'
     | '/$org/registries/$registry/packages/$'
   id:
@@ -237,6 +259,8 @@ export interface FileRouteTypes {
     | '/sso/callback'
     | '/$org/'
     | '/self-host/'
+    | '/$org/webhooks/$webhook'
+    | '/$org/webhooks/'
     | '/$org/registries/$registry/'
     | '/$org/registries/$registry/packages/$'
   fileRoutesById: FileRoutesById
@@ -365,6 +389,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SsoCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$org/webhooks/': {
+      id: '/$org/webhooks/'
+      path: '/webhooks'
+      fullPath: '/$org/webhooks/'
+      preLoaderRoute: typeof OrgWebhooksIndexRouteImport
+      parentRoute: typeof OrgRoute
+    }
+    '/$org/webhooks/$webhook': {
+      id: '/$org/webhooks/$webhook'
+      path: '/webhooks/$webhook'
+      fullPath: '/$org/webhooks/$webhook'
+      preLoaderRoute: typeof OrgWebhooksWebhookRouteImport
+      parentRoute: typeof OrgRoute
+    }
     '/$org/registries/$registry/': {
       id: '/$org/registries/$registry/'
       path: '/registries/$registry'
@@ -390,6 +428,8 @@ interface OrgRouteChildren {
   OrgTokensRoute: typeof OrgTokensRoute
   OrgTrustRoute: typeof OrgTrustRoute
   OrgIndexRoute: typeof OrgIndexRoute
+  OrgWebhooksWebhookRoute: typeof OrgWebhooksWebhookRoute
+  OrgWebhooksIndexRoute: typeof OrgWebhooksIndexRoute
   OrgRegistriesRegistryIndexRoute: typeof OrgRegistriesRegistryIndexRoute
   OrgRegistriesRegistryPackagesSplatRoute: typeof OrgRegistriesRegistryPackagesSplatRoute
 }
@@ -402,6 +442,8 @@ const OrgRouteChildren: OrgRouteChildren = {
   OrgTokensRoute: OrgTokensRoute,
   OrgTrustRoute: OrgTrustRoute,
   OrgIndexRoute: OrgIndexRoute,
+  OrgWebhooksWebhookRoute: OrgWebhooksWebhookRoute,
+  OrgWebhooksIndexRoute: OrgWebhooksIndexRoute,
   OrgRegistriesRegistryIndexRoute: OrgRegistriesRegistryIndexRoute,
   OrgRegistriesRegistryPackagesSplatRoute:
     OrgRegistriesRegistryPackagesSplatRoute,

@@ -225,6 +225,41 @@ export type TrustPolicy = {
 }
 export type NewTrustPolicy = Omit<TrustPolicy, 'id' | 'audience'> & { audience?: string }
 
+/** An org's subscription of an endpoint to events. The signing secret is only ever in create and rotate answers. */
+export type Webhook = {
+  id: string
+  url: string
+  description: string | null
+  /** Event types, or prefixes ending in `*` such as `token.*`. */
+  events: string[]
+  /** A glob over `<registry>/<package>` that package events must match. */
+  filter: string | null
+  enabled: boolean
+  /** `failing` when Gantry disabled it after a streak of failures. */
+  disabled_reason: string | null
+  /** Until when the secret a rotation replaced still signs alongside the new one. */
+  previous_secret_until: string | null
+  failures: number
+  failing_since: string | null
+  created_at: string
+  updated_at: string
+}
+export type NewWebhook = { url: string; events: string[]; filter?: string; description?: string; enabled?: boolean }
+export type WebhookWithSecret = Webhook & { secret: string }
+/** One request to a webhook's endpoint. */
+export type WebhookAttempt = {
+  id: string
+  delivery_id: string
+  event_id: string
+  event_type: string
+  at: string
+  status: number | null
+  latency_ms: number
+  success: boolean
+  error: string | null
+  response: string | null
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -361,6 +396,20 @@ export function createClient(apiUrl: string, options: Options = {}) {
     trustPolicies: (o: string) => call<TrustPolicy[]>('GET', `${org(o)}/trust-policies`),
     createTrustPolicy: (o: string, body: NewTrustPolicy) => call<TrustPolicy>('POST', `${org(o)}/trust-policies`, body),
     deleteTrustPolicy: (o: string, id: string) => call<void>('DELETE', `${org(o)}/trust-policies/${seg(id)}`),
+
+    webhookEvents: () => call<string[]>('GET', `${v1}/webhook-events`),
+    webhooks: (o: string) => call<Webhook[]>('GET', `${org(o)}/webhooks`),
+    webhook: (o: string, id: string) => call<Webhook>('GET', `${org(o)}/webhooks/${seg(id)}`),
+    createWebhook: (o: string, body: NewWebhook) => call<WebhookWithSecret>('POST', `${org(o)}/webhooks`, body),
+    updateWebhook: (o: string, id: string, body: Partial<NewWebhook>) => call<Webhook>('PATCH', `${org(o)}/webhooks/${seg(id)}`, body),
+    deleteWebhook: (o: string, id: string) => call<void>('DELETE', `${org(o)}/webhooks/${seg(id)}`),
+    rotateWebhookSecret: (o: string, id: string, previousValidFor: string) =>
+      call<WebhookWithSecret>('POST', `${org(o)}/webhooks/${seg(id)}/secret`, { previous_valid_for: previousValidFor }),
+    webhookDeliveries: (o: string, id: string) => call<WebhookAttempt[]>('GET', `${org(o)}/webhooks/${seg(id)}/deliveries?limit=100`),
+    redeliverWebhook: (o: string, id: string, delivery: string) =>
+      call<unknown>('POST', `${org(o)}/webhooks/${seg(id)}/deliveries/${seg(delivery)}/redeliver`),
+    /** The attempt, or (202) the queued delivery when no worker sent it in time. */
+    pingWebhook: (o: string, id: string) => call<WebhookAttempt | { id: string }>('POST', `${org(o)}/webhooks/${seg(id)}/ping`),
 
     createOrg: (body: { slug: string; name: string }) => call<Org>('POST', `${v1}/orgs`, body),
 
