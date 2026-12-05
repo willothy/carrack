@@ -319,21 +319,22 @@ async fn snapshots_prune_the_log_and_do_not_block_writers(log: BucketLog) {
     let keys_now = keys(&logged.log).await;
     assert_eq!(keys_now, ["database", "snap/0000000001/00000000000000000005.snap"]);
 
-    // While a snapshot uploads slowly, writers carry on.
-    faults.delay_snapshots(Duration::from_secs(2));
+    // While a snapshot is stopped mid-upload, writers carry on: the writes
+    // commit before the upload is released, so a snapshot that blocked them
+    // would never finish (the timeout only turns that deadlock into a failure).
+    let hold = faults.hold_next_snapshot();
     registry(&meta, &acme, "r3").await.unwrap();
-    let started = std::time::Instant::now();
     let writes = async {
+        hold.reached().await;
         for i in 4..9 {
             registry(&meta, &acme, &format!("r{i}")).await.unwrap();
         }
-        started.elapsed()
+        hold.release();
     };
-    let (snapshot, writes_took) = tokio::join!(meta.snapshot(), writes);
-    assert_eq!(snapshot.unwrap(), Some(6));
-    assert!(started.elapsed() >= Duration::from_secs(2));
-    assert!(writes_took < Duration::from_secs(1), "writes waited for the snapshot: {writes_took:?}");
-    faults.delay_snapshots(Duration::ZERO);
+    let both = async { tokio::join!(meta.snapshot(), writes).0 };
+    let snapshot = tokio::time::timeout(Duration::from_secs(30), both).await.expect("writes waited for the snapshot");
+    assert_eq!(snapshot.unwrap(), Some(6), "the snapshot covers what was committed when it started");
+    assert_eq!(registries(&meta, &acme).await, ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]);
 
     // A restore starts generation 2; its first snapshot prunes generation 1
     // down to the seal that fences its old writer.
