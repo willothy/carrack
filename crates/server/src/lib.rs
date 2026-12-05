@@ -54,6 +54,8 @@ pub struct Settings {
     pub limits: limits::Limits,
     /// Set when shutdown starts, failing `/readyz`.
     pub draining: health::Draining,
+    /// Answers the TXT lookups that verify an org's email domains.
+    pub dns: gantry_outbound::dns::Dns,
     /// The trusted root OCI signature policies verify keyless signatures with.
     pub signatures: Arc<gantry_oci::Signatures>,
 }

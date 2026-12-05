@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+hickory-resolver.workspace = true
 ipnet.workspace = true
 reqwest.workspace = true
 thiserror.workspace = true

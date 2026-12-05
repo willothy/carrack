@@ -532,3 +532,16 @@ async fn spoofed_forwarded_for_neither_dodges_link_limits_nor_fakes_audit_ips() 
         assert_eq!(ip.as_deref(), Some(real), "{header}: the audit event records the proxy's address");
     }
 }
+
+#[tokio::test]
+async fn email_links_go_only_to_normalized_addresses() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let mut browser = Browser::new();
+    for look_alike in ["ada@\u{430}cme.test", "ada@acme.test\u{200b}"] {
+        let refused = browser.post_form(&format!("{}/login/email", cloud.url), &[("email", look_alike)]).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{look_alike:?}");
+    }
+    let sent = browser.post_form(&format!("{}/login/email", cloud.url), &[("email", "Ada@Acme.Test.")]).await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    assert!(cloud.link_for("ada@acme.test").contains("/login/email/verify"));
+}

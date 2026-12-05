@@ -16,6 +16,10 @@ export const queries = {
   orgSecurity: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'security'], queryFn: () => client.orgSecurity(org.slug), retry: false }),
   scim: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'scim'], queryFn: () => client.scim(org.slug), retry: false }),
   sso: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'sso'], queryFn: () => client.sso(org.slug), retry: false }),
+  ssoDomains: ({ org, client }: OrgScope) =>
+    queryOptions({ queryKey: [org.slug, 'sso', 'domains'], queryFn: () => client.ssoDomains(org.slug), retry: false }),
+  ssoEnforcement: ({ org, client }: OrgScope) =>
+    queryOptions({ queryKey: [org.slug, 'sso', 'enforcement'], queryFn: () => client.ssoEnforcement(org.slug), retry: false }),
   invitations: ({ org, client }: OrgScope) =>
     queryOptions({ queryKey: [org.slug, 'invitations'], queryFn: () => client.invitations(org.slug), retry: false }),
   domains: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'domains'], queryFn: () => client.domains(org.slug), retry: false }),

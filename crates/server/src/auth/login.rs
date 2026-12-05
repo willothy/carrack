@@ -6,20 +6,21 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::header,
     response::{IntoResponse, Redirect, Response},
 };
 use chrono::{Duration, Utc};
-use gantry_core::{Error, auth::hash_secret, identity::SsoState};
+use gantry_core::{Error, identity::SsoState};
 use gantry_oidc::{AuthorizationRequest, Oidc, random_secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{back_to, callback_url};
+use super::{back_to, bind_browser, bound_id, callback_url};
 use crate::{api::ApiState, api::error::ApiError};
 
 /// How long the browser may spend at the IdP.
-const SIGN_IN_TTL: Duration = Duration::minutes(10);
+pub(super) const SIGN_IN_TTL: Duration = Duration::minutes(10);
 
 /// Whether the sign-in page should offer SSO. Unknown orgs say no, so this
 /// does not reveal which orgs exist. In cloud mode every org signs in
@@ -29,7 +30,10 @@ pub async fn enabled(State(state): State<ApiState>, Path(org): Path<String>) -> 
         return Ok(cloud_enabled(&state));
     }
     let enabled = match state.gantry.meta.org_by_slug(&org).await? {
-        Some(org) => state.gantry.meta.sso_connection(&org.id).await?.is_some(),
+        Some(org) => {
+            state.gantry.meta.sso_connection(&org.id).await?.is_some()
+                || state.gantry.meta.saml_connection(&org.id).await?.is_some()
+        }
         None => false,
     };
     Ok(Json(json!({ "enabled": enabled })))
@@ -58,7 +62,7 @@ pub struct LoginParams {
 
 /// Only dashboards in `GANTRY_DASHBOARD_ORIGINS` (or the tenant's dashboard)
 /// may receive sign-in codes.
-fn allowed_redirect(state: &ApiState, redirect_uri: &str) -> Result<Url, ApiError> {
+pub(crate) fn allowed_redirect(state: &ApiState, redirect_uri: &str) -> Result<Url, ApiError> {
     let url = Url::parse(redirect_uri).map_err(|_| Error::invalid("redirect_uri is not a URL"))?;
     let allowed = url.fragment().is_none() && url.username().is_empty() && state.settings.allows_origin(&url.origin());
     if !allowed {
@@ -122,10 +126,27 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
             None => return fail("temporarily_unavailable", "this server has not registered with Gantry Cloud yet"),
         },
         (None, Some(org)) => {
-            let connection = match state.gantry.meta.org_by_slug(org).await? {
+            let org = state.gantry.meta.org_by_slug(org).await?;
+            let connection = match &org {
                 Some(org) => state.gantry.meta.sso_connection(&org.id).await?,
                 None => None,
             };
+            if connection.is_none()
+                && let Some(org) = &org
+                && let Some(saml) = state.gantry.meta.saml_connection(&org.id).await?
+            {
+                let (client_state, challenge) = (params.state.clone(), params.code_challenge.clone());
+                let (binding, cookie) = bind_browser(&state.gantry);
+                let started =
+                    super::saml::start(state, org, &saml, &redirect_uri, client_state, challenge, Some(&binding)).await;
+                return match started {
+                    Ok(url) => Ok(([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response()),
+                    Err(err) => {
+                        tracing::warn!(org = org.slug, error = %err, "cannot start SAML sign-in");
+                        fail("server_error", "the sign-in could not be started")
+                    }
+                };
+            }
             let Some(connection) = connection else {
                 return fail("sso_not_configured", "this org has no SSO connection");
             };
@@ -153,20 +174,22 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
     let url = match upstream.oidc.authorization_url(&upstream.issuer, &request).await {
         Ok(url) => url,
         Err(err) => {
-            tracing::warn!(org, error = %err, "cannot start SSO sign-in");
+            tracing::warn!(error = %err, "cannot start SSO sign-in");
             return fail("temporarily_unavailable", "the identity provider is unreachable");
         }
     };
+    let (binding, cookie) = bind_browser(&state.gantry);
     let pending = SsoState {
-        id: hash_secret(&idp_state),
+        id: bound_id(&idp_state, &binding),
         org_id: upstream.org_id,
         nonce,
         idp_verifier: verifier,
         redirect_uri: redirect_uri.to_string(),
         client_state: params.state,
         code_challenge: params.code_challenge,
+        test: false,
         expires_at: Utc::now() + SIGN_IN_TTL,
     };
     state.gantry.meta.create_sso_state(&pending).await?;
-    Ok(Redirect::to(url.as_str()).into_response())
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response())
 }

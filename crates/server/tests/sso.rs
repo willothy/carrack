@@ -212,8 +212,13 @@ async fn start() -> Harness {
     let app = gantry_server::app_with(gantry, settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let harness =
-        Harness { base, admin, http: Client::builder().redirect(Policy::none()).build().unwrap(), idp, _meta: guard };
+    let harness = Harness {
+        base,
+        admin,
+        http: Client::builder().redirect(Policy::none()).cookie_store(true).build().unwrap(),
+        idp,
+        _meta: guard,
+    };
     let admin = harness.admin.clone();
     for (path, body) in [
         ("/api/v1/orgs", json!({ "slug": "acme" })),

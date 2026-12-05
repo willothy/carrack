@@ -85,13 +85,16 @@ pub(crate) fn base_url(state: &ApiState, org: &str) -> String {
 /// The issuers whose identities are trusted to assert an email for the org,
 /// so that SCIM may add an existing user with that email instead of
 /// provisioning a new one: Gantry Cloud in cloud mode, else the org's own SSO
-/// connection.
+/// connection (an OIDC issuer, or a SAML IdP's entity ID).
 pub(crate) async fn trusted_issuers(state: &ApiState, org: &Org) -> Result<Vec<String>, ScimError> {
     if let Some(cloud) = &state.settings.cloud {
         let issuer = cloud.client().map_or_else(|| crate::cloud::issuer(&cloud.config.url), |c| c.issuer);
         return Ok(vec![issuer]);
     }
-    Ok(state.gantry.meta.sso_connection(&org.id).await?.map(|c| c.issuer).into_iter().collect())
+    let meta = &state.gantry.meta;
+    let oidc = meta.sso_connection(&org.id).await?.map(|c| c.issuer);
+    let saml = meta.saml_connection(&org.id).await?.map(|c| crate::auth::identity_issuer(org, &c));
+    Ok(oidc.into_iter().chain(saml).collect())
 }
 
 /// A request authenticated with the org's SCIM token.

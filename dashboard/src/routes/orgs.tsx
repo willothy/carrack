@@ -128,6 +128,11 @@ function Picker({ credential }: { credential: Credential }) {
                       <span className="truncate text-sm font-medium">{m.org.name || m.org.slug}</span>
                       <span className="truncate font-mono text-xs text-muted-foreground">{m.org.slug}</span>
                     </span>
+                    {m.sso_required && (
+                      <Badge variant="secondary" title="This org requires signing in through your company's single sign-on. Sign out and sign in with company SSO.">
+                        Requires company SSO
+                      </Badge>
+                    )}
                     <Badge variant={m.role === 'admin' ? 'info' : 'secondary'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
                     <ChevronRightIcon className="size-4 text-muted-foreground transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
                   </Link>

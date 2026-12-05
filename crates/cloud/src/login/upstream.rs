@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::{
     Form,
     extract::{Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use gantry_core::Error;
@@ -68,8 +68,8 @@ async fn redirect(cloud: &Cloud, method: &str, company_id: Option<String>, retur
     };
     let login =
         LoginState { method: method.into(), company_id, nonce: random_secret(), verifier: random_secret(), return_to };
-    let state = match begin(cloud, &login).await {
-        Ok(state) => state,
+    let (state, cookie) = match begin(cloud, &login).await {
+        Ok(started) => started,
         Err(err) => return failure(err),
     };
     let scopes = SCOPES.map(str::to_owned);
@@ -82,7 +82,7 @@ async fn redirect(cloud: &Cloud, method: &str, company_id: Option<String>, retur
         verifier: &login.verifier,
     };
     match cloud.oidc.authorization_url(&provider.issuer, &request).await {
-        Ok(url) => Redirect::to(url.as_str()).into_response(),
+        Ok(url) => ([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response(),
         Err(err) => failure(Error::upstream(err)),
     }
 }
@@ -104,20 +104,26 @@ pub struct CompanyForm {
 
 /// Finds the company that verified the email's domain and has SSO.
 pub async fn company(State(cloud): State<Arc<Cloud>>, Form(form): Form<CompanyForm>) -> Response {
-    let email = form.email.trim().to_ascii_lowercase();
+    let email = gantry_core::identity::normalize_email(&form.email).unwrap_or_default();
     let Some((_, domain)) = email.rsplit_once('@') else {
         return pages::error(StatusCode::BAD_REQUEST, "Enter your work email address.");
     };
     let company: Result<Option<String>, _> = sqlx::query_scalar(
-        "SELECT d.company_id FROM company_domains d JOIN company_sso s ON s.company_id = d.company_id \
-         WHERE d.domain = $1 AND d.verified_at IS NOT NULL",
+        "SELECT d.company_id FROM company_domains d WHERE d.domain = $1 AND d.verified_at IS NOT NULL \
+         AND (EXISTS (SELECT 1 FROM company_sso s WHERE s.company_id = d.company_id) \
+              OR EXISTS (SELECT 1 FROM company_saml s WHERE s.company_id = d.company_id))",
     )
     .bind(domain)
     .fetch_optional(&cloud.db)
     .await;
     match company {
         Ok(Some(company_id)) => {
-            redirect(&cloud, "company", Some(company_id), safe_return(form.return_to.as_deref())).await
+            let return_to = safe_return(form.return_to.as_deref());
+            match super::saml::is_saml(&cloud, &company_id).await {
+                Ok(true) => super::saml::start(&cloud, company_id, return_to).await,
+                Ok(false) => redirect(&cloud, "company", Some(company_id), return_to).await,
+                Err(err) => failure(err),
+            }
         }
         Ok(None) => pages::error(
             StatusCode::NOT_FOUND,
@@ -139,15 +145,16 @@ pub struct CallbackParams {
 pub async fn callback(
     State(cloud): State<Arc<Cloud>>,
     origin: Origin,
+    headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Response {
     let login = match params.state.as_deref() {
-        Some(state) => take(&cloud, state).await,
+        Some(state) => take(&cloud, state, &headers).await,
         None => Ok(None),
     };
     let login = match login {
         Ok(Some(login)) if login.method == "google" || login.method == "company" => login,
-        Ok(_) => return pages::error(StatusCode::BAD_REQUEST, "This sign-in is unknown or expired. Start it again."),
+        Ok(_) => return pages::error(StatusCode::BAD_REQUEST, super::UNKNOWN_SIGN_IN),
         Err(err) => return failure(err),
     };
     if params.error.is_some() {

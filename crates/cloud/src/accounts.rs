@@ -69,6 +69,7 @@ pub async fn user(cloud: &Cloud, id: &str) -> Result<Option<User>> {
 
 /// Who an upstream sign-in says the person is. The email must be verified
 /// by whoever asserts it.
+#[derive(Serialize, serde::Deserialize)]
 pub struct Verified {
     /// `github`, `google`, `email`, or `company:<id>`.
     pub provider: String,
@@ -356,6 +357,9 @@ pub async fn pending_session(cloud: &Cloud, headers: &HeaderMap) -> Result<Optio
         return Ok(None);
     };
     let Some(user) = user(cloud, &user_id).await? else { return Ok(None) };
+    if !crate::sso::allows(cloud, &user.email, &company_id.iter().cloned().collect::<Vec<_>>()).await? {
+        return Ok(None);
+    }
     let needs_second_factor = company_id.is_none()
         && second_factor.is_none()
         && crate::two_factor::enabled(&mut *cloud.db.acquire().await.map_err(db_err)?, &user.id).await?;
@@ -524,6 +528,9 @@ pub async fn api_token(cloud: &Cloud, value: &str) -> Result<Option<ApiToken>> {
         .await
         .map_err(db_err)?;
     let Some(user) = user(cloud, &user_id).await? else { return Ok(None) };
+    if !crate::sso::allows(cloud, &user.email, &companies.0).await? {
+        return Ok(None);
+    }
     Ok(Some(ApiToken {
         id: id.to_owned(),
         user,
