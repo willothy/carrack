@@ -80,5 +80,6 @@ tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 turso = "0.8.4"
 ulid = "1"
+unicode-normalization = "0.1"
 url = "2"
 x509-cert = "0.3"

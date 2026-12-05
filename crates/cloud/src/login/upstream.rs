@@ -104,7 +104,7 @@ pub struct CompanyForm {
 
 /// Finds the company that verified the email's domain and has SSO.
 pub async fn company(State(cloud): State<Arc<Cloud>>, Form(form): Form<CompanyForm>) -> Response {
-    let email = form.email.trim().to_ascii_lowercase();
+    let email = gantry_core::identity::normalize_email(&form.email).unwrap_or_default();
     let Some((_, domain)) = email.rsplit_once('@') else {
         return pages::error(StatusCode::BAD_REQUEST, "Enter your work email address.");
     };

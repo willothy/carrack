@@ -44,13 +44,10 @@ pub struct SendForm {
 }
 
 pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): Form<SendForm>) -> Response {
-    let email = form.email.trim().to_ascii_lowercase();
-    let plausible = email.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && domain.contains('.') && !email.chars().any(|c| c.is_whitespace() || c.is_control())
-    });
-    if !plausible || email.len() > 254 {
-        return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address.");
-    }
+    let email = match gantry_core::identity::normalize_email(&form.email) {
+        Ok(email) if email.len() <= 254 => email,
+        _ => return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address."),
+    };
     let return_to = safe_return(form.return_to.as_deref());
     match crate::sso::enforcing_company(&cloud, &email).await {
         Ok(Some(_)) => return super::sso_required(&email, &return_to),

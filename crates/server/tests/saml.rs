@@ -584,3 +584,15 @@ async fn a_sign_in_finishes_only_in_the_browser_that_started_it() {
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert!(reply.text().await.unwrap().contains("started in another browser"));
 }
+
+#[tokio::test]
+async fn asserted_emails_are_normalized_and_look_alikes_refused() {
+    let h = start().await;
+    let ada = h.sign_in(&h.idp, Harness::as_user("Ada@ACME.test.", &[])).await.unwrap();
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &ada, None).await;
+    assert_eq!(me["user"]["email"], "ada@acme.test");
+    for look_alike in ["ada@\u{430}cme.test", "ada@acme.test\u{200b}"] {
+        let error = h.sign_in(&h.idp, Harness::as_user(look_alike, &[])).await.unwrap_err();
+        assert!(error.contains("mixes scripts") || error.contains("invisible"), "{look_alike:?}: {error}");
+    }
+}

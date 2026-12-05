@@ -9,6 +9,7 @@ use axum::{
 };
 use gantry_core::{
     Ctx, Error,
+    identity::normalize_email,
     identity::{SignIn, SsoState, User},
 };
 use gantry_oidc::{Claims, Expected};
@@ -153,7 +154,7 @@ fn profile(claims: &Claims, groups_claim: Option<&str>) -> Result<Profile, Failu
     });
     Ok(Profile {
         subject,
-        email: email.to_ascii_lowercase(),
+        email: normalize_email(&email).map_err(Failure::denied)?,
         name: text("name").or_else(|| text("preferred_username")),
         groups,
     })

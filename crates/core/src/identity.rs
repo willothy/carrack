@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     Error, Result,
@@ -344,5 +345,81 @@ impl CloudLink {
             .into_iter()
             .chain(self.private_key.as_ref().map(|key| sealed(SealedKind::CloudPrivateKey, key)))
             .collect()
+    }
+}
+
+/// Normalizes an email address the way every sign-in and every domain match
+/// (verified domains, SSO enforcement, allowed and auto-join domains) must
+/// agree on, refusing addresses that would read as one thing and match as
+/// another: NFKC (so fullwidth letters become ASCII), refused invisible
+/// (Unicode format), control and space characters, a trailing dot on the
+/// domain dropped, a domain label mixing ASCII letters with letters of
+/// another script refused (`аcme.test` with a Cyrillic `а`), and the domain
+/// lowercased into its IDNA ASCII (`xn--`) form. The local part is
+/// lowercased.
+pub fn normalize_email(email: &str) -> Result<String, String> {
+    let email: String = email.trim().nfkc().collect();
+    if email.chars().any(|c| c.is_control() || c.is_whitespace() || is_format(c)) {
+        return Err("the email address contains invisible or control characters".into());
+    }
+    let (local, domain) = email
+        .rsplit_once('@')
+        .filter(|(local, domain)| !local.is_empty() && !domain.is_empty())
+        .ok_or_else(|| format!("{email:?} is not an email address"))?;
+    let domain = domain.strip_suffix('.').unwrap_or(domain);
+    if domain.split('.').any(|label| !label.is_ascii() && label.chars().any(|c| c.is_ascii_alphabetic())) {
+        return Err(format!("the email domain {domain} mixes scripts"));
+    }
+    match url::Host::parse(domain) {
+        Ok(url::Host::Domain(ascii)) if ascii.contains('.') && !ascii.split('.').any(str::is_empty) => {
+            Ok(format!("{}@{ascii}", local.to_lowercase()))
+        }
+        _ => Err(format!("{domain:?} is not an email domain")),
+    }
+}
+
+/// Unicode's format characters (category Cf): invisible, and able to make
+/// two addresses that look the same differ.
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB
+        | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001
+        | 0xE0020..=0xE007F)
+}
+
+#[cfg(test)]
+mod email_tests {
+    use super::normalize_email;
+
+    #[test]
+    fn addresses_normalize_to_one_form() {
+        for (given, normal) in [
+            ("Ada@Acme.Test", "ada@acme.test"),
+            ("ada@acme.test.", "ada@acme.test"),
+            ("ada@\u{ff41}cme.test", "ada@acme.test"),
+            (" ada@acme.test ", "ada@acme.test"),
+            ("ada@пример.рф", "ada@xn--e1afmkfd.xn--p1ai"),
+        ] {
+            assert_eq!(normalize_email(given).as_deref(), Ok(normal), "{given:?}");
+        }
+    }
+
+    #[test]
+    fn look_alikes_and_invisible_characters_are_refused() {
+        for given in [
+            "ada@acme.test\u{200b}",
+            "ADA@ACME.TEST\u{2060}",
+            "ada@\u{430}cme.test",
+            "a\u{200d}da@acme.test",
+            "ada@acme..test",
+            "ada@acme",
+            "ada@127.0.0.1",
+            "@acme.test",
+            "ada@",
+            "ada at acme.test",
+        ] {
+            assert!(normalize_email(given).is_err(), "{given:?} -> {:?}", normalize_email(given));
+        }
     }
 }

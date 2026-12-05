@@ -183,6 +183,12 @@ async fn take_id(cloud: &Cloud, id: &str) -> gantry_core::Result<Option<LoginSta
 /// company enforces SSO for the address (or for the account the identity
 /// already belongs to) and this sign-in did not come through it.
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    // Enforcement and accounts must see the address in the one form every
+    // domain match uses.
+    let verified = match gantry_core::identity::normalize_email(&verified.email) {
+        Ok(email) => Verified { email, ..verified },
+        Err(reason) => return pages::error(StatusCode::BAD_REQUEST, &format!("This sign-in was refused: {reason}.")),
+    };
     match company_sso_required(cloud, &verified).await {
         Ok(Some(email)) => return sso_required(&email, return_to),
         Ok(None) => {}

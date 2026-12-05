@@ -19,6 +19,7 @@ use chrono::Utc;
 use gantry_core::{
     Ctx, Error,
     auth::hash_secret,
+    identity::normalize_email,
     identity::{SamlConnection, SignIn, SsoState},
     limits::cpu_bound,
     model::Org,
@@ -216,6 +217,7 @@ fn profile(connection: &SamlConnection, assertion: &Assertion) -> Result<Profile
     let email = assertion
         .email(connection.email_attribute.as_deref())
         .ok_or_else(|| Failure::denied("the assertion carries no email address; check the email attribute mapping"))?;
+    let email = normalize_email(&email).map_err(Failure::denied)?;
     let groups = connection
         .groups_attribute
         .as_deref()
