@@ -638,3 +638,120 @@ async fn deactivation_cuts_off_credentials_at_once() {
         assert!(kinds.as_array().unwrap().iter().any(|k| k == event || k["type"] == event), "{event} in {kinds}");
     }
 }
+
+#[tokio::test]
+async fn org_admins_suspend_reactivate_and_remove_members() {
+    let server = start().await;
+    let token = server.scim_token("acme").await;
+    let user = server.ok(&token, Method::POST, "/Users", Some(fixture("okta/create-user", &[]))).await;
+    let id = user["id"].as_str().unwrap().to_owned();
+    server.api(Method::PUT, &format!("/api/v1/orgs/acme/members/{id}"), Some(json!({ "role": "admin" }))).await;
+    let api = server.credential(&id, TokenKind::Api).await;
+    let session = server.credential(&id, TokenKind::Session).await;
+    assert_eq!(server.request(Method::GET, "/api/v1/orgs/acme/members", &session, None).await.0, StatusCode::OK);
+
+    let (status, body) =
+        server.request(Method::POST, &format!("/api/v1/orgs/acme/members/{id}/suspend"), &session, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let suspended = server.api(Method::POST, &format!("/api/v1/orgs/acme/members/{id}/suspend"), None).await;
+    assert!(suspended["suspended_at"].is_string());
+    assert_eq!(suspended["role"], "admin", "suspension keeps the role");
+    assert_eq!(
+        server.request(Method::GET, "/api/v1/orgs/acme/members", &session, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &api, None).await.0, StatusCode::UNAUTHORIZED);
+    let scim = server.ok(&token, Method::GET, &format!("/Users/{id}"), None).await;
+    assert_eq!(scim["active"], false, "SCIM sees a suspension made in the API");
+    server.api(Method::POST, &format!("/api/v1/orgs/acme/members/{id}/suspend"), None).await;
+
+    let reactivated = server.api(Method::POST, &format!("/api/v1/orgs/acme/members/{id}/reactivate"), None).await;
+    assert_eq!(reactivated["suspended_at"], Value::Null);
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &api, None).await.0, StatusCode::UNAUTHORIZED);
+    let fresh = server.credential(&id, TokenKind::Api).await;
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &fresh, None).await.0, StatusCode::NOT_FOUND);
+
+    server.api(Method::DELETE, &format!("/api/v1/orgs/acme/members/{id}"), None).await;
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &fresh, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, _) =
+        server.request(Method::POST, &format!("/api/v1/orgs/acme/members/{id}/suspend"), &server.admin, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let events = server.audit().await;
+    let actions: Vec<&str> = events.iter().rev().map(|e| e["action"].as_str().unwrap()).collect();
+    let tail: Vec<&str> = actions.iter().copied().skip_while(|a| *a != "member.suspend").collect();
+    assert_eq!(
+        tail,
+        [
+            "member.suspend",
+            "token.revoke",
+            "token.revoke",
+            "member.reactivate",
+            "token.create",
+            "member.remove",
+            "token.revoke"
+        ]
+    );
+    let suspend = events.iter().find(|e| e["action"] == "member.suspend").unwrap();
+    assert_eq!(
+        (suspend["details"]["source"].clone(), suspend["actor"]["kind"].clone()),
+        (json!("api"), json!("token"))
+    );
+}
+
+#[tokio::test]
+async fn instance_admins_suspend_and_delete_users() {
+    let server = start().await;
+    let token = server.scim_token("acme").await;
+    let user = server.ok(&token, Method::POST, "/Users", Some(fixture("okta/create-user", &[]))).await;
+    let id = user["id"].as_str().unwrap().to_owned();
+    server.api(Method::PUT, &format!("/api/v1/orgs/other/members/{id}"), Some(json!({ "role": "member" }))).await;
+    let api = server.credential(&id, TokenKind::Api).await;
+
+    let org_admin = json!({ "name": "admin", "user_bound": false, "grants": [{ "actions": ["admin"] }] });
+    let org_admin = server.api(Method::POST, "/api/v1/orgs/acme/tokens", Some(org_admin)).await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _) = server.request(Method::GET, "/api/v1/users", &org_admin, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "org administrators do not manage users server-wide");
+
+    let users = server.api(Method::GET, "/api/v1/users", None).await;
+    assert_eq!(users[0]["email"], "ada.lovelace@example.com");
+    let detail = server.api(Method::POST, &format!("/api/v1/users/{id}/suspend"), None).await;
+    assert!(detail["suspended_at"].is_string());
+    assert_eq!(detail["memberships"].as_array().unwrap().len(), 2);
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &api, None).await.0, StatusCode::UNAUTHORIZED);
+    let fresh = server.credential(&id, TokenKind::Api).await;
+    assert_eq!(
+        server.request(Method::GET, "/npm/acme/js/x", &fresh, None).await.0,
+        StatusCode::UNAUTHORIZED,
+        "a suspended user's credentials never work"
+    );
+    let members = server.api(Method::GET, "/api/v1/orgs/acme/members", None).await;
+    assert!(members[0]["user"]["suspended_at"].is_string());
+
+    server.api(Method::POST, &format!("/api/v1/users/{id}/reactivate"), None).await;
+    assert_eq!(
+        server.request(Method::GET, "/npm/acme/js/x", &fresh, None).await.0,
+        StatusCode::FORBIDDEN,
+        "back, with only their own grants"
+    );
+    server.api(Method::DELETE, &format!("/api/v1/users/{id}"), None).await;
+    assert_eq!(
+        server.request(Method::GET, &format!("/api/v1/users/{id}"), &server.admin, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(server.request(Method::GET, "/npm/acme/js/x", &fresh, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, body) = server.scim(&token, Method::GET, &format!("/Users/{id}"), None).await;
+    assert_error(status, &body, StatusCode::NOT_FOUND, None);
+
+    let instance = server.api(Method::GET, "/api/v1/audit?limit=100", None).await;
+    let actions: Vec<&str> = instance.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    for action in ["user.suspend", "user.reactivate", "user.delete"] {
+        assert!(actions.contains(&action), "{action} in {actions:?}");
+    }
+    let events = server.audit().await;
+    let removed = events.iter().find(|e| e["action"] == "member.remove").unwrap();
+    assert_eq!(removed["details"]["reason"], "user.delete");
+}

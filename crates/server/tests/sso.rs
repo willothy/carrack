@@ -574,14 +574,66 @@ async fn members_publish_with_sessions_and_user_bound_tokens() {
     assert_eq!(h.npm_publish(&session, "gantry-hello", "1.0.2").await, StatusCode::FORBIDDEN);
 
     let membership = format!("/api/v1/orgs/acme/members/{user_id}");
-    assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
-    let (status, _) = h.api(Method::GET, "/api/v1/orgs/acme/registries", &bound, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "former members' tokens lose the org");
     let (status, _) = h.api(Method::PUT, &membership, &h.admin, Some(json!({ "role": "admin" }))).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) =
         h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/gantry-hello", &bound, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "an admin owner lifts the cap to the token's own grants");
+    assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
+    let (status, _) = h.api(Method::GET, "/api/v1/orgs/acme/registries", &bound, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "removing a member revokes their tokens");
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &session, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn scim_users_are_claimed_at_sign_in_and_suspension_refuses_it() {
+    let h = start().await;
+    let (_, created) = h.api(Method::POST, "/api/v1/orgs/acme/scim/token", &h.admin, None).await;
+    let scim = created["secret"].as_str().unwrap().to_owned();
+    let scim_request = |method: Method, path: String, body: Option<Value>| {
+        let mut request = h.http.request(method, format!("{}/scim/v2/acme{path}", h.base)).bearer_auth(&scim);
+        if let Some(body) = body {
+            request = request.header(header::CONTENT_TYPE, "application/scim+json").body(body.to_string());
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let user = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "ada@acme.dev", "externalId": "okta-ada" });
+    let (status, provisioned) = scim_request(Method::POST, "/Users".into(), Some(user.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{provisioned}");
+    let id = provisioned["id"].as_str().unwrap().to_owned();
+
+    let (session, signed_in) = h.sign_in().await;
+    assert_eq!(signed_in["id"], id.as_str(), "the first sign-in claims the pending user");
+    let (_, members) = h.api(Method::GET, "/api/v1/orgs/acme/members", &h.admin, None).await;
+    assert_eq!((members[0]["pending"].clone(), members[0]["user"]["name"].clone()), (json!(false), json!("Ada")));
+    let events = h.audit_actions().await;
+    let link = events.iter().find(|e| e["action"] == "user.link").expect("a user.link event");
+    assert_eq!((link["target"].clone(), link["actor"]["kind"].clone()), (json!(id), json!("user")));
+
+    let deactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "replace", "value": { "active": false } }] });
+    let (status, _) = scim_request(Method::PATCH, format!("/Users/{id}"), Some(deactivate)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &session, None).await.0, StatusCode::UNAUTHORIZED);
+    let (landing, _) = h.sign_in_redirect().await;
+    let refused = params(&landing);
+    assert_eq!(refused.get("error").map(String::as_str), Some("access_denied"), "{refused:?}");
+    assert!(refused["error_description"].contains("suspended"), "{refused:?}");
+
+    let reactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "Replace", "path": "active", "value": "True" }] });
+    assert_eq!(scim_request(Method::PATCH, format!("/Users/{id}"), Some(reactivate)).await.0, StatusCode::OK);
+    h.sign_in().await;
+    assert_eq!(h.api(Method::POST, &format!("/api/v1/users/{id}/suspend"), &h.admin, None).await.0, StatusCode::OK);
+    let (landing, _) = h.sign_in_redirect().await;
+    assert!(params(&landing)["error_description"].contains("account is suspended"));
+    assert_eq!(h.api(Method::POST, &format!("/api/v1/users/{id}/reactivate"), &h.admin, None).await.0, StatusCode::OK);
+
+    assert_eq!(scim_request(Method::DELETE, format!("/Users/{id}"), None).await.0, StatusCode::NO_CONTENT);
+    let (status, again) = scim_request(Method::POST, "/Users".into(), Some(user)).await;
+    assert_eq!(status, StatusCode::CREATED, "{again}");
+    assert_eq!(again["id"], id.as_str(), "a known user signed in through the org's IdP is added, not duplicated");
 }
 
 #[tokio::test]
