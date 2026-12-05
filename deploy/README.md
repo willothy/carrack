@@ -76,6 +76,22 @@ encryption key.
 - **`bucket-log.yml`**: the bucket is the only state; delete the `gantry-cache` volume and the next start restores
   from it. Never scale this service.
 
+**Download redirects** (`postgres-minio.yml`, `bucket-log.yml`): with `GANTRY_STORAGE_REDIRECTS=on`, Gantry answers
+blob, tarball, and `.crate` downloads with a 307 to a presigned MinIO URL, so the bytes go from MinIO to the client
+and the Gantry replicas carry only metadata. Clients must reach MinIO, so the `redirects` profile publishes it
+(`minio-public`, port `MINIO_PUBLIC_PORT`, default 9000) through a proxy that keeps MinIO's own `Host` header, which
+the URLs are signed for. Point `GANTRY_STORAGE_PUBLIC_BASE_URL` at it, on a host name other than Gantry's (npm keeps
+its token when a redirect stays on the same host name, and the bucket refuses a request with two credentials):
+
+```sh
+GANTRY_STORAGE_REDIRECTS=on GANTRY_STORAGE_PUBLIC_BASE_URL=http://127.0.0.1:9000 \
+  docker compose -f postgres-minio.yml --profile redirects up -d
+```
+
+Turn redirects on when blob traffic is what loads Gantry (large images, many pulls) and clients can reach the bucket
+directly; leave them off when the bucket is reachable only from Gantry's network, or with local storage, which
+cannot presign (Gantry refuses to start). See [Redirect downloads](../docs/architecture.md#redirect-downloads).
+
 Put TLS in front for anything but a local trial (Docker clients refuse plain HTTP except to `localhost`).
 
 ## Kubernetes (Helm)
@@ -114,6 +130,7 @@ documents every setting; the main ones:
 | `serviceAccount.*` | default account | `create` and `annotations` for IRSA or GKE workload identity, so bucket and KMS access need no keys |
 | `publicUrl` | the first ingress host | `GANTRY_PUBLIC_URL` |
 | `ingress.*` | disabled | Hosts, TLS, class, annotations; raise the controller's body size limit for pushes (`nginx.ingress.kubernetes.io/proxy-body-size: "0"`) |
+| `storage.redirects`, `redirectTtl`, `publicBaseUrl` | off, `5m` | Redirect blob downloads to presigned bucket (or CDN) URLs; on when clients can reach the bucket on another host name |
 | `extraEnv`, `extraEnvFrom` | | Anything else, such as `AWS_*` keys where there is no workload identity, or `GANTRY_OUTBOUND_ALLOW_CIDRS` |
 | `resources` | 100m / 256Mi requested, 1Gi limit | Per replica |
 | `dashboard.enabled` | `false` | Adds the dashboard's Deployment and Service (below) |

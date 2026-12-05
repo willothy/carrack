@@ -233,7 +233,7 @@ jobs:
           chart=deploy/helm/gantry
           helm lint "$chart"
           helm template t "$chart" > /dev/null
-          helm template t "$chart" --set metadata.backend=bucketLog --set storage.url=s3://b > /dev/null
+          helm template t "$chart" --set metadata.backend=bucketLog --set storage.url=s3://b --set storage.redirects=true > /dev/null
           helm template t "$chart" --set metadata.backend=tursoCloud --set storage.url=s3://b \
             --set secret.name=s --set metadata.tursoDatabaseUrl=libsql://db.turso.io > /dev/null
           helm template t "$chart" --set metadata.backend=postgres --set storage.url=s3://b --set secret.name=s \

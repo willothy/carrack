@@ -61,6 +61,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and (eq $backend "postgres") (not .Values.metadata.databaseUrl) (not .Values.secret.keys.databaseUrl) }}
 {{- fail "metadata.backend postgres needs metadata.databaseUrl or secret.keys.databaseUrl" }}
 {{- end }}
+{{- if and .Values.storage.redirects (not .Values.storage.url) }}
+{{- fail "storage.redirects needs storage.url: local storage cannot presign download URLs" }}
+{{- end }}
 {{- if and (eq $backend "tursoCloud") (not .Values.metadata.tursoDatabaseUrl) }}
 {{- fail "metadata.backend tursoCloud needs metadata.tursoDatabaseUrl" }}
 {{- end }}

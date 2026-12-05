@@ -35,6 +35,16 @@ replicaCount: 1
 # variables (extraEnv, extraEnvFrom) or from workload identity (serviceAccount.annotations).
 storage:
   url: ""
+  # Answer blob downloads (OCI blobs, npm tarballs, .crate files) with a 307 to a short-lived presigned URL, so
+  # clients fetch the bytes from the bucket and no pod carries blob bandwidth. Turn it on when clients can reach the
+  # bucket (S3, GCS, Azure, R2, or a CDN in front of it) on a host name other than Gantry's; leave it off for a bucket
+  # only the cluster can reach, or local storage (Gantry refuses to start with that).
+  redirects: false
+  # How long a presigned URL stays valid (1s to 7d).
+  redirectTtl: 5m
+  # A CDN in front of the bucket: presigned URLs get its scheme, host, and path prefix. It must forward the path and
+  # query with the bucket endpoint's Host header (CloudFront does for an S3 origin).
+  publicBaseUrl: ""
 
 # The URL clients reach Gantry at. Defaults to the first ingress host (https when it has TLS).
 publicUrl: ""

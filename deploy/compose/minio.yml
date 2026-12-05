@@ -26,5 +26,15 @@ services:
           --user "$$MINIO_ROOT_USER:$$MINIO_ROOT_PASSWORD" -X PUT http://minio:9000/gantry)
         [ "$$code" = 200 ] || [ "$$code" = 409 ]
 
+  # Off unless asked for (--profile redirects): MinIO published for clients that follow Gantry's download redirects.
+  # It forwards with MinIO's own Host header, which presigned URLs are signed for, as a CDN in front of a bucket would.
+  minio-public:
+    profiles: [redirects]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [minio]
+    ports: ["${MINIO_PUBLIC_PORT:-9000}:9000"]
+    command: [caddy, reverse-proxy, --from, ":9000", --to, "minio:9000", --change-host-header]
+
 volumes:
   minio-data:

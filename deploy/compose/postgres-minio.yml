@@ -42,6 +42,12 @@ services:
       GANTRY_DATABASE_URL: postgres://gantry@postgres:5432/gantry
       GANTRY_DATABASE_PASSWORD_FILE: /run/secrets/postgres-password
       GANTRY_STORAGE_URL: s3://gantry
+      # Redirect blob downloads to presigned MinIO URLs so the bytes skip Gantry: set GANTRY_STORAGE_REDIRECTS=on and
+      # GANTRY_STORAGE_PUBLIC_BASE_URL to where clients reach minio-public (--profile redirects), with a host name
+      # other than Gantry's, such as http://127.0.0.1:9000 next to http://localhost:8080.
+      GANTRY_STORAGE_REDIRECTS: ${GANTRY_STORAGE_REDIRECTS:-off}
+      GANTRY_STORAGE_PUBLIC_BASE_URL:
+      GANTRY_STORAGE_REDIRECT_TTL:
       # The S3 client reads its keys from the environment only; on AWS, GCP, or Azure use workload identity instead
       # (docs/secrets.md).
       AWS_ENDPOINT: http://minio:9000

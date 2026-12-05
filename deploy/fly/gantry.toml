@@ -24,6 +24,9 @@ kill_timeout = 40
   GANTRY_STORAGE_URL = "s3://gantry-registry"
   # Every metadata write is in the bucket before it is acknowledged; an empty volume restores from it.
   GANTRY_META_LOG = "bucket"
+  # Redirect blob downloads to presigned Tigris URLs, so pulls are served from Tigris's edge instead of streaming
+  # through this machine (less machine bandwidth and memory, faster pulls far from primary_region).
+  # GANTRY_STORAGE_REDIRECTS = "on"
   # Secrets are files ([[files]] below), read through Gantry's _FILE variables.
   GANTRY_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"
   # With the dashboard app (dashboard.toml): its URL, so browsers on it may call the API and finish SSO.

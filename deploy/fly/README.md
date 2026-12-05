@@ -41,6 +41,13 @@ as a secret (or as a file, like the key) and revoke that token once you have you
 `fly storage create` sets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_ENDPOINT_URL_S3`, and `AWS_REGION`,
 which Gantry's S3 client reads as they are; `GANTRY_STORAGE_URL` names the bucket (`s3://<bucket name>`).
 
+**Download redirects.** Uncomment `GANTRY_STORAGE_REDIRECTS = "on"` in `gantry.toml` to answer blob, tarball, and
+`.crate` downloads with a 307 to a presigned Tigris URL: clients then fetch the bytes from Tigris, which caches them
+near the client, instead of through the machine, which then needs less bandwidth and memory for large pulls.
+Tigris's endpoint is a different host from the app's, as redirects need. It is worth turning on for any registry
+with real pull traffic; leave it off only if clients cannot reach `fly.storage.tigris.dev`. (Not exercised against
+Tigris itself; the redirect path was tested against MinIO.)
+
 **One machine.** The bucket log allows one writer: a second machine would be fenced at its first write and exit.
 Do not `fly scale count 2`, and keep the single volume (`fly deploy` replaces the machine in place, so there is
 never a second writer during a deploy).

@@ -64,6 +64,16 @@ spec:
             - name: GANTRY_STORAGE_URL
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.storage.redirects }}
+            - name: GANTRY_STORAGE_REDIRECTS
+              value: "on"
+            - name: GANTRY_STORAGE_REDIRECT_TTL
+              value: {{ .Values.storage.redirectTtl | quote }}
+            {{- with .Values.storage.publicBaseUrl }}
+            - name: GANTRY_STORAGE_PUBLIC_BASE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- if eq $backend "bucketLog" }}
             - name: GANTRY_META_LOG
               value: {{ .Values.metadata.logUrl | default "bucket" | quote }}
