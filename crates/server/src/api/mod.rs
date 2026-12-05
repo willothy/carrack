@@ -2,6 +2,7 @@
 
 mod audit;
 pub(crate) mod auth;
+mod avatars;
 mod domains;
 pub(crate) mod error;
 mod gc;

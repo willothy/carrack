@@ -442,6 +442,16 @@ sequenceDiagram
 - `gantry-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
   the routes and provisioning.
 
+### Avatars
+
+People, orgs, and teams get generated avatars ([blobatar](https://github.com/Alain00/blobatar)), drawn in the
+browser from a seed: nothing is stored, uploaded, or fetched from a third party. Orgs and teams are seeded by their
+id. Every user the API returns (users, members, team members, instance administrators, `GET /api/v1/me`) carries
+`avatar_seed`, and audit events carry `actor_avatar_seed` for user actors. For someone with a Gantry Cloud identity
+the seed is `gantry_core::identity::avatar_seed` of their cloud subject, a SHA-256 digest that never reveals the
+subject; the cloud's own pages draw the same seed, so one person has one face on the cloud and every server linked
+to it. Everyone else is seeded by their user id.
+
 ### User lifecycle
 
 Org administrators suspend, reactivate, and remove members; instance administrators suspend, reactivate, and delete

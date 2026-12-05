@@ -5,7 +5,7 @@ use gantry_core::{Error, auth::TokenKind, identity::Role, model::Org};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{ApiState, auth::Auth, error::ApiError};
+use super::{ApiState, auth::Auth, avatars, error::ApiError};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new().route("/api/v1/me", get(me))
@@ -37,6 +37,7 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
             Some(id) => meta.org_by_id(id).await?,
             None => None,
         };
+        let user = avatars::views(&state, vec![user.clone()]).await?.remove(0);
         return Ok(Json(json!({
             "kind": "user",
             "user": user,

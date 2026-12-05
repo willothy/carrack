@@ -6,11 +6,11 @@ use axum::{
 use chrono::{DateTime, Utc};
 use gantry_core::{
     Error,
-    audit::{AuditEvent, AuditQuery, ChainVerification, GENESIS_HASH, verify_events},
+    audit::{ActorKind, AuditEvent, AuditQuery, ChainVerification, GENESIS_HASH, verify_events},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{ApiState, auth::Auth, error::ApiError, member_org};
+use super::{ApiState, auth::Auth, avatars, error::ApiError, member_org};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
@@ -54,16 +54,38 @@ impl AuditParams {
     }
 }
 
+/// An audit event, with the avatar seed of the user who acted.
+#[derive(Serialize)]
+struct EventView {
+    #[serde(flatten)]
+    event: AuditEvent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor_avatar_seed: Option<String>,
+}
+
+async fn views(state: &ApiState, events: Vec<AuditEvent>) -> Result<Vec<EventView>, ApiError> {
+    let users = events.iter().filter(|e| e.actor.kind == ActorKind::User).filter_map(|e| e.actor.id.clone()).collect();
+    let seeds = avatars::seeds(state, users).await?;
+    Ok(events
+        .into_iter()
+        .map(|event| {
+            let seed = event.actor.id.as_ref().filter(|_| event.actor.kind == ActorKind::User);
+            let actor_avatar_seed = seed.and_then(|id| seeds.get(id)).cloned();
+            EventView { event, actor_avatar_seed }
+        })
+        .collect())
+}
+
 /// Events outside any org, such as org creation.
 async fn instance_events(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Query(params): Query<AuditParams>,
-) -> Result<Json<Vec<AuditEvent>>, ApiError> {
+) -> Result<Json<Vec<EventView>>, ApiError> {
     if !ctx.principal.is_instance_admin() {
         return Err(Error::forbidden("the instance audit log needs an instance administrator token").into());
     }
-    Ok(Json(state.gantry.meta.list_audit(&params.query(None)).await?))
+    Ok(Json(views(&state, state.gantry.meta.list_audit(&params.query(None)).await?).await?))
 }
 
 async fn org_events(
@@ -71,9 +93,9 @@ async fn org_events(
     Auth(ctx): Auth,
     Path(org): Path<String>,
     Query(params): Query<AuditParams>,
-) -> Result<Json<Vec<AuditEvent>>, ApiError> {
+) -> Result<Json<Vec<EventView>>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(state.gantry.meta.list_audit(&params.query(Some(org.id))).await?))
+    Ok(Json(views(&state, state.gantry.meta.list_audit(&params.query(Some(org.id))).await?).await?))
 }
 
 /// Recomputes the org's whole hash chain from the first event.
