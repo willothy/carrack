@@ -572,6 +572,71 @@ async fn cargo_pull_through() {
     fake.down(false);
 }
 
+#[tokio::test]
+async fn maven_pull_through() {
+    let fake = Fake::start(None).await;
+    let server = start().await;
+    server.proxy("central", "maven", json!({ "url": format!("{}/maven2", fake.base), "ttl": "1h" })).await;
+    let token = server.token().await;
+    let sha1 = |data: &[u8]| hex::encode(Sha1::digest(data));
+    let (jar, pom, bad) = (b"a jar".as_slice(), b"<project/>".as_slice(), b"a tampered jar".as_slice());
+    let dir = "/maven2/org/example/lib";
+    let metadata = "<metadata><groupId>org.example</groupId><artifactId>lib</artifactId></metadata>";
+    fake.put(&format!("{dir}/maven-metadata.xml"), "text/xml", metadata);
+    fake.put(&format!("{dir}/1.0/lib-1.0.jar"), "application/java-archive", jar.to_vec());
+    // Central's checksum files sometimes carry the file name after the hash.
+    fake.put(&format!("{dir}/1.0/lib-1.0.jar.sha1"), "text/plain", format!("{}  lib-1.0.jar", sha1(jar)));
+    fake.put(&format!("{dir}/1.0/lib-1.0.pom"), "text/xml", pom.to_vec());
+    fake.put(&format!("{dir}/1.0/lib-1.0.pom.sha1"), "text/plain", sha1(pom));
+    fake.put(&format!("{dir}/1.1/lib-1.1.jar"), "application/java-archive", bad.to_vec());
+    fake.put(&format!("{dir}/1.1/lib-1.1.jar.sha1"), "text/plain", sha1(b"the real jar"));
+
+    let local = "/maven/acme/central/org/example/lib";
+    let response = server.get(&format!("{local}/maven-metadata.xml"), &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
+    assert_eq!(response.text().await.unwrap(), metadata);
+    let response = server.get(&format!("{local}/maven-metadata.xml.sha1"), &token, &[]).await;
+    assert_eq!(cache_status(&response), "hit");
+    assert_eq!(response.text().await.unwrap(), sha1(metadata.as_bytes()));
+    assert_eq!(fake.hits("GET /maven2/org/example/lib/maven-metadata.xml"), 1);
+
+    let path = format!("{local}/1.0/lib-1.0.jar");
+    for (status, body) in server.shared_fetch(&fake, &path, &token, 6).await {
+        assert_eq!((status, body.as_ref()), (StatusCode::OK, jar));
+    }
+    assert_eq!(server.get(&path, &token, &[]).await.bytes().await.unwrap(), jar);
+    assert_eq!(fake.hits("GET /maven2/org/example/lib/1.0/lib-1.0.jar"), 1);
+    let response = server.get(&format!("{path}.sha256"), &token, &[]).await;
+    assert_eq!(response.text().await.unwrap(), &sha256(jar)[7..], "cached files have every checksum");
+    assert_eq!(server.get(&format!("{local}/1.0/lib-1.0.pom"), &token, &[]).await.bytes().await.unwrap(), pom);
+    assert!(!server.arrives_whole(&format!("{local}/1.1/lib-1.1.jar"), &token).await);
+    assert_eq!(server.get(&format!("{local}/2.0/lib-2.0.jar"), &token, &[]).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(server.cached_versions().await, ["acme/central/org.example:lib@1.0"]);
+    let versions = server
+        .api(Method::GET, "/api/v1/orgs/acme/registries/central/packages/org.example:lib/versions", json!(null))
+        .await;
+    let files = &versions[0]["metadata"]["files"];
+    assert_eq!(files.as_object().unwrap().len(), 2, "{versions}");
+    assert_eq!(versions[0]["total_size"], json!(jar.len() + pom.len()), "{versions}");
+
+    let deploy = server.http.put(format!("{}{local}/3.0/lib-3.0.jar", server.base)).bearer_auth(&token).body("x");
+    assert_eq!(deploy.send().await.unwrap().status(), StatusCode::FORBIDDEN, "caches take no deploys");
+
+    // The upstream goes down: cached metadata is served stale, and an
+    // artifact with none cached gets metadata built from the cached versions.
+    server.proxy("fresh", "maven", json!({ "url": format!("{}/maven2", fake.base), "ttl": "0" })).await;
+    let fresh = "/maven/acme/fresh/org/example/lib";
+    assert_eq!(server.get(&format!("{fresh}/1.0/lib-1.0.jar"), &token, &[]).await.bytes().await.unwrap(), jar);
+    assert_eq!(cache_status(&server.get(&format!("{local}/maven-metadata.xml"), &token, &[]).await), "hit");
+    fake.down(true);
+    let response = server.get(&format!("{fresh}/maven-metadata.xml"), &token, &[]).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    assert!(response.text().await.unwrap().contains("<release>1.0</release>"));
+    assert_eq!(server.get(&format!("{fresh}/1.0/lib-1.0.jar"), &token, &[]).await.bytes().await.unwrap(), jar);
+    assert_eq!(server.get(&format!("{fresh}/1.1/lib-1.1.jar"), &token, &[]).await.status(), StatusCode::BAD_GATEWAY);
+    fake.down(false);
+}
+
 /// The first client receives fetched content as it arrives, but never all of
 /// it before it verifies, even when the upstream's body ends in an empty chunk.
 #[tokio::test]

@@ -1,0 +1,244 @@
+//! The Maven repository over HTTP: deploys file by file, generated metadata
+//! and checksums, snapshots, immutability, tombstones, listings, and
+//! permissions. scripts/maven-e2e.sh runs mvn, Gradle, and coursier.
+
+use std::{net::SocketAddr, sync::Arc};
+
+use carrack_core::{
+    Carrack,
+    blob::{BlobStore, Bucket},
+    service::CarrackConfig,
+};
+use object_store::memory::InMemory;
+use reqwest::{Client, Method, StatusCode, header};
+use serde_json::{Value, json};
+use sha1::Sha1;
+use sha2::{Digest as _, Sha256};
+
+struct Server {
+    base: String,
+    admin: String,
+    http: Client,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
+}
+
+async fn start() -> Server {
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server { base, admin, http: Client::new(), _meta: guard };
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "jvm", "format": "maven" })).await;
+    server
+}
+
+const LIB: &str = "/maven/acme/jvm/com/acme/lib";
+
+fn sha1(data: &[u8]) -> String {
+    hex::encode(Sha1::digest(data))
+}
+
+impl Server {
+    async fn api(&self, method: Method, path: &str, body: Value) -> Value {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.admin);
+        if !body.is_null() {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        assert!(response.status().is_success(), "{path}: {}", response.status());
+        response.json().await.unwrap_or(Value::Null)
+    }
+
+    async fn token(&self, actions: Value) -> String {
+        let grants = json!([{ "registries": "*", "actions": actions }]);
+        let body = self.api(Method::POST, "/api/v1/orgs/acme/tokens", json!({ "name": "t", "grants": grants })).await;
+        body["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// A request with the token as Maven sends it: Basic auth's password.
+    async fn send(&self, method: Method, path: &str, token: Option<&str>, body: &[u8]) -> (StatusCode, String) {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).body(body.to_vec());
+        if let Some(token) = token {
+            request = request.basic_auth("deployer", Some(token));
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.text().await.unwrap())
+    }
+
+    async fn put(&self, path: &str, token: &str, body: &[u8]) -> StatusCode {
+        self.send(Method::PUT, path, Some(token), body).await.0
+    }
+
+    async fn get(&self, path: &str, token: &str) -> (StatusCode, String) {
+        self.send(Method::GET, path, Some(token), b"").await
+    }
+
+    /// Deploys a file and its SHA-1 the way mvn does.
+    async fn deploy(&self, path: &str, token: &str, body: &[u8]) {
+        assert_eq!(self.put(path, token, body).await, StatusCode::CREATED, "{path}");
+        assert_eq!(self.put(&format!("{path}.sha1"), token, sha1(body).as_bytes()).await, StatusCode::CREATED);
+    }
+}
+
+#[tokio::test]
+async fn deploy_resolve_and_permissions() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let reader = server.token(json!(["read"])).await;
+    let (jar, pom) = (b"jar bytes".as_slice(), b"<project/>".as_slice());
+
+    let (status, _) = server.send(Method::GET, &format!("{LIB}/maven-metadata.xml"), None, b"").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let anonymous = server.http.get(format!("{}{LIB}/maven-metadata.xml", server.base)).send().await.unwrap();
+    assert_eq!(anonymous.headers()[header::WWW_AUTHENTICATE], "Basic realm=\"Carrack\"", "Maven answers the challenge");
+    let unknown = server.http.get(format!("{}/maven/acme/nope/x/y/z/f.jar", server.base)).send().await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED, "anonymous probes cannot tell which registries exist");
+    assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &reader, jar).await, StatusCode::FORBIDDEN);
+    let (status, _) = server.send(Method::PUT, &format!("{LIB}/1.0/lib-1.0.jar"), None, jar).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, jar).await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.pom"), &writer, pom).await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0-sources.jar"), &writer, b"sources").await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.jar.asc"), &writer, b"-----BEGIN PGP SIGNATURE-----").await;
+    // The client's own metadata is accepted and ignored.
+    assert_eq!(server.put(&format!("{LIB}/maven-metadata.xml"), &writer, b"<metadata/>").await, StatusCode::CREATED);
+    assert_eq!(server.put(&format!("{LIB}/maven-metadata.xml.md5"), &writer, b"abc").await, StatusCode::CREATED);
+    server.deploy(&format!("{LIB}/1.10/lib-1.10.pom"), &writer, pom).await;
+    server.deploy(&format!("{LIB}/1.9/lib-1.9.pom"), &writer, pom).await;
+
+    let (status, body) = server.get(&format!("{LIB}/1.0/lib-1.0.jar"), &reader).await;
+    assert_eq!((status, body.as_bytes()), (StatusCode::OK, jar));
+    for (checksum, value) in [("sha1", sha1(jar)), ("sha256", hex::encode(Sha256::digest(jar))), ("md5", "".into())] {
+        let (status, body) = server.get(&format!("{LIB}/1.0/lib-1.0.jar.{checksum}"), &reader).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(value.is_empty() || body == value, "{checksum}: {body}");
+    }
+    let (_, metadata) = server.get(&format!("{LIB}/maven-metadata.xml"), &reader).await;
+    assert!(
+        metadata.contains("<groupId>com.acme</groupId>") && metadata.contains("<release>1.10</release>"),
+        "{metadata}"
+    );
+    assert!(metadata.contains("<version>1.0</version>\n      <version>1.9</version>\n      <version>1.10</version>"));
+    let (_, checksum) = server.get(&format!("{LIB}/maven-metadata.xml.sha1"), &reader).await;
+    assert_eq!(checksum, sha1(metadata.as_bytes()), "metadata checksums match the generated document");
+
+    // Releases are immutable; the same bytes again are fine.
+    assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, b"other").await, StatusCode::CONFLICT);
+    assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, jar).await, StatusCode::OK);
+    // Checksums that do not match, in a file or a header, are refused.
+    assert_eq!(
+        server.put(&format!("{LIB}/1.0/lib-1.0.pom.sha1"), &writer, sha1(b"x").as_bytes()).await,
+        StatusCode::BAD_REQUEST
+    );
+    let mismatch = server
+        .http
+        .put(format!("{}{LIB}/1.0/lib-1.0-javadoc.jar", server.base))
+        .basic_auth("u", Some(&writer))
+        .header("x-checksum-sha1", sha1(b"something else"))
+        .body("javadoc")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(server.get(&format!("{LIB}/1.0/lib-1.0-javadoc.jar"), &reader).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.put(&format!("{LIB}/1.0/other-1.0.jar"), &writer, jar).await, StatusCode::BAD_REQUEST);
+
+    // The version lists its files, and its size counts each once.
+    let version = server
+        .api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/versions/1.0", Value::Null)
+        .await;
+    let files = version["metadata"]["files"].as_object().unwrap();
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        ["lib-1.0-sources.jar", "lib-1.0.jar", "lib-1.0.jar.asc", "lib-1.0.pom"]
+    );
+    assert_eq!(files["lib-1.0.jar"]["sha1"], sha1(jar));
+    let total = jar.len() + pom.len() + "sources".len() + "-----BEGIN PGP SIGNATURE-----".len();
+    assert_eq!(version["total_size"], json!(total), "{version}");
+
+    // A deleted release cannot be deployed again.
+    server
+        .api(Method::DELETE, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/versions/1.9", Value::Null)
+        .await;
+    assert_eq!(server.get(&format!("{LIB}/1.9/lib-1.9.pom"), &reader).await.0, StatusCode::NOT_FOUND);
+    let (status, message) = server.send(Method::PUT, &format!("{LIB}/1.9/lib-1.9.pom"), Some(&writer), pom).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{message}");
+    assert!(message.contains("was deleted"), "{message}");
+    let (_, metadata) = server.get(&format!("{LIB}/maven-metadata.xml"), &reader).await;
+    assert!(!metadata.contains("<version>1.9</version>"), "{metadata}");
+
+    // Listings.
+    let (_, root) = server.get("/maven/acme/jvm/", &reader).await;
+    assert!(root.contains("href=\"com/\""), "{root}");
+    let (_, group) = server.get("/maven/acme/jvm/com/acme/", &reader).await;
+    assert!(group.contains("href=\"lib/\""), "{group}");
+    let (_, artifact) = server.get(&format!("{LIB}/"), &reader).await;
+    assert!(artifact.contains("href=\"1.10/\"") && artifact.contains("maven-metadata.xml.sha1"), "{artifact}");
+    let (_, files) = server.get(&format!("{LIB}/1.0/"), &reader).await;
+    assert!(files.contains("href=\"lib-1.0.jar.asc.sha512\""), "{files}");
+    assert_eq!(server.get("/maven/acme/jvm/org/", &reader).await.0, StatusCode::NOT_FOUND);
+
+    // Search finds Maven packages by any part of their coordinates.
+    let found = server.api(Method::GET, "/api/v1/orgs/acme/packages?q=acme:li", Value::Null).await;
+    assert_eq!(found["packages"][0]["name"], "com.acme:lib", "{found}");
+}
+
+#[tokio::test]
+async fn snapshots() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let dir = format!("{LIB}/2.0-SNAPSHOT");
+    for (build, stamp) in [(1, "20261205.120000"), (2, "20261205.130000")] {
+        let version = format!("2.0-{stamp}-{build}");
+        server.deploy(&format!("{dir}/lib-{version}.jar"), &writer, format!("jar {build}").as_bytes()).await;
+        server.deploy(&format!("{dir}/lib-{version}.pom"), &writer, b"<project/>").await;
+        assert_eq!(
+            server.put(&format!("{dir}/maven-metadata.xml"), &writer, b"<metadata/>").await,
+            StatusCode::CREATED
+        );
+    }
+    let (_, metadata) = server.get(&format!("{dir}/maven-metadata.xml"), &writer).await;
+    assert!(
+        metadata.contains("<timestamp>20261205.130000</timestamp>\n      <buildNumber>2</buildNumber>"),
+        "{metadata}"
+    );
+    assert!(metadata.contains("<value>2.0-20261205.130000-2</value>"), "{metadata}");
+    let (_, metadata) = server.get(&format!("{LIB}/maven-metadata.xml"), &writer).await;
+    assert!(metadata.contains("<latest>2.0-SNAPSHOT</latest>") && !metadata.contains("<release>"), "{metadata}");
+    // The non-unique name resolves to the newest build.
+    assert_eq!(server.get(&format!("{dir}/lib-2.0-SNAPSHOT.jar"), &writer).await.1, "jar 2");
+    let tags =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/tags", Value::Null).await;
+    assert_eq!(tags[0]["name"], "2.0-SNAPSHOT");
+    assert_eq!(tags[0]["version"], "2.0-20261205.130000-2");
+
+    // Snapshot files may be replaced, and deleted builds deployed again.
+    server.deploy(&format!("{dir}/lib-2.0-SNAPSHOT.jar"), &writer, b"legacy 1").await;
+    assert_eq!(server.put(&format!("{dir}/lib-2.0-SNAPSHOT.jar"), &writer, b"legacy 2").await, StatusCode::CREATED);
+    assert_eq!(server.get(&format!("{dir}/lib-2.0-SNAPSHOT.jar"), &writer).await.1, "legacy 2");
+    let path = "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/versions/2.0-20261205.120000-1";
+    server.api(Method::DELETE, path, Value::Null).await;
+    server.deploy(&format!("{dir}/lib-2.0-20261205.120000-1.jar"), &writer, b"again").await;
+
+    // Retention keeps the newest build of each snapshot.
+    let policy = json!({ "snapshot_keep_latest": 1 });
+    server.api(Method::PUT, "/api/v1/orgs/acme/registries/jvm/retention", policy).await;
+    let preview = server
+        .api(Method::POST, "/api/v1/orgs/acme/registries/jvm/retention/preview", json!({ "snapshot_keep_latest": 1 }))
+        .await;
+    let planned: Vec<&str> =
+        preview["versions"].as_array().unwrap().iter().map(|v| v["version"].as_str().unwrap()).collect();
+    // Builds rank by when they were deployed; the tagged newest build stays.
+    assert_eq!(planned, ["2.0-SNAPSHOT"], "{preview}");
+    let tags =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/tags", Value::Null).await;
+    assert_eq!(tags[0]["version"], "2.0-20261205.130000-2", "redeploying an older build leaves the tag");
+}
