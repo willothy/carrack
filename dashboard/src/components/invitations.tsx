@@ -88,7 +88,11 @@ export function Invitations() {
                 </span>
               </TableCell>
               <TableCell className="text-muted-foreground">
-                <RelativeTime iso={invitation.expires_at} fallback="Never" />
+                {invitation.expires_at && Date.parse(invitation.expires_at) <= Date.now() ? (
+                  <Badge variant="warning">Expired</Badge>
+                ) : (
+                  <RelativeTime iso={invitation.expires_at} fallback="Never" />
+                )}
               </TableCell>
               <TableCell className="text-right">
                 <RevokeInvitation invitation={invitation} />
