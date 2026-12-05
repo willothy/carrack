@@ -5,6 +5,7 @@
 use axum::http::StatusCode;
 use gantry_core::{
     Digest,
+    auth::Action,
     model::{Package, Version},
     signing::{SignatureMode, VerdictStatus},
 };
@@ -25,11 +26,17 @@ impl Handler<'_> {
     /// enforce mode a manifest without a trusted signature is refused with
     /// `DENIED`; in audit mode it is served. Either way the violation is
     /// audited (once a minute per caller, manifest, and policy revision).
+    ///
+    /// Callers that may push to the repository are not held to the policy:
+    /// signing fetches the manifest it signs, so they must read what they
+    /// pushed before it is signed.
     pub(crate) async fn check_signature(&self, package: &Package, version: &Version) -> Result<()> {
         let Some(policy) = self.gantry.meta.signature_policy(&self.repo.registry.id).await? else {
             return Ok(());
         };
-        if !policy.covers(self.repo.name.package) {
+        let pusher = self.repo.registry.upstream.is_none()
+            && self.ctx.principal.can(&self.repo.registry, Some(self.repo.name.package), Action::Write);
+        if !policy.covers(self.repo.name.package) || pusher {
             return Ok(());
         }
         let verdict = self.signatures.verdict(self.gantry, &self.repo.registry, &policy, package, version).await?;
