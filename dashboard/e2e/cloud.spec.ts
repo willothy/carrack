@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test'
-import { cloudApi, cloudSignIn, hosted, linked, unique } from './support'
+import { cloudApi, cloudSignIn, hosted, linked, startLinkedServer, unique } from './support'
 
 /**
- * The hosted and linked shapes from handoffs/cloud-contract.md, against e2e/stand-in.ts: target resolution by host,
- * one Gantry Cloud sign-in for every org, invitations, auto-join domains, org creation, and registering a
- * self-hosted server from the Self-host area.
+ * The hosted and linked shapes from handoffs/cloud-contract.md, against the real Gantry Cloud and cloud-mode servers
+ * from scripts/dev-cloud.sh: target resolution by host, one Gantry Cloud sign-in for every org, invitations,
+ * auto-join domains, org creation, and registering a self-hosted server from the Self-host area.
  */
+const fresh = { storageState: { cookies: [], origins: [] } }
 
 test.describe('target resolution', () => {
   test('an unknown host gets a clear page and a 404', async ({ page }) => {
@@ -13,7 +14,7 @@ test.describe('target resolution', () => {
     expect(response?.status()).toBe(404)
     await expect(page.getByRole('heading', { name: 'There is no workspace here' })).toBeVisible()
     await expect(page.getByText('nobody-here.gantry.localhost')).toBeVisible()
-    await expect(page.getByRole('link', { name: /Go to app\.localhost/ })).toHaveAttribute('href', hosted)
+    await expect(page.getByRole('link', { name: /Go to localhost/ })).toHaveAttribute('href', hosted)
   })
 
   test('the CSP allows only the resolved server, plus the cloud on the primary host', async ({ request }) => {
@@ -40,7 +41,7 @@ test.describe('hosted', () => {
 
     await page.getByRole('link', { name: /Acme Inc\./ }).click()
     await expect(page).toHaveURL(`${hosted}/acme`)
-    await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Registries', exact: true })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Single sign-on' })).toHaveCount(0)
 
     const requests: string[] = []
@@ -55,7 +56,7 @@ test.describe('hosted', () => {
   test('accepts an invitation and creates an org', async ({ page }) => {
     await cloudSignIn(page, hosted)
     const invitation = page.getByRole('listitem').filter({ hasText: 'invited you' }).filter({ hasText: 'Initech' })
-    await expect(invitation).toContainText('Bill invited you as a member')
+    await expect(invitation).toContainText(/invited you as a member/)
     await invitation.getByRole('button', { name: 'Accept the invitation to Initech' }).click()
     await expect(page).toHaveURL(`${hosted}/initech`)
 
@@ -94,7 +95,7 @@ test.describe('hosted', () => {
     await expect(page.getByRole('row').filter({ hasText: other })).toHaveCount(0)
 
     // The invited person signs in with their own Gantry Cloud account and accepts.
-    const invitee = await browser.newContext()
+    const invitee = await browser.newContext(fresh)
     const invitedPage = await invitee.newPage()
     await cloudSignIn(invitedPage, hosted, email)
     await invitedPage.getByRole('button', { name: 'Accept the invitation to Acme Inc.' }).click()
@@ -108,7 +109,7 @@ test.describe('hosted', () => {
     await page.getByRole('button', { name: 'Add domain' }).click()
     await expect(page.getByText(domain, { exact: true })).toBeVisible()
 
-    const joiner = await browser.newContext()
+    const joiner = await browser.newContext(fresh)
     const joinerPage = await joiner.newPage()
     await cloudSignIn(joinerPage, hosted, `sam@${domain}`)
     await expect(joinerPage.getByRole('link', { name: /Acme Inc\./ })).toContainText('Member')
@@ -118,7 +119,7 @@ test.describe('hosted', () => {
     await expect(page.getByText(domain, { exact: true })).toHaveCount(0)
   })
 
-  test('registers a self-hosted server and watches it go active', async ({ page, request }) => {
+  test('registers a self-hosted server and watches it go active', async ({ page }) => {
     await cloudSignIn(page, hosted)
     await page.getByRole('link', { name: 'Self-host' }).click()
     await expect(page.getByRole('heading', { name: 'Self-host Gantry' })).toBeVisible()
@@ -139,16 +140,20 @@ test.describe('hosted', () => {
     await expect(snippet).toContainText('GANTRY_ENCRYPTION_KEY=')
     await expect(page.locator('[data-state="pending"]')).toBeVisible()
 
-    // What the customer's server does at its first start.
-    const tenantServer = (await (await request.get(`${cloudApi}/v1/tenants/umbrella`)).json()) as { api_url: string }
-    const registered = await request.post(`${cloudApi}/v1/servers/register`, { data: { registration_token: token, public_url: tenantServer.api_url } })
-    expect(registered.ok()).toBe(true)
-
-    await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 15_000 })
-    const open = page.getByRole('link', { name: 'Open dashboard' })
-    await expect(open).toHaveAttribute('href', linked(`server-${slug}`))
-    await open.click()
-    await expect(page.getByRole('heading', { name: `Sign in to Server ${slug}` })).toBeVisible()
+    // Start the server as the docker run would, with the snippet's encryption key.
+    const key = (await snippet.textContent())!.match(/GANTRY_ENCRYPTION_KEY=(\S+)/)![1]!
+    const server = startLinkedServer(token, key)
+    try {
+      await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByText(server.url, { exact: true })).toBeVisible()
+      const open = page.getByRole('link', { name: 'Open dashboard' })
+      await expect(open).toHaveAttribute('href', linked(`server-${slug}`))
+      await open.click()
+      await expect(page.getByRole('heading', { name: `Sign in to Server ${slug}` })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Sign in with Gantry Cloud' })).toBeEnabled()
+    } finally {
+      server.stop()
+    }
   })
 })
 
@@ -160,7 +165,7 @@ test.describe('linked', () => {
     await expect(page.getByRole('link', { name: 'Self-host' })).toHaveCount(0)
     await page.getByRole('link', { name: /^Umbrella umbrella/ }).click()
     await expect(page).toHaveURL(`${linked()}/umbrella`)
-    await expect(page.getByRole('heading', { name: 'Registries' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Registries', exact: true })).toBeVisible()
     await page.goto(`${linked()}/acme`)
     await expect(page.getByRole('heading', { name: 'You are not a member of acme' })).toBeVisible()
   })

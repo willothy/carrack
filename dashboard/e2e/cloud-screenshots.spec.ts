@@ -1,14 +1,14 @@
 import { expect, test } from '@playwright/test'
-import { cloudApi, cloudSignIn, hosted, linked } from './support'
+import { cloudSignIn, hosted, linked, startLinkedServer } from './support'
 
-/** Captures the Gantry Cloud screens in both themes into SCREENSHOTS_DIR, against a fresh stand-in. */
+/** Captures the Gantry Cloud screens in both themes into SCREENSHOTS_DIR, against a fresh scripts/dev-cloud.sh. */
 const dir = process.env.SCREENSHOTS_DIR
 test.skip(!dir, 'set SCREENSHOTS_DIR to capture screenshots')
 test.describe.configure({ mode: 'serial' })
 test.use({ viewport: { width: 1440, height: 960 } })
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`cloud screens in ${theme}`, async ({ page, request }) => {
+  test(`cloud screens in ${theme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' })
     const shot = async (name: string) => {
       // Focus rings left by Escape returning focus to a trigger are not part of the screen.
@@ -75,13 +75,18 @@ for (const theme of ['light', 'dark'] as const) {
     await shot('09-server-pending')
 
     const token = await page.getByTestId('registration-token').inputValue()
-    const umbrella = (await (await request.get(`${cloudApi}/v1/tenants/umbrella`)).json()) as { api_url: string }
-    expect((await request.post(`${cloudApi}/v1/servers/register`, { data: { registration_token: token, public_url: umbrella.api_url } })).ok()).toBe(true)
-    await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 15_000 })
-    await shot('10-server-active')
+    const key = (await page.locator('pre').filter({ hasText: 'docker run' }).textContent())!.match(/GANTRY_ENCRYPTION_KEY=(\S+)/)![1]!
+    const server = startLinkedServer(token, key)
+    try {
+      await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 30_000 })
+      await shot('10-server-active')
+    } finally {
+      server.stop()
+    }
 
     await page.goto(`${hosted}/self-host`)
     await expect(page.locator('[data-state="active"]').first()).toBeVisible()
+    await expect(page.locator('[data-state="unreachable"]').first()).toBeVisible()
     await shot('11-self-host')
 
     await page.goto(`${linked()}/sign-in`)
