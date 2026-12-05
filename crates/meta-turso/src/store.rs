@@ -1319,6 +1319,19 @@ impl MetaStore for TursoMeta {
         self.read_one(&sql, params![issuer, subject], rows::user).await
     }
 
+    async fn identity_subjects(&self, issuer: &str, user_ids: &[String]) -> Result<Vec<(String, String)>> {
+        if user_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "SELECT user_id, subject FROM user_identities WHERE issuer = ? AND user_id IN ({})",
+            vec!["?"; user_ids.len()].join(", ")
+        );
+        let mut values = params![issuer];
+        values.extend(user_ids.iter().map(|id| Value::from(id.as_str())));
+        self.read_all(&sql, values, |row| Ok((rows::text(row, 0)?, rows::text(row, 1)?))).await
+    }
+
     async fn create_user(&self, user: &User, identity: &UserIdentity, audit: &AuditRecord) -> Result<()> {
         let tx = self.begin().await?;
         tx.execute(

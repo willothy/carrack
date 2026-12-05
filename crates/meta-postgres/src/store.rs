@@ -1154,6 +1154,15 @@ impl MetaStore for PostgresMeta {
             .transpose()
     }
 
+    async fn identity_subjects(&self, issuer: &str, user_ids: &[String]) -> Result<Vec<(String, String)>> {
+        sqlx::query_as("SELECT user_id, subject FROM user_identities WHERE issuer = $1 AND user_id = ANY($2)")
+            .bind(issuer)
+            .bind(user_ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
     async fn create_user(&self, user: &User, identity: &UserIdentity, audit: &AuditRecord) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         sqlx::query("INSERT INTO users (id, email, name, created_at, last_login_at) VALUES ($1, $2, $3, $4, $5)")

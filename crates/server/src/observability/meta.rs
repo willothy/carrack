@@ -125,6 +125,7 @@ instrumented! {
     secret(name: &str, init: Vec<u8>) -> Vec<u8>;
     user(id: &str) -> Option<User>;
     user_by_identity(issuer: &str, subject: &str) -> Option<User>;
+    identity_subjects(issuer: &str, user_ids: &[String]) -> Vec<(String, String)>;
     create_user(user: &User, identity: &UserIdentity, audit: &AuditRecord) -> ();
     update_user(user: &User, audit: Option<&AuditRecord>) -> ();
     membership(org_id: &str, user_id: &str) -> Option<Membership>;
