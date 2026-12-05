@@ -9,7 +9,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-port=${PORT:-5204}
+port=${PORT:-5141}
 vault_port=${VAULT_PORT:-8201}
 localstack_port=${LOCALSTACK_PORT:-4567}
 prefix=${CONTAINER_PREFIX:-gantry-kms-e2e-$$}
