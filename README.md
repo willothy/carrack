@@ -414,7 +414,7 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
-invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, retention
+invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, signature policies with signed/unsigned badges on image versions, retention
 policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
 build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
 calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's

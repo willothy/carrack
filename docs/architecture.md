@@ -1125,6 +1125,11 @@ flowchart TD
   later event types are included), the filter, the secret shown once with a verification snippet, rotation with
   or without overlap, test pings, enable and disable, and the delivery log (refreshed every 5 seconds) with
   redelivery.
+- Org admins edit an OCI registry's signature policy under its Signatures tab: the mode (off, audit, enforce), the
+  repository glob, public keys (several, for rotation), keyless identities (issuer and an exact or regex subject),
+  and an optional private trusted root, next to the violations under the current revision (refreshed every 10
+  seconds). Turning enforcement on asks for confirmation. Image versions carry a Signed, Unsigned, or Invalid
+  signature badge whose tooltip names the signer or the reason; signatures and other referrers get none.
 - Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
   server that answers their endpoints, so they work in full self-host too.
 - The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
