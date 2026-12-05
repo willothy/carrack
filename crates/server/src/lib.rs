@@ -80,6 +80,7 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
         Box::new(carrack_oci::Oci::new(settings.signatures.clone())),
         Box::new(carrack_npm::Npm),
         Box::new(carrack_cargo::Cargo),
+        Box::new(carrack_pypi::Pypi),
         Box::new(carrack_go::Go::new(settings.go.clone())),
     ];
     if let Some(cloud) = &settings.cloud {

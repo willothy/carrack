@@ -49,6 +49,23 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
       },
       { title: 'Depend on a crate', label: 'Cargo.toml', code: `[dependencies]\nmy-crate = { version = "0.1", registry = "${cargoName}" }` },
     ],
+    pypi: [
+      {
+        title: 'Install with pip or uv',
+        text: 'The username is __token__ and the password a Carrack token; CARRACK_TOKEN holds it.',
+        code: `pip install --index-url "${url.protocol}//__token__:\${CARRACK_TOKEN}@${url.host}/pypi/${path}/simple/" my-package\nuv pip install --index-url "${url.protocol}//__token__:\${CARRACK_TOKEN}@${url.host}/pypi/${path}/simple/" my-package`,
+      },
+      {
+        title: 'Publish with twine, uv, or poetry',
+        text: 'Each uploads to the legacy upload API below the registry.',
+        code: `TWINE_USERNAME=__token__ TWINE_PASSWORD=\${CARRACK_TOKEN} twine upload --repository-url ${url.origin}/pypi/${path}/legacy/ dist/*\nuv publish --publish-url ${url.origin}/pypi/${path}/legacy/ --token \${CARRACK_TOKEN}\npoetry config repositories.${cargoName} ${url.origin}/pypi/${path}/legacy/\npoetry publish -r ${cargoName} -u __token__ -p \${CARRACK_TOKEN}`,
+      },
+      {
+        title: 'Or add it to a uv project',
+        label: 'pyproject.toml',
+        code: `[[tool.uv.index]]\nname = "${cargoName}"\nurl = "${url.origin}/pypi/${path}/simple/"\n# UV_INDEX_${cargoName.toUpperCase().replaceAll('-', '_')}_USERNAME=__token__ and _PASSWORD=<token>`,
+      },
+    ],
     go: [
       {
         title: 'Configure go',

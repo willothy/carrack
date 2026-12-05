@@ -39,6 +39,8 @@ use crate::{
 
 /// The largest `.info` or `.mod` a cache reads: the go command's go.mod limit.
 const MAX_SMALL_FILE: usize = 16 << 20;
+/// The largest `@v/list` or `@latest` a cache reads.
+const MAX_DOCUMENT: u64 = 4 << 20;
 
 fn with_status(mut response: Response, status: CacheStatus) -> Response {
     response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(status.as_str()));
@@ -74,7 +76,7 @@ async fn document(access: &Access, module: &str, rest: &str, latest: bool) -> Re
     let url = url(access, module, rest)?;
     let builder = request(access, &url)?;
     let key = format!("{}/{module}", if latest { "latest" } else { "list" });
-    match upstream::document(&access.carrack, &access.registry, &key, move |_| Ok(builder)).await {
+    match upstream::document_within(&access.carrack, &access.registry, &key, MAX_DOCUMENT, move |_| Ok(builder)).await {
         Ok(Some(document)) => {
             let response = match latest {
                 true => ([(header::CONTENT_TYPE, "application/json")], document.body).into_response(),

@@ -255,7 +255,7 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
 
 /// The statement that records a tombstone for each version `$filter`
 /// selects (over versions `v` and packages `p`, with the parameter `$1`) in a
-/// hosted npm, cargo, or Go registry: those formats never let a deleted version
+/// hosted npm, cargo, PyPI, or Go registry: those formats never let a deleted version
 /// number be published again. OCI versions are digests, and pull-through
 /// caches follow their upstream.
 macro_rules! bury {
@@ -265,7 +265,7 @@ macro_rules! bury {
              SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
              JOIN registries r ON r.id = p.registry_id WHERE ",
             $filter,
-            " AND r.format IN ('npm', 'cargo', 'go') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
+            " AND r.format IN ('npm', 'cargo', 'pypi', 'go') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
         )
     };
 }
