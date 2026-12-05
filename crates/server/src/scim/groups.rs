@@ -139,11 +139,8 @@ async fn respond(
     Ok(response)
 }
 
-pub(super) async fn list(
-    State(state): State<ApiState>,
-    auth: ScimAuth,
-    Query(params): Query<ListParams>,
-) -> Result<Scim, ScimError> {
+/// The teams a list request matches, as resources, oldest first.
+pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListParams) -> Result<Vec<Value>, ScimError> {
     let filter = params.filter()?;
     let meta = &state.gantry.meta;
     let groups: HashMap<String, ScimGroup> =
@@ -151,14 +148,27 @@ pub(super) async fn list(
     let load_members = params.projection.wants("members");
     let mut resources = Vec::new();
     for team in meta.list_teams(&auth.org.id).await? {
-        let members = if load_members { Some(members(&state, &team.id).await?) } else { None };
+        let members = if load_members { Some(members(state, &team.id).await?) } else { None };
         let resource = resource(&team, groups.get(&team.id), members.as_deref(), &auth.base);
         if filter.as_ref().is_none_or(|f| f.matches(&resource)) {
             resources.push((team.created_at, team.id.clone(), resource));
         }
     }
     resources.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    params.respond(resources.into_iter().map(|(_, _, r)| r).collect())
+    Ok(resources.into_iter().map(|(_, _, r)| r).collect())
+}
+
+pub(super) async fn list(
+    State(state): State<ApiState>,
+    auth: ScimAuth,
+    Query(params): Query<ListParams>,
+) -> Result<Scim, ScimError> {
+    params.respond(resources(&state, &auth, &params).await?)
+}
+
+/// `POST /Groups/.search`: a list request in the body.
+pub(super) async fn search(state: State<ApiState>, auth: ScimAuth, bytes: Bytes) -> Result<Scim, ScimError> {
+    list(state, auth, Query(ListParams::from_search(&bytes)?)).await
 }
 
 pub(super) async fn show(
@@ -333,6 +343,9 @@ pub(super) async fn update(
     let current = members(&state, &id).await?;
     let mut patched = resource(&team, group.as_ref(), Some(&current), &auth.base);
     patch::apply(&mut patched, &operations)?;
+    if key(patched.as_object().expect("a resource is an object"), "displayName").is_none() {
+        return Err(ScimError::mutability("displayName is required and cannot be removed"));
+    }
     let mut input = parse(&patched)?;
     input.members.get_or_insert_with(BTreeSet::new);
     apply(&state, &auth, team, group, input).await?;

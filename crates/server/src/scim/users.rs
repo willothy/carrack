@@ -34,6 +34,8 @@ struct UserInput {
     user_name: String,
     external_id: Option<String>,
     active: bool,
+    /// The primary (or first) email, else the user name: what a pending user
+    /// is claimed by when they sign in with it verified.
     email: String,
     name: Option<String>,
     attributes: Value,
@@ -73,11 +75,9 @@ fn parse(body: &Value) -> Result<UserInput, ScimError> {
         .or(emails.first())
         .and_then(|e| field(e, "value"))
         .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| user_name.contains('@').then(|| user_name.clone()))
-        .map(|e| e.trim().to_ascii_lowercase())
-        .filter(|e| e.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.')))
-        .ok_or_else(|| ScimError::invalid_value("a user needs an email address, in emails or as the userName"))?;
+        .unwrap_or(&user_name)
+        .trim()
+        .to_ascii_lowercase();
     fn text(value: Option<&Value>) -> Option<&str> {
         value.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
     }
@@ -179,11 +179,8 @@ async fn respond(
     Ok(response)
 }
 
-pub(super) async fn list(
-    State(state): State<ApiState>,
-    auth: ScimAuth,
-    Query(params): Query<ListParams>,
-) -> Result<Scim, ScimError> {
+/// The members a list request matches, as resources, oldest first.
+pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListParams) -> Result<Vec<Value>, ScimError> {
     let filter = params.filter()?;
     let lookup = filter
         .as_ref()
@@ -196,16 +193,28 @@ pub(super) async fn list(
         .unwrap_or(ScimMemberFilter::All);
     let members = state.gantry.meta.scim_members(&auth.org.id, &lookup).await?;
     let teams = if params.projection.wants("groups") || filter.is_some() {
-        memberships(&state, &auth.org.id).await?
+        memberships(state, &auth.org.id).await?
     } else {
         HashMap::new()
     };
-    let resources = members
+    Ok(members
         .iter()
         .map(|m| resource(m, teams.get(&m.user.id).map_or(&[][..], Vec::as_slice), &auth.base))
         .filter(|r| filter.as_ref().is_none_or(|f| f.matches(r)))
-        .collect();
-    params.respond(resources)
+        .collect())
+}
+
+pub(super) async fn list(
+    State(state): State<ApiState>,
+    auth: ScimAuth,
+    Query(params): Query<ListParams>,
+) -> Result<Scim, ScimError> {
+    params.respond(resources(&state, &auth, &params).await?)
+}
+
+/// `POST /Users/.search`: a list request in the body.
+pub(super) async fn search(state: State<ApiState>, auth: ScimAuth, bytes: Bytes) -> Result<Scim, ScimError> {
+    list(state, auth, Query(ListParams::from_search(&bytes)?)).await
 }
 
 pub(super) async fn show(
@@ -355,6 +364,9 @@ pub(super) async fn update(
     {
         return Err(ScimError::mutability("groups is read-only; change a Group's members instead"));
     }
+    if key(patched.as_object().expect("a resource is an object"), "userName").is_none() {
+        return Err(ScimError::mutability("userName is required and cannot be removed"));
+    }
     apply(&state, &auth, &member, parse(&patched)?).await?;
     respond(&state, &auth, &id, StatusCode::OK, &projection).await
 }
@@ -398,12 +410,11 @@ mod tests {
         assert!(input.attributes.get("password").is_none() && input.attributes.get("userName").is_none());
         assert_eq!(input.attributes["title"], "Engineer");
 
-        let by_user_name = parse(&json!({ "userName": "bob@example.com" })).unwrap();
+        let by_user_name = parse(&json!({ "userName": "Bob@example.com" })).unwrap();
         assert_eq!((by_user_name.email.as_str(), by_user_name.active), ("bob@example.com", true));
         for (body, message) in [
             (json!({}), "userName is required"),
             (json!({ "userName": "" }), "userName must be"),
-            (json!({ "userName": "bob" }), "needs an email"),
             (json!({ "userName": "bob@example.com", "active": "yes" }), "active must be"),
         ] {
             let err = parse(&body).err().unwrap();

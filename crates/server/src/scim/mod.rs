@@ -22,7 +22,7 @@ use axum::{
     extract::{FromRequestParts, Path, RawPathParams, State},
     http::{HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::{any, get, post},
 };
 use chrono::Utc;
 use gantry_core::{
@@ -44,6 +44,9 @@ pub(crate) fn router(state: ApiState) -> Router {
         .route("/scim/v2/{org}/Schemas", get(list_schemas))
         .route("/scim/v2/{org}/Schemas/{id}", get(schema))
         .route("/scim/v2/{org}/Users", get(users::list).post(users::create))
+        .route("/scim/v2/{org}/.search", post(search))
+        .route("/scim/v2/{org}/Users/.search", post(users::search))
+        .route("/scim/v2/{org}/Groups/.search", post(groups::search))
         .route(
             "/scim/v2/{org}/Users/{id}",
             get(users::show).put(users::replace).patch(users::update).delete(users::remove),
@@ -177,45 +180,89 @@ fn names(list: &Option<String>) -> Vec<String> {
     list.iter().flat_map(|l| l.split(',')).map(|n| n.trim().to_ascii_lowercase()).filter(|n| !n.is_empty()).collect()
 }
 
-/// The top-level attribute a requested name stands for: `name` for
-/// `name.givenName`, the extension for one of its attributes.
-fn top_level(name: &str) -> String {
+/// The top-level attribute a requested name stands for, and the
+/// sub-attribute inside it it names, if any: `(name, givenName)` for
+/// `name.givenName`, `(<extension urn>, department)` for one of an extension's attributes.
+fn split(name: &str) -> (String, Option<String>) {
     let name = name.to_ascii_lowercase();
-    if name.starts_with("urn:") {
-        if schemas::extension(&name).is_some() {
-            return name;
-        }
+    let dotted = |rest: &str| match rest.split_once('.') {
+        Some((top, sub)) => (top.to_owned(), Some(sub.to_owned())),
+        None => (rest.to_owned(), None),
+    };
+    if name.starts_with("urn:") && schemas::extension(&name).is_none() {
         return match name.rsplit_once(':') {
-            Some((urn, rest)) if schemas::is_core(urn) => rest.split('.').next().unwrap_or_default().to_owned(),
-            Some((urn, _)) => urn.to_owned(),
-            None => name,
+            Some((urn, rest)) if schemas::is_core(urn) => dotted(rest),
+            Some((urn, rest)) => (urn.to_owned(), Some(rest.split('.').next().unwrap_or_default().to_owned())),
+            None => (name, None),
         };
     }
-    name.split('.').next().unwrap_or_default().to_owned()
+    if name.starts_with("urn:") { (name, None) } else { dotted(&name) }
 }
 
 impl Projection {
     /// Whether the response will carry `attr` (so it is worth loading).
     fn wants(&self, attr: &str) -> bool {
         let attr = attr.to_ascii_lowercase();
-        let included = names(&self.attributes);
-        (included.is_empty() || included.iter().any(|n| top_level(n) == attr))
-            && !names(&self.excluded_attributes).iter().any(|n| top_level(n) == attr)
+        let included: Vec<_> = names(&self.attributes).iter().map(|n| split(n)).collect();
+        (included.is_empty() || included.iter().any(|(top, _)| *top == attr))
+            && !names(&self.excluded_attributes).iter().map(|n| split(n)).any(|(top, sub)| top == attr && sub.is_none())
     }
 
     fn apply(&self, resource: &mut Value) {
         let Some(object) = resource.as_object_mut() else { return };
         let keep = |key: &str| matches!(key, "id" | "schemas");
-        let included: Vec<String> = names(&self.attributes).iter().map(|n| top_level(n)).collect();
+        let included: Vec<_> = names(&self.attributes).iter().map(|n| split(n)).collect();
         if !included.is_empty() {
-            object.retain(|key, _| keep(key) || included.contains(&key.to_ascii_lowercase()));
+            object.retain(|key, value| {
+                let key = key.to_ascii_lowercase();
+                if keep(&key) || included.iter().any(|(top, sub)| *top == key && sub.is_none()) {
+                    return true;
+                }
+                let subs: Vec<&String> =
+                    included.iter().filter(|(top, _)| *top == key).filter_map(|(_, s)| s.as_ref()).collect();
+                if let (false, Value::Object(inner)) = (subs.is_empty(), &mut *value) {
+                    inner.retain(|k, _| subs.iter().any(|s| s.eq_ignore_ascii_case(k)));
+                    return true;
+                }
+                false
+            });
         }
-        let excluded: Vec<String> = names(&self.excluded_attributes).iter().map(|n| top_level(n)).collect();
-        object.retain(|key, _| keep(key) || !excluded.contains(&key.to_ascii_lowercase()));
+        for (top, sub) in names(&self.excluded_attributes).iter().map(|n| split(n)) {
+            match sub {
+                None => object.retain(|key, _| keep(key) || !key.eq_ignore_ascii_case(&top)),
+                Some(sub) => {
+                    for (key, value) in object.iter_mut() {
+                        if key.eq_ignore_ascii_case(&top)
+                            && let Value::Object(inner) = value
+                        {
+                            inner.retain(|k, _| !k.eq_ignore_ascii_case(&sub));
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 impl ListParams {
+    /// The parameters of a `POST /.search` body (RFC 7644 section 3.4.3).
+    fn from_search(bytes: &Bytes) -> Result<Self, ScimError> {
+        let body = body(bytes)?;
+        require_schema(&body, "urn:ietf:params:scim:api:messages:2.0:SearchRequest")?;
+        let text = |name: &str| match body.get(name) {
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(Value::Number(n)) => Some(n.to_string()),
+            Some(Value::Array(items)) => Some(items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
+            _ => None,
+        };
+        Ok(Self {
+            filter: text("filter"),
+            start_index: text("startIndex"),
+            count: text("count"),
+            projection: Projection { attributes: text("attributes"), excluded_attributes: text("excludedAttributes") },
+        })
+    }
+
     fn filter(&self) -> Result<Option<filter::Filter>, ScimError> {
         self.filter.as_deref().filter(|f| !f.trim().is_empty()).map(filter::Filter::parse).transpose()
     }
@@ -286,6 +333,14 @@ async fn schema(State(state): State<ApiState>, Path((org, id)): Path<(String, St
         .find(|s| s["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(&id)))
         .map(|s| Scim(StatusCode::OK, s))
         .ok_or_else(|| ScimError::not_found(format!("schema {id} not found")))
+}
+
+/// `POST /.search`: users and groups together (RFC 7644 section 3.4.3).
+async fn search(State(state): State<ApiState>, auth: ScimAuth, bytes: Bytes) -> Result<Scim, ScimError> {
+    let params = ListParams::from_search(&bytes)?;
+    let mut resources = users::resources(&state, &auth, &params).await?;
+    resources.extend(groups::resources(&state, &auth, &params).await?);
+    params.respond(resources)
 }
 
 async fn unknown() -> ScimError {

@@ -496,7 +496,13 @@ async fn errors_follow_rfc_7644() {
     for (method, path, body, scim_type) in [
         (Method::POST, "/Users", json!({ "schemas": [USER] }), "invalidValue"),
         (Method::POST, "/Users", json!({ "userName": "c@example.com" }), "invalidSyntax"),
-        (Method::POST, "/Users", json!({ "schemas": [USER], "userName": "carol" }), "invalidValue"),
+        (Method::POST, "/Users", json!({ "schemas": [USER], "userName": ["carol"] }), "invalidValue"),
+        (
+            Method::PATCH,
+            user.as_str(),
+            json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "remove", "path": "userName" }] }),
+            "mutability",
+        ),
         (
             Method::POST,
             "/Users",
@@ -577,6 +583,19 @@ async fn lists_filter_and_page() {
     let projected = server.ok(&token, Method::GET, "/Users?attributes=userName&count=1", None).await;
     let keys: Vec<&String> = projected["Resources"][0].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["id", "schemas", "userName"]);
+    let search = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:SearchRequest"], "filter": "title eq \"even\"", "attributes": ["name.givenName", "title"], "count": 2 });
+    let found = server.ok(&token, Method::POST, "/Users/.search", Some(search)).await;
+    assert_eq!((found["totalResults"].clone(), found["itemsPerPage"].clone()), (json!(4), json!(2)));
+    assert_eq!(found["Resources"][0]["title"], "even");
+    assert!(found["Resources"][0].get("userName").is_none());
+    let everything = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:SearchRequest"], "count": 0 });
+    assert_eq!(server.ok(&token, Method::POST, "/.search", Some(everything)).await["totalResults"], 7);
+    let enterprise = json!({ "schemas": [USER, ENTERPRISE], "userName": "e@example.com", ENTERPRISE: { "department": "R&D", "division": "Labs" } });
+    let created = server.ok(&token, Method::POST, "/Users", Some(enterprise)).await;
+    let path = format!("/Users/{}?attributes={ENTERPRISE}:department", created["id"].as_str().unwrap());
+    assert_eq!(server.ok(&token, Method::GET, &path, None).await[ENTERPRISE], json!({ "department": "R&D" }));
+    let path = format!("/Users/{}?excludedAttributes={ENTERPRISE}:department", created["id"].as_str().unwrap());
+    assert_eq!(server.ok(&token, Method::GET, &path, None).await[ENTERPRISE], json!({ "division": "Labs" }));
 }
 
 #[tokio::test]
