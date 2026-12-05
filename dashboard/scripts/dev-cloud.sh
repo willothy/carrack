@@ -35,6 +35,7 @@ cleanup() {
   docker rm -f "$pg" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 143' INT TERM
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 wait_for() { for _ in $(seq 150); do curl -sf "$1" >/dev/null && return; sleep 0.2; done; fail "$1 did not come up"; }

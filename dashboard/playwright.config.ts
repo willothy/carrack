@@ -42,7 +42,14 @@ export default defineConfig({
             timeout: 120_000,
           },
         ]),
-    { command: 'scripts/dev-cloud.sh', url: `http://localhost:${cloudApiPort}/healthz`, reuseExistingServer: false, timeout: 120_000 },
+    {
+      command: 'scripts/dev-cloud.sh',
+      url: `http://localhost:${cloudApiPort}/healthz`,
+      reuseExistingServer: false,
+      timeout: 120_000,
+      // SIGTERM lets the script stop its servers and remove its Postgres container.
+      gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
+    },
     {
       // Vite allows one dev server per project unless told otherwise.
       command: 'pnpm dev --bypass-lock',
