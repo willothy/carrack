@@ -37,7 +37,7 @@ cleanup() {
   # On failure, the CDN's last requests show what the bucket answered.
   [ "$status" -eq 0 ] || docker exec "$cdn" tail -5 /tmp/cdn.bytes.log 2>/dev/null || true
   [ "$status" -eq 0 ] || cp "$work/gantry.log" "${KEEP_LOG:-/dev/null}" 2>/dev/null || true
-  docker rm -f "$cdn" >/dev/null 2>&1 || true
+  docker rm -f "$cdn" "$cdn-check" >/dev/null 2>&1 || true
   { kill "$server" && wait "$server"; } 2>/dev/null || true
   kill "${proxies[@]}" 2>/dev/null || true
   local_images
@@ -221,13 +221,14 @@ head -c 1048576 /dev/urandom >"$work/crate/data.bin"
 # Pulls round $1's image (both platforms), installs the package, and builds the
 # crate, from empty caches.
 consume() {
+  local_images
   for arch in amd64 arm64; do
-    # Pulling a second platform of a tag can leave it on the first (the
-    # classic image store on CI does), so each platform starts from no image.
-    local_images
     docker pull -q --platform "linux/$arch" "$image:$1" >/dev/null
-    docker image inspect "$image:$1" --format '{{.Architecture}}' | grep -qx "$arch" ||
-      fail "the $arch pull got another platform"
+    # Read the platform's own layer back: image inspect reports whichever
+    # platform the store prefers, not the one just pulled.
+    docker create -q --name "$cdn-check" --platform "linux/$arch" "$image:$1" /none >/dev/null
+    [ "$(docker cp "$cdn-check:/arch.txt" - | tar -xO)" = "$arch" ] || fail "the $arch pull got another platform"
+    docker rm "$cdn-check" >/dev/null
   done
   export npm_config_cache="$work/npm-cache-$1"
   rm -rf "$work/npm-app" && mkdir -p "$work/npm-app"
