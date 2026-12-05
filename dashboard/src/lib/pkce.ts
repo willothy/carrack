@@ -45,7 +45,8 @@ export function takePendingSignIn(state: string | undefined): PendingSignIn | nu
 }
 
 /** Starts Gantry Cloud's own authorization code flow for a cloud API token; returns the authorize URL. */
-export async function beginCloudConnect(cloudUrl: string, returnTo: string): Promise<string> {
+/** `method` sends the person straight to one of the cloud's sign-in methods when they have no cloud session yet. */
+export async function beginCloudConnect(cloudUrl: string, returnTo: string, method?: string): Promise<string> {
   const verifier = random(32)
   const state = random(16)
   sessionStorage.setItem(cloudPendingKey, JSON.stringify({ state, verifier, cloudUrl, returnTo } satisfies PendingCloudConnect))
@@ -58,6 +59,7 @@ export async function beginCloudConnect(cloudUrl: string, returnTo: string): Pro
     code_challenge: await challengeFor(verifier),
     code_challenge_method: 'S256',
   })
+  if (method) params.set('login_method', method)
   return `${cloudUrl}/oauth/authorize?${params}`
 }
 
