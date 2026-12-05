@@ -1,0 +1,197 @@
+//! The checksum database as Carrack uses it: looking up and verifying the
+//! go.sum lines of what a pull-through cache fetches, and passing the
+//! database through at `sumdb/<name>/` so go clients can verify through the
+//! cache when they cannot reach the database themselves.
+
+use axum::{
+    body::Body,
+    http::{StatusCode, header},
+    response::Response,
+};
+use bytes::Bytes;
+use carrack_core::{
+    Error,
+    auth::Action,
+    digest::Algorithm,
+    model::RegistryFormat,
+    outbound,
+    upstream::{self, UpstreamEntry},
+};
+use chrono::Utc;
+use url::Url;
+
+use crate::{
+    GoError, Result,
+    access::Access,
+    path,
+    sumdb::{self, Tile, Tree, Verifier},
+};
+
+/// The checksum database caches verify against (`CARRACK_GO_SUMDB`).
+#[derive(Clone, Debug)]
+pub struct SumDb {
+    pub verifier: Verifier,
+    pub url: Url,
+}
+
+/// The hashes go.sum records for a module version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sums {
+    pub zip: Option<String>,
+    pub go_mod: Option<String>,
+}
+
+/// `module.MatchPrefixPatterns`: whether a leading run of `module`'s path
+/// elements matches one of the comma-separated globs, as GONOSUMDB does.
+pub fn matches_prefix(patterns: &[String], module: &str) -> bool {
+    patterns.iter().map(|p| p.trim().trim_end_matches('/')).filter(|p| !p.is_empty()).any(|pattern| {
+        let elements = pattern.split('/').count();
+        let mut prefix = module.split('/');
+        let taken: Vec<&str> = prefix.by_ref().take(elements).collect();
+        taken.len() == elements && pattern.split('/').zip(&taken).all(|(p, e)| glob(p.as_bytes(), e.as_bytes()))
+    })
+}
+
+/// `path.Match` within one path element: `*` and `?`.
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    match (pattern.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => glob(&pattern[1..], text) || (!text.is_empty() && glob(pattern, &text[1..])),
+        (Some(b'?'), Some(_)) => glob(&pattern[1..], &text[1..]),
+        (Some(p), Some(t)) if p == t => glob(&pattern[1..], &text[1..]),
+        _ => false,
+    }
+}
+
+/// GETs `url` through the outbound client, reading the whole (small) body.
+pub async fn fetch(access: &Access, url: &str) -> std::result::Result<(StatusCode, Bytes), Error> {
+    let request = access.carrack.upstream.http.get(url).map_err(Error::upstream)?;
+    let response = upstream::send(RegistryFormat::Go, request).await?;
+    let status = response.status();
+    let body =
+        response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
+    Ok((status, body))
+}
+
+/// The go.sum hashes of `module@version` from the checksum database, once
+/// the record is proven to be in the database's signed tree. `None` when no
+/// database is configured or the module is exempt (`CARRACK_GO_NOSUMDB`).
+/// Verified records are kept as upstream entries, so each is looked up once.
+pub async fn sums(access: &Access, module: &str, version: &str) -> std::result::Result<Option<Sums>, Error> {
+    let Some(db) = &access.config.sumdb else { return Ok(None) };
+    if matches_prefix(&access.config.nosumdb, module) {
+        return Ok(None);
+    }
+    let key = format!("sumdb/{module}@{version}");
+    let carrack = &access.carrack;
+    let cached = match carrack.meta.upstream_entry(&access.registry.id, &key).await? {
+        Some(entry) => match carrack.blobs.read(&entry.digest).await {
+            Ok(record) => Some(record),
+            Err(Error::NotFound(_)) => None,
+            Err(err) => return Err(err),
+        },
+        None => None,
+    };
+    let record = match cached {
+        Some(record) => record,
+        None => {
+            let record = lookup(access, db, module, version).await?;
+            let digest = carrack.blobs.put_bytes(record.clone(), Algorithm::Sha256).await?;
+            let entry = UpstreamEntry {
+                registry_id: access.registry.id.clone(),
+                key,
+                digest,
+                size: record.len() as i64,
+                etag: None,
+                fetched_at: Utc::now(),
+            };
+            carrack.meta.put_upstream_entry(&entry).await?;
+            // A sweep may have collected an identical, unreferenced object
+            // between the write and the entry; now that the entry holds it, put it back.
+            carrack.blobs.put_bytes(record.clone(), Algorithm::Sha256).await?;
+            record
+        }
+    };
+    let (zip, go_mod) = sumdb::sums(&record, module, version);
+    Ok(Some(Sums { zip, go_mod }))
+}
+
+/// Looks up a record and proves it is in the tree the database signed.
+async fn lookup(access: &Access, db: &SumDb, module: &str, version: &str) -> std::result::Result<Bytes, Error> {
+    let base = db.url.as_str().trim_end_matches('/');
+    let url = format!("{base}/lookup/{}@{}", path::escape(module), path::escape(version));
+    let (status, body) = fetch(access, &url).await?;
+    if !status.is_success() {
+        let detail = String::from_utf8_lossy(&body);
+        return Err(Error::upstream(format!(
+            "the checksum database {} answered {status} for {module}@{version}: {}; refusing to cache it \
+             (CARRACK_GO_NOSUMDB exempts private modules)",
+            db.verifier.name,
+            detail.trim()
+        )));
+    }
+    let refuse =
+        |err: String| Error::upstream(format!("{module}@{version}: checksum database {}: {err}", db.verifier.name));
+    let (id, record, note) = sumdb::parse_lookup(&body).map_err(refuse)?;
+    let tree = Tree::parse(db.verifier.open(note).map_err(refuse)?).map_err(refuse)?;
+    let tile = |tile: Tile| async move {
+        let (status, data) = fetch(access, &format!("{base}/{}", tile.path())).await.map_err(|e| e.to_string())?;
+        if status.is_success() {
+            return Ok(data.to_vec());
+        }
+        // Old partial tiles may be gone once the tile is complete; a full
+        // tile starts with the same hashes.
+        let full = Tile { width: 256, ..tile };
+        match fetch(access, &format!("{base}/{}", full.path())).await.map_err(|e| e.to_string())? {
+            (status, data) if status.is_success() => Ok(data.to_vec()),
+            (status, _) => Err(format!("{} answered {status}", tile.path())),
+        }
+    };
+    sumdb::prove_record(&tree, id, record, tile).await.map_err(refuse)?;
+    Ok(Bytes::copy_from_slice(record))
+}
+
+/// `sumdb/<name>/supported`, `/latest`, `/lookup/...`, and `/tile/...`:
+/// the checksum database through a pull-through cache. Hosted registries
+/// answer 404, which sends the go command to the next proxy or to the
+/// database directly.
+pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> {
+    let db = match &access.config.sumdb {
+        Some(db) if access.registry.upstream.is_some() && db.verifier.name == name => db,
+        _ => {
+            return Err(GoError::not_found(format!("not found: this registry does not proxy checksum database {name}")));
+        }
+    };
+    access.authorize(None, Action::Read)?;
+    if rest == "supported" {
+        return Ok(Response::new(Body::empty()));
+    }
+    if !(rest == "latest" || rest.starts_with("lookup/") || rest.starts_with("tile/")) {
+        return Err(GoError::not_found(format!("not found: sumdb/{name}/{rest}")));
+    }
+    let url = format!("{}/{rest}", db.url.as_str().trim_end_matches('/'));
+    let (status, body) = fetch(access, &url).await?;
+    let content_type = if rest.starts_with("tile/") { "application/octet-stream" } else { "text/plain; charset=utf-8" };
+    Ok(Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .expect("valid response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_patterns() {
+        let patterns = vec!["corp.example".to_owned(), "*.internal/team".to_owned(), " github.com/acme/* ".to_owned()];
+        for module in ["corp.example", "corp.example/x/y", "git.internal/team/a", "github.com/acme/tool/v2"] {
+            assert!(matches_prefix(&patterns, module), "{module}");
+        }
+        for module in ["corp.example.com/x", "git.internal/other", "github.com/acme", "rsc.io/quote"] {
+            assert!(!matches_prefix(&patterns, module), "{module}");
+        }
+        assert!(!matches_prefix(&[String::new()], "rsc.io/quote"));
+    }
+}
