@@ -172,7 +172,11 @@ async fn delete(
     let (org, registry, package) = authorized_package(&state, &ctx, path, Action::Delete).await?;
     let target = format!("{}/{}/{}", org.slug, registry.slug, package.name);
     let audit = ctx.audit(Some(&org.id), "package.delete", target, json!({}));
-    state.gantry.meta.delete_package(&package.id, &audit).await?;
+    if keeps_tombstones(&registry) {
+        state.gantry.meta.unpublish_package(&package.id, &audit).await?;
+    } else {
+        state.gantry.meta.delete_package(&package.id, &audit).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -250,8 +254,19 @@ async fn delete_version(
         .ok_or_else(|| Error::not_found(format!("version {version}")))?;
     let target = format!("{}/{}/{}@{}", org.slug, registry.slug, package.name, found.version);
     let audit = ctx.audit(Some(&org.id), "version.delete", target, json!({}));
-    state.gantry.meta.delete_version(&found.id, &audit).await?;
+    if keeps_tombstones(&registry) {
+        state.gantry.meta.unpublish_version(&found.id, &audit).await?;
+    } else {
+        state.gantry.meta.delete_version(&found.id, &audit).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// npm never lets a version number be published twice, so deleting from a
+/// hosted npm registry keeps the numbers taken, as `npm unpublish` does. A
+/// pull-through cache only drops its copy.
+fn keeps_tombstones(registry: &Registry) -> bool {
+    registry.format == RegistryFormat::Npm && registry.upstream.is_none()
 }
 
 async fn list_tags(

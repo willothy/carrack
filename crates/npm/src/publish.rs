@@ -76,6 +76,14 @@ impl Handler<'_> {
             }
             has_latest = self.gantry.meta.tag(&package.id, "latest").await?.is_some();
         }
+        let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
+        if let Some(tombstone) = tombstones.iter().find(|t| t.version == version) {
+            return Err(NpmError::forbidden(format!(
+                "Cannot publish over previously published version \"{version}\": {name}@{version} was unpublished on {}, \
+                 and unpublished version numbers cannot be reused",
+                tombstone.unpublished_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            )));
+        }
         let mut tags = Vec::new();
         for (tag, target) in doc.get("dist-tags").and_then(Value::as_object).into_iter().flatten() {
             if target.as_str() != Some(version.as_str()) {
