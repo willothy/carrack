@@ -233,7 +233,7 @@ impl Signatures {
             }
         }
         if through_indexes {
-            for index in gantry.meta.manifest_parents(&package.id, digest).await? {
+            for index in parents(gantry, registry, package, digest).await? {
                 let verdict = self.verdict_at(gantry, registry, policy, package, &index, false).await?;
                 if verdict.status == VerdictStatus::Signed {
                     let details = json!({ "index": verdict.digest, "source": verdict.details.get("source"),
@@ -250,6 +250,39 @@ impl Signatures {
         Ok((status, details))
     }
 }
+
+/// The image indexes of the package that list `digest`. A pull-through
+/// cache records an index before the platform manifests clients go on to
+/// pull, so its indexes do not refer to them; there the newest cached indexes
+/// are read instead.
+async fn parents(gantry: &Gantry, registry: &Registry, package: &Package, digest: &Digest) -> Result<Vec<Version>> {
+    let mut parents = gantry.meta.manifest_parents(&package.id, digest).await?;
+    if registry.upstream.is_none() {
+        return Ok(parents);
+    }
+    let mut versions = gantry.meta.list_versions(&package.id).await?;
+    versions.sort_by_key(|v| std::cmp::Reverse(v.created_at));
+    let indexes = versions.into_iter().filter(|v| {
+        let media_type = v.metadata.get("mediaType").and_then(Value::as_str).unwrap_or_default();
+        (media_type.contains("image.index") || media_type.contains("manifest.list"))
+            && !parents.iter().any(|p| p.id == v.id)
+    });
+    for index in indexes.take(INDEXES_READ).collect::<Vec<_>>() {
+        let Some(index_digest) = &index.digest else { continue };
+        let Ok(document) = gantry.blobs.read(index_digest).await.map(|b| serde_json::from_slice::<Value>(&b)) else {
+            continue;
+        };
+        let lists = document.ok().and_then(|d| d.get("manifests").cloned()).and_then(|m| m.as_array().cloned());
+        if lists.into_iter().flatten().any(|m| m.get("digest").and_then(Value::as_str) == Some(digest.as_str())) {
+            parents.push(index);
+        }
+    }
+    Ok(parents)
+}
+
+/// How many of a pull-through cache's newest indexes are read for one that
+/// lists a manifest.
+const INDEXES_READ: usize = 20;
 
 /// Whether a manifest describes another one (a legacy signature, an
 /// attestation, an SBOM) rather than being an image: every layer has one of

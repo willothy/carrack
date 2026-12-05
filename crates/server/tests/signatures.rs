@@ -481,4 +481,19 @@ async fn pull_through_caches_apply_their_policy_to_upstream_signatures() {
     // so signing upstream takes effect.
     server.sign_bundle(upstream, &unsigned, unsigned_size, IMAGE, &ci).await;
     assert_eq!(server.pull(mirrored, "unsigned").await.0, StatusCode::OK);
+
+    // A cached index refers to no platform manifest (it is cached first), yet
+    // its signature still covers them.
+    let (amd64, amd64_size) = server.image(upstream, "amd64").await;
+    let index = json!({
+        "schemaVersion": 2,
+        "mediaType": INDEX,
+        "manifests": [{ "mediaType": IMAGE, "digest": amd64, "size": amd64_size, "platform": { "architecture": "amd64", "os": "linux" } }],
+    });
+    let index_size = serde_json::to_vec(&index).unwrap().len();
+    let index_digest = server.manifest(upstream, Some("multi"), &index).await;
+    server.sign_bundle(upstream, &index_digest, index_size, INDEX, &ci).await;
+    assert_eq!(server.pull(mirrored, "multi").await.0, StatusCode::OK);
+    assert_eq!(server.pull(mirrored, &amd64).await.0, StatusCode::OK);
+    assert_eq!(server.version_signature(mirrored, &amd64).await["details"]["index"], index_digest);
 }
