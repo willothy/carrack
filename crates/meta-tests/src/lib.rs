@@ -9,6 +9,7 @@
 //! Postgres cases pass without running and say so on stderr.
 
 mod audit;
+mod cloud;
 pub mod faulty;
 pub mod fixtures;
 mod gc;
@@ -21,7 +22,9 @@ mod support;
 mod tokens;
 mod upstream;
 
-pub use self::{audit::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*};
+pub use self::{
+    audit::*, cloud::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
+};
 
 /// Expands to one test per case. `$open` names an async function returning
 /// `Option<(guard, store)>`: the guard lives as long as the test, and `None`
@@ -76,6 +79,10 @@ macro_rules! suite {
             upstream_entries_replace_and_cascade,
             upstream_entries_keep_their_blobs,
             claims_race_upstream_entries,
+            invitations_accept_once,
+            org_domains_replace,
+            cloud_link_replaces,
+            orgs_are_created_with_their_admin,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {

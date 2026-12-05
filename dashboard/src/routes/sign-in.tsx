@@ -28,14 +28,15 @@ export const Route = createFileRoute('/sign-in')({
 
 function SignIn() {
   const search = Route.useSearch()
-  const { registryUrl } = useTarget()
+  const { registryUrl, mode, displayName } = useTarget()
+  const cloud = mode !== 'self-hosted'
   return (
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex w-full max-w-[380px] flex-col gap-6">
         <div className="flex flex-col items-center gap-3 text-center">
           <GantryMark size={32} />
           <div className="flex flex-col gap-1">
-            <h1 className="font-heading text-lg font-semibold tracking-[-0.015em]">Sign in to Gantry</h1>
+            <h1 className="font-heading text-lg font-semibold tracking-[-0.015em]">Sign in to {displayName ?? 'Gantry'}</h1>
             <p className="font-mono text-xs text-muted-foreground">{new URL(registryUrl).host}</p>
           </div>
         </div>
@@ -45,10 +46,100 @@ function SignIn() {
           </p>
         )}
         <Card>
-          <CardContent>{search.org ? <Methods org={search.org} /> : <OrgStep />}</CardContent>
+          <CardContent>{cloud ? <CloudMethods org={search.org ?? null} /> : search.org ? <Methods org={search.org} /> : <OrgStep />}</CardContent>
         </Card>
       </div>
     </main>
+  )
+}
+
+/**
+ * A cloud-mode server signs everyone in through Gantry Cloud, before any org is chosen; one session then works in
+ * every org the person belongs to. API tokens still work, for automation and for servers without people.
+ */
+function CloudMethods({ org }: { org: string | null }) {
+  const { apiUrl } = useTarget()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const tokenId = useId()
+  const [redirecting, setRedirecting] = useState(false)
+  const [useToken, setUseToken] = useState(false)
+  const [token, setToken] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  // A linked server registers with the cloud in the background after it starts; until then it cannot sign anyone in.
+  const ready = useQuery({
+    queryKey: ['cloud-sign-in', apiUrl],
+    queryFn: () => createClient(apiUrl).cloudSignInEnabled(),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.enabled === false ? 3000 : false),
+  })
+  const connecting = ready.data?.enabled === false
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    setPending(true)
+    setError(null)
+    try {
+      const credential = await signInWithToken(apiUrl, token.trim())
+      addCredential(apiUrl, credential)
+      queryClient.clear()
+      await (org && credential.actsIn.includes(org) ? navigate({ to: '/$org', params: { org } }) : navigate({ to: '/orgs' }))
+    } catch (err) {
+      setError(err instanceof ApiError && err.status === 401 ? new Error('That token is not valid, or it has expired or been revoked.') : err)
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {connecting && (
+        <p role="status" className="flex items-start gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+          <Spinner className="mt-0.5 shrink-0" />
+          This server is still connecting to Gantry Cloud. Sign-in opens as soon as it has registered.
+        </p>
+      )}
+      <Button
+        size="lg"
+        disabled={redirecting || connecting || ready.isPending}
+        onClick={async () => {
+          setRedirecting(true)
+          window.location.assign(await beginSignIn(apiUrl, org))
+        }}
+      >
+        {redirecting ? <Spinner /> : <GantryMark size={16} />}
+        Sign in with Gantry Cloud
+      </Button>
+      <p className="text-center text-xs text-muted-foreground">GitHub, Google, email, or your company's single sign-on.</p>
+      {useToken ? (
+        <form className="flex flex-col gap-3 border-t pt-4" onSubmit={submit}>
+          <Field data-invalid={error ? true : undefined}>
+            <FieldLabel htmlFor={tokenId}>API token</FieldLabel>
+            <Input
+              id={tokenId}
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="gty_…"
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+              aria-invalid={error ? true : undefined}
+            />
+            <FieldDescription>The token stays in this tab and is cleared when you close it.</FieldDescription>
+          </Field>
+          <InlineError error={error} />
+          <Button type="submit" variant="outline" disabled={pending || !token.trim()}>
+            {pending && <Spinner />}
+            Sign in with token
+          </Button>
+        </form>
+      ) : (
+        <Button variant="ghost" size="sm" className="self-center text-muted-foreground" onClick={() => setUseToken(true)}>
+          Use an API token instead
+        </Button>
+      )}
+    </div>
   )
 }
 

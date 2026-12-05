@@ -144,7 +144,9 @@ pub struct SsoConnection {
 #[derive(Clone, Debug)]
 pub struct SsoState {
     pub id: String,
-    pub org_id: String,
+    /// The org whose SSO connection runs the sign-in; `None` for a sign-in
+    /// through Gantry Cloud, which yields a session in every membership.
+    pub org_id: Option<String>,
     pub nonce: String,
     /// The PKCE verifier toward the IdP.
     pub idp_verifier: String,
@@ -161,7 +163,9 @@ pub struct SsoState {
 #[derive(Clone, Debug)]
 pub struct SsoCode {
     pub id: String,
-    pub org_id: String,
+    /// The org the session will act in; `None` for a server-wide session
+    /// (cloud mode).
+    pub org_id: Option<String>,
     pub user_id: String,
     pub code_challenge: String,
     pub expires_at: DateTime<Utc>,
@@ -183,4 +187,46 @@ pub struct TrustPolicy {
     pub ttl_seconds: i64,
     pub created_at: DateTime<Utc>,
     pub created_by: Option<String>,
+}
+
+/// An offer of org membership to an email address. Accepting it needs a
+/// sign-in whose verified email matches.
+#[derive(Clone, Debug, Serialize)]
+pub struct Invitation {
+    pub id: String,
+    pub org_id: String,
+    /// Lowercased.
+    pub email: String,
+    pub role: Role,
+    /// Slugs of teams to join on acceptance; teams deleted since are skipped.
+    pub teams: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    /// The user who sent it, when a user did.
+    pub invited_by: Option<String>,
+}
+
+/// An email domain whose verified addresses join an org at sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoJoinDomain {
+    /// Lowercased, without a leading `@`.
+    pub domain: String,
+    pub role: Role,
+}
+
+/// This server's registration with Gantry Cloud. `client_secret` is
+/// ciphertext; the server holds the key.
+#[derive(Clone, Debug)]
+pub struct CloudLink {
+    pub cloud_url: String,
+    /// The SHA-256 of the registration token that produced it, so a new
+    /// token registers again.
+    pub token_hash: String,
+    pub public_url: String,
+    pub tenant: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Vec<u8>,
+    pub dashboard_origin: Option<String>,
+    pub registered_at: DateTime<Utc>,
 }

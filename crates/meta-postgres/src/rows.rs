@@ -7,7 +7,10 @@ use gantry_core::{
     audit::{Actor, AuditEvent},
     auth::{Grant, Token},
     gc::{BlobCandidate, GcRun, GcStats, Period},
-    identity::{Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User},
+    identity::{
+        CloudLink, Invitation, Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy,
+        User,
+    },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     upstream::UpstreamEntry,
 };
@@ -356,7 +359,7 @@ macro_rules! sso_state_cols {
         "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at"
     };
 }
-pub type SsoStateRow = (String, String, String, String, String, String, String, Ts);
+pub type SsoStateRow = (String, Option<String>, String, String, String, String, String, Ts);
 
 pub fn sso_state(
     (id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at): SsoStateRow,
@@ -369,7 +372,7 @@ macro_rules! sso_code_cols {
         "id, org_id, user_id, code_challenge, expires_at"
     };
 }
-pub type SsoCodeRow = (String, String, String, String, Ts);
+pub type SsoCodeRow = (String, Option<String>, String, String, Ts);
 
 pub fn sso_code((id, org_id, user_id, code_challenge, expires_at): SsoCodeRow) -> Result<SsoCode> {
     Ok(SsoCode { id, org_id, user_id, code_challenge, expires_at })
@@ -470,5 +473,41 @@ pub fn gc_run(
         finished_at,
         stats: stats.0,
         errors: errors.0,
+    })
+}
+
+macro_rules! invitation_cols {
+    () => {
+        "id, org_id, email, role, teams, created_at, expires_at, invited_by"
+    };
+}
+pub type InvitationRow = (String, String, String, String, Json<Vec<String>>, Ts, Ts, Option<String>);
+
+pub fn invitation(
+    (id, org_id, email, role, teams, created_at, expires_at, invited_by): InvitationRow,
+) -> Result<Invitation> {
+    Ok(Invitation { id, org_id, email, role: role.parse()?, teams: teams.0, created_at, expires_at, invited_by })
+}
+
+macro_rules! cloud_link_cols {
+    () => {
+        "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at"
+    };
+}
+pub type CloudLinkRow = (String, String, String, String, String, String, Vec<u8>, Option<String>, Ts);
+
+pub fn cloud_link(
+    (cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at): CloudLinkRow,
+) -> Result<CloudLink> {
+    Ok(CloudLink {
+        cloud_url,
+        token_hash,
+        public_url,
+        tenant,
+        issuer,
+        client_id,
+        client_secret,
+        dashboard_origin,
+        registered_at,
     })
 }

@@ -10,7 +10,7 @@ use chrono::{Duration, Utc};
 use gantry_core::{
     Ctx, Error,
     auth::hash_secret,
-    identity::{SsoCode, SsoState},
+    identity::{SsoCode, SsoState, User},
 };
 use gantry_oidc::{Claims, Expected, random_secret};
 use serde::Deserialize;
@@ -78,8 +78,32 @@ async fn sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, params: Callba
         return Err(Failure::denied(format!("the identity provider refused the sign-in ({error})")));
     }
     let code = params.code.ok_or_else(|| Failure::denied("the identity provider returned no code"))?;
+    let user = match &pending.org_id {
+        Some(org_id) => org_sign_in(state, ctx, pending, org_id, &code).await?,
+        None => cloud_sign_in(state, ctx, pending, &code).await?,
+    };
+    let code = random_secret();
+    let grant = SsoCode {
+        id: hash_secret(&code),
+        org_id: pending.org_id.clone(),
+        user_id: user.id,
+        code_challenge: pending.code_challenge.clone(),
+        expires_at: Utc::now() + CODE_TTL,
+    };
+    state.gantry.meta.create_sso_code(&grant).await?;
+    Ok(code)
+}
+
+/// A sign-in through the org's own SSO connection.
+async fn org_sign_in(
+    state: &ApiState,
+    ctx: &Ctx,
+    pending: &SsoState,
+    org_id: &str,
+    code: &str,
+) -> Result<User, Failure> {
     let meta = &state.gantry.meta;
-    let org = meta.org_by_id(&pending.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
+    let org = meta.org_by_id(org_id).await?.ok_or_else(|| Error::not_found("org"))?;
     let connection = meta
         .sso_connection(&org.id)
         .await?
@@ -91,7 +115,7 @@ async fn sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, params: Callba
     let client = (connection.client_id.as_str(), secret.as_str());
     let id_token = state
         .oidc
-        .exchange_code(&connection.issuer, client, &code, &callback_url(&state.gantry), &pending.idp_verifier)
+        .exchange_code(&connection.issuer, client, code, &callback_url(&state.gantry), &pending.idp_verifier)
         .await
         .map_err(Failure::denied)?;
     let expected = Expected { audience: &connection.client_id, nonce: Some(&pending.nonce) };
@@ -99,20 +123,34 @@ async fn sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, params: Callba
     let profile = profile(&claims, connection.groups_claim.as_deref())?;
     let domain = profile.email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
     if !connection.allowed_domains.is_empty() && !connection.allowed_domains.iter().any(|d| d == domain) {
-        return Err(Failure::denied(format!("{} is not an allowed email domain for this org", domain)));
+        let now = Utc::now();
+        let invitations = meta.invitations_for_email(&profile.email).await?;
+        let invited = invitations.iter().any(|i| i.org_id == org.id && i.expires_at > now);
+        if !invited {
+            return Err(Failure::denied(format!("{} is not an allowed email domain for this org", domain)));
+        }
     }
+    Ok(super::provision::provision(&state.gantry, ctx, &org, &connection, profile).await?)
+}
 
-    let user = super::provision::provision(&state.gantry, ctx, &org, &connection, profile).await?;
-    let code = random_secret();
-    let grant = SsoCode {
-        id: hash_secret(&code),
-        org_id: org.id,
-        user_id: user.id,
-        code_challenge: pending.code_challenge.clone(),
-        expires_at: Utc::now() + CODE_TTL,
-    };
-    meta.create_sso_code(&grant).await?;
-    Ok(code)
+/// A sign-in through Gantry Cloud: the user, and the orgs their verified
+/// email domain auto-joins, but no other membership.
+async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &str) -> Result<User, Failure> {
+    let cloud = state.settings.cloud.as_ref().ok_or_else(|| Error::internal("cloud sign-in without cloud mode"))?;
+    let client = cloud.client().ok_or_else(|| Failure {
+        code: "temporarily_unavailable",
+        description: "this server is not registered with Gantry Cloud".into(),
+    })?;
+    let credentials = (client.client_id.as_str(), client.client_secret.as_str());
+    let id_token = cloud
+        .oidc
+        .exchange_code(&client.issuer, credentials, code, &callback_url(&state.gantry), &pending.idp_verifier)
+        .await
+        .map_err(Failure::denied)?;
+    let expected = Expected { audience: &client.client_id, nonce: Some(&pending.nonce) };
+    let claims = cloud.oidc.verify(&client.issuer, &id_token, &expected).await.map_err(Failure::denied)?;
+    let profile = profile(&claims, None)?;
+    Ok(super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, profile).await?)
 }
 
 /// Who the ID token says the user is. Requires a verified email.

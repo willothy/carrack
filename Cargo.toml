@@ -11,6 +11,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 gantry-cargo = { path = "crates/cargo" }
+gantry-cloud = { path = "crates/cloud" }
 gantry-core = { path = "crates/core" }
 gantry-meta-postgres = { path = "crates/meta-postgres" }
 gantry-meta-tests = { path = "crates/meta-tests" }
@@ -19,6 +20,7 @@ gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
 gantry-oidc = { path = "crates/oidc" }
 gantry-outbound = { path = "crates/outbound" }
+gantry-server = { path = "crates/server" }
 
 aes-gcm = "0.10"
 anyhow = "1"
@@ -31,8 +33,10 @@ clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = "0.4"
+hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
 hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
 percent-encoding = "2"
