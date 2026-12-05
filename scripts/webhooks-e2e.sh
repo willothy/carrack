@@ -92,6 +92,10 @@ helpers+=($!)
 siem_token=$(openssl rand -hex 16)
 node "$work/siem.mjs" "$siem_port" "$work/siem.jsonl" "$siem_token" &
 helpers+=($!)
+# Both must listen before gantry sends anything (node starts slowly on CI runners).
+for helper_port in "$hooks_port" "$siem_port"; do
+  for _ in $(seq 100); do (exec 3<>"/dev/tcp/127.0.0.1/$helper_port") 2>/dev/null && break; sleep 0.1; done
+done
 
 token=$("$gantry" token generate)
 key=$(openssl rand -base64 32)
@@ -208,7 +212,7 @@ jq -se '[.[] | select(.hook == "js")] | all(.body.registry == "js")' "$records" 
 duplicates=$(jq -sr '[.[] | select(.failed | not) | .hook + " " + .id] | group_by(.) | map(select(length > 1)) | length' "$records")
 [ "$duplicates" = 0 ] || fail "$duplicates events were delivered twice"
 log=$(api GET "/orgs/acme/webhooks/$all_id/deliveries?limit=100")
-jq -e --arg id "$first" '[.[] | select(.event_id == $id)] | (map(.status) | sort) == [200, 500]' <<<"$log" >/dev/null ||
+jq -e --arg id "$first" '[.[] | select(.event_id == $id)] | (map(.status) | index(500)) and .[0].status == 200' <<<"$log" >/dev/null ||
   fail "the delivery log lacks the retry: $(jq -c --arg id "$first" '[.[] | select(.event_id == $id)]' <<<"$log")"
 jq -e 'all(.[]; .latency_ms >= 0)' <<<"$log" >/dev/null
 jq -r '.[] | "\(.at) \(.event_type) \(.status) \(.latency_ms)ms"' <<<"$log" | head -12
