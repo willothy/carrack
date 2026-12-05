@@ -1,0 +1,308 @@
+name: Release
+
+# A v* tag builds and publishes everything: multi-arch images (signed, with SBOMs and provenance), binaries with
+# checksums on a GitHub release, and the Helm chart. Dispatching with dry_run (the default), or a pull request
+# that touches packaging, runs every build and publishes nothing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build everything but publish nothing (publishing also needs a v* tag)
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - dashboard/Dockerfile
+      - rust-toolchain.toml
+      - cliff.toml
+      - deploy/helm/**
+      - .github/workflows/release.yml
+      - .github/scripts/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the version
+        id: version
+        env:
+          DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          chart=$(sed -n 's/^version: //p' deploy/helm/gantry/Chart.yaml)
+          app=$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' deploy/helm/gantry/Chart.yaml)
+          dashboard=$(jq -r .version dashboard/package.json)
+          for other in "$chart" "$app" "$dashboard"; do
+            if [ "$other" != "$version" ]; then
+              echo "::error::Cargo.toml says $version, but the chart says $chart (app $app) and the dashboard $dashboard"
+              exit 1
+            fi
+          done
+          publish=false
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $version"
+              exit 1
+            fi
+            [ "$DRY_RUN" = true ] || publish=true
+          fi
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          echo "Version $version, publish $publish, prerelease $prerelease" >> "$GITHUB_STEP_SUMMARY"
+          { echo "version=$version"; echo "publish=$publish"; echo "prerelease=$prerelease"; } >> "$GITHUB_OUTPUT"
+      - name: Release notes
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: ${{ github.ref_type == 'tag' && '--latest' || '--unreleased' }} --strip header
+        env:
+          OUTPUT: release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  # gantry and gantry-cloud images, and the glibc binaries from the same build. Rust cross-compiles on the
+  # amd64 runner for both platforms, so nothing runs under emulation.
+  images:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: gantry
+            context: .
+            target: gantry
+          - image: gantry-cloud
+            context: .
+            target: gantry-cloud
+          - image: gantry-dashboard
+            context: dashboard
+            target: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - if: needs.prepare.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PREFIX }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=sha,format=short,prefix=sha-
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.prepare.outputs.publish == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ matrix.context == '.' && 'rust' || matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.context == '.' && 'rust' || matrix.image }}
+      - if: needs.prepare.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@v3
+      - name: Sign the image (keyless)
+        if: needs.prepare.outputs.publish == 'true'
+        run: cosign sign --yes "$IMAGE_PREFIX/${{ matrix.image }}@${{ steps.build.outputs.digest }}"
+      - if: needs.prepare.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE_PREFIX }}/${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      # The build stage is cached from the image build above, so this only copies the binaries out.
+      - name: Linux (glibc) binaries
+        if: matrix.image == 'gantry'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: binaries
+          platforms: linux/amd64,linux/arm64
+          outputs: type=local,dest=out
+          provenance: false
+          cache-from: type=gha,scope=rust
+      - name: Package
+        if: matrix.image == 'gantry'
+        run: |
+          out/linux_amd64/gantry --version
+          .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" x86_64-unknown-linux-gnu out/linux_amd64 dist
+          .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" aarch64-unknown-linux-gnu out/linux_arm64 dist
+      - if: matrix.image == 'gantry'
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux-gnu
+          path: dist/*
+
+  musl:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Static musl binaries (amd64 and arm64, linked by Zig)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: binaries-musl
+          outputs: type=local,dest=out
+          provenance: false
+          cache-from: type=gha,scope=musl
+          cache-to: type=gha,mode=max,scope=musl
+      - name: Package
+        run: |
+          out/x86_64-unknown-linux-musl/gantry --version
+          for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" "$triple" "out/$triple" dist
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux-musl
+          path: dist/*
+
+  macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - run: cargo build --release --locked -p gantry-server -p gantry-cloud --target aarch64-apple-darwin
+      - name: Package
+        run: |
+          target/aarch64-apple-darwin/release/gantry --version
+          .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" aarch64-apple-darwin \
+            target/aarch64-apple-darwin/release dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-macos
+          path: dist/*
+
+  chart:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint and render every metadata backend
+        run: |
+          chart=deploy/helm/gantry
+          helm lint "$chart"
+          helm template t "$chart" > /dev/null
+          helm template t "$chart" --set metadata.backend=bucketLog --set storage.url=s3://b > /dev/null
+          helm template t "$chart" --set metadata.backend=tursoCloud --set storage.url=s3://b \
+            --set secret.name=s --set metadata.tursoDatabaseUrl=libsql://db.turso.io > /dev/null
+          helm template t "$chart" --set metadata.backend=postgres --set storage.url=s3://b --set secret.name=s \
+            --set replicaCount=3 --set dashboard.enabled=true --set ingress.enabled=true \
+            --set 'ingress.hosts[0]=registry.example.com' > /dev/null
+          helm package "$chart" --destination dist
+      - name: Push to ghcr.io/${{ github.repository_owner }}/charts
+        if: needs.prepare.outputs.publish == 'true'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push dist/gantry-*.tgz "oci://$IMAGE_PREFIX/charts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chart
+          path: dist/*
+
+  release:
+    needs: [prepare, images, musl, macos, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: SBOM of the Rust workspace and the dashboard
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/gantry-${{ needs.prepare.outputs.version }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - if: needs.prepare.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@v3
+      - name: Sign the checksums (keyless)
+        if: needs.prepare.outputs.publish == 'true'
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - if: needs.prepare.outputs.publish == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Publish the GitHub release
+        if: needs.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          flags=(--verify-tag --title "Gantry $GITHUB_REF_NAME" --notes-file release-notes.md)
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
+      - name: Keep the would-be release (dry run)
+        if: needs.prepare.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run
+          path: |
+            dist/*
+            release-notes.md
