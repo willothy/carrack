@@ -13,7 +13,7 @@ use carrack_core::{
     },
     meta::MetaStore,
     model::{
-        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
+        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, VersionRef,
         VersionTombstone, new_id,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
@@ -255,8 +255,8 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
 
 /// The statement that records a tombstone for each version `$filter`
 /// selects (over versions `v` and packages `p`, with the parameter `$1`) in a
-/// hosted npm or cargo registry: those formats never let a deleted version
-/// number be published again. OCI versions are digests, and pull-through
+/// hosted npm, cargo, or LuaRocks registry: those formats never let a deleted
+/// version number be published again. OCI versions are digests, and pull-through
 /// caches follow their upstream.
 macro_rules! bury {
     ($filter:literal) => {
@@ -265,7 +265,7 @@ macro_rules! bury {
              SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
              JOIN registries r ON r.id = p.registry_id WHERE ",
             $filter,
-            " AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
+            " AND r.format IN ('npm', 'cargo', 'luarocks') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
         )
     };
 }
@@ -924,6 +924,49 @@ impl MetaStore for PostgresMeta {
         if self.audited(query, audit).await? == 0 {
             return Err(Error::not_found(format!("version {version_id}")));
         }
+        Ok(())
+    }
+
+    async fn add_version_refs(
+        &self,
+        version_id: &str,
+        refs: &[VersionRef],
+        metadata: &Value,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // Locked like a publish locks its version, so a delete waits for this.
+        let package_id: String = sqlx::query_scalar("SELECT package_id FROM versions WHERE id = $1 FOR UPDATE")
+            .bind(version_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| Error::not_found(format!("version {version_id}")))?;
+        let digests: Vec<String> = refs.iter().map(|r| r.digest.to_string()).collect();
+        if let Some(claimed) = claimed_blob(&mut tx, &digests).await? {
+            return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
+        }
+        touch_blobs(&mut tx, &package_id, &digests, Utc::now()).await?;
+        for reference in refs {
+            sqlx::query(
+                "INSERT INTO version_refs (version_id, kind, digest) VALUES ($1, $2, $3) \
+                 ON CONFLICT (version_id, kind, digest) DO NOTHING",
+            )
+            .bind(version_id)
+            .bind(reference.kind.as_str())
+            .bind(reference.digest.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        sqlx::query("UPDATE versions SET metadata = $1 WHERE id = $2")
+            .bind(Json(metadata))
+            .bind(version_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)?;
         Ok(())
     }
 

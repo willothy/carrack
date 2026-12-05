@@ -18,7 +18,8 @@ use crate::{
         SsoPolicy, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User, UserIdentity, VerifiedDomain,
     },
     model::{
-        BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
+        BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionRef,
+        VersionTombstone,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
@@ -110,6 +111,21 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Replaces a version's format metadata, for changes a format allows after
     /// publishing such as an npm deprecation message. Content stays immutable.
     async fn set_version_metadata(&self, version_id: &str, metadata: &Value, audit: &AuditRecord) -> Result<()>;
+    /// Adds `refs` to a version and replaces its metadata in one transaction,
+    /// for formats whose versions gain files after they are published, such
+    /// as a LuaRocks binary rock built for another platform. The version's
+    /// digest and existing refs stay; adding a ref it has changes nothing for
+    /// that ref. The blobs are marked referenced as `publish` marks them.
+    /// Fails with `Error::NotFound` when the version does not exist, and with
+    /// `Error::Conflict`, changing nothing, when a ref names a blob garbage
+    /// collection has claimed.
+    async fn add_version_refs(
+        &self,
+        version_id: &str,
+        refs: &[VersionRef],
+        metadata: &Value,
+        audit: &AuditRecord,
+    ) -> Result<()>;
     /// Versions in the package that declare `subject` as their subject.
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>>;
 

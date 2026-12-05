@@ -21,7 +21,7 @@ use carrack_core::{
     },
     meta::MetaStore,
     model::{
-        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
+        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, VersionRef,
         VersionTombstone, new_id,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
@@ -270,15 +270,15 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
 }
 
 /// Records a tombstone for each version `filter` selects (over versions `v`
-/// and packages `p`, with one parameter) that is in a hosted npm or cargo
-/// registry: those formats never let a deleted version number be published
-/// again. OCI versions are digests, and pull-through caches follow their
+/// and packages `p`, with one parameter) that is in a hosted npm, cargo, or
+/// LuaRocks registry: those formats never let a deleted version number be
+/// published again. OCI versions are digests, and pull-through caches follow their
 /// upstream.
 async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
     let sql = format!(
         "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
          JOIN registries r ON r.id = p.registry_id \
-         WHERE {filter} AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL"
+         WHERE {filter} AND r.format IN ('npm', 'cargo', 'luarocks') AND r.upstream_url IS NULL"
     );
     let at = Utc::now().timestamp_millis();
     for row in query(conn, &sql, params![id]).await? {
@@ -1067,6 +1067,42 @@ impl MetaStore for TursoMeta {
         if changed == 0 {
             return Err(Error::not_found(format!("version {version_id}")));
         }
+        Ok(())
+    }
+
+    async fn add_version_refs(
+        &self,
+        version_id: &str,
+        refs: &[VersionRef],
+        metadata: &serde_json::Value,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let tx = self.begin().await?;
+        let package_id = query(&tx, "SELECT package_id FROM versions WHERE id = ?", params![version_id])
+            .await?
+            .first()
+            .map(|row| rows::text(row, 0))
+            .transpose()?
+            .ok_or_else(|| Error::not_found(format!("version {version_id}")))?;
+        let digests: Vec<String> = refs.iter().map(|r| r.digest.to_string()).collect();
+        if let Some(claimed) = claimed_blob(&tx, &digests).await? {
+            return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
+        }
+        touch_blobs(&tx, &package_id, &digests, Utc::now().timestamp_millis()).await?;
+        for reference in refs {
+            tx.execute(
+                "INSERT INTO version_refs (version_id, kind, digest) VALUES (?, ?, ?) \
+                 ON CONFLICT (version_id, kind, digest) DO NOTHING",
+                params![version_id, reference.kind.as_str(), reference.digest.to_string()],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        tx.execute("UPDATE versions SET metadata = ? WHERE id = ?", params![metadata.to_string(), version_id])
+            .await
+            .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await?;
         Ok(())
     }
 

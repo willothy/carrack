@@ -43,6 +43,8 @@ pub enum RegistryFormat {
     Oci,
     Npm,
     Cargo,
+    #[serde(rename = "luarocks")]
+    LuaRocks,
 }
 
 impl RegistryFormat {
@@ -51,6 +53,7 @@ impl RegistryFormat {
             Self::Oci => "oci",
             Self::Npm => "npm",
             Self::Cargo => "cargo",
+            Self::LuaRocks => "luarocks",
         }
     }
 }
@@ -63,6 +66,7 @@ impl FromStr for RegistryFormat {
             "oci" => Ok(Self::Oci),
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
+            "luarocks" => Ok(Self::LuaRocks),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }
