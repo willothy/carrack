@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get},
+    routing::{delete, get, post},
 };
 use chrono::{DateTime, Utc};
 use gantry_core::{
@@ -20,6 +20,30 @@ pub(super) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/api/v1/orgs/{org}/tokens", get(list).post(create))
         .route("/api/v1/orgs/{org}/tokens/{token}", delete(revoke))
+        .route("/api/v1/orgs/{org}/tokens/{token}/sso", post(authorize_sso))
+}
+
+#[derive(Serialize)]
+struct TokenView {
+    #[serde(flatten)]
+    token: Token,
+    /// A user-bound token that the org's SSO enforcement refuses, or would
+    /// refuse once turned on, until its owner authorizes it through the
+    /// org's SSO.
+    needs_sso_authorization: bool,
+}
+
+impl TokenView {
+    async fn new(state: &ApiState, org_id: &str, token: Token) -> Result<Self, ApiError> {
+        let needs_sso_authorization = match (&token.user_id, token.kind) {
+            (Some(user_id), TokenKind::Api) => match state.gantry.meta.user(user_id).await? {
+                Some(user) => state.gantry.sso_required(org_id, &token, &user, &mut None).await?,
+                None => false,
+            },
+            _ => false,
+        };
+        Ok(Self { token, needs_sso_authorization })
+    }
 }
 
 /// Org administrators see every token in the org; members see the tokens
@@ -28,22 +52,21 @@ async fn list(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(org): Path<String>,
-) -> Result<Json<Vec<Token>>, ApiError> {
+) -> Result<Json<Vec<TokenView>>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
     let admin = ctx.principal.is_org_admin(&org.id);
     let user_id = ctx.principal.user().map(|u| u.id.as_str());
     if !admin && user_id.is_none() {
         return Err(Error::forbidden("listing org tokens needs an org administrator").into());
     }
-    let tokens = state.gantry.meta.list_tokens(Some(&org.id)).await?;
-    Ok(Json(
-        tokens
-            .into_iter()
-            .filter(|t| {
-                !matches!(t.kind, TokenKind::Session | TokenKind::Scim) && (admin || t.user_id.as_deref() == user_id)
-            })
-            .collect(),
-    ))
+    let mut views = Vec::new();
+    for token in state.gantry.meta.list_tokens(Some(&org.id)).await? {
+        if !matches!(token.kind, TokenKind::Session | TokenKind::Scim) && (admin || token.user_id.as_deref() == user_id)
+        {
+            views.push(TokenView::new(&state, &org.id, token).await?);
+        }
+    }
+    Ok(Json(views))
 }
 
 #[derive(Deserialize)]
@@ -101,7 +124,51 @@ async fn create(
         expires_at: body.expires_at,
     };
     let (token, secret) = state.gantry.issue_token(&ctx, new).await?;
+    if token.user_id.is_some()
+        && let Some(caller) = ctx.principal.token()
+        && let Some(sign_in) = state.gantry.meta.session_sign_in(&caller.id).await?
+    {
+        state.gantry.meta.put_session_sign_in(&token.id, &sign_in).await?;
+    }
     Ok((StatusCode::CREATED, Json(CreatedToken { token, secret })))
+}
+
+/// Authorizes the caller's own user-bound token for the org's SSO, the way
+/// back in for a token that enforcement refuses: the token takes on the
+/// sign-in of the caller's session, which must have come through the org's
+/// SSO.
+async fn authorize_sso(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path((org, token_id)): Path<(String, String)>,
+) -> Result<Json<TokenView>, ApiError> {
+    let org = member_org(&state, &ctx, &org, false).await?;
+    let token = match state.gantry.meta.token(&token_id).await? {
+        Some((token, _)) if token.org_id.as_deref() == Some(org.id.as_str()) && token.kind == TokenKind::Api => token,
+        _ => return Err(Error::not_found(format!("token {token_id}")).into()),
+    };
+    let (Some(caller), Some(user)) = (ctx.principal.token(), ctx.principal.user()) else {
+        return Err(Error::forbidden("authorizing a token for SSO needs a signed-in user").into());
+    };
+    if token.user_id.as_deref() != Some(user.id.as_str()) {
+        return Err(Error::forbidden("only the token's owner can authorize it for SSO").into());
+    }
+    if caller.kind != TokenKind::Session {
+        return Err(Error::forbidden("authorize tokens for SSO from a sign-in session, not with another token").into());
+    }
+    if state.gantry.sso_required(&org.id, caller, user, &mut None).await? {
+        return Err(Error::forbidden(format!(
+            "this session did not sign in through {}'s SSO; sign in through it, then authorize the token",
+            org.slug
+        ))
+        .into());
+    }
+    if let Some(sign_in) = state.gantry.meta.session_sign_in(&caller.id).await? {
+        state.gantry.meta.put_session_sign_in(&token.id, &sign_in).await?;
+    }
+    let audit = ctx.audit(Some(&org.id), "token.sso_authorize", &token.id, json!({ "name": token.name }));
+    state.gantry.meta.record_audit(&audit).await?;
+    Ok(Json(TokenView::new(&state, &org.id, token).await?))
 }
 
 /// Org administrators can revoke any token in the org; anyone can revoke the

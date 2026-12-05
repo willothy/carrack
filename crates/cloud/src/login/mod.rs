@@ -4,15 +4,18 @@
 
 mod email;
 pub mod github;
+mod saml;
 pub mod second_factor;
 mod upstream;
+
+pub use self::saml::{saml_sp, test_url};
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -30,6 +33,10 @@ use crate::{
     pages::{self, escape},
 };
 
+/// What a callback answers when it finds no sign-in to finish.
+const UNKNOWN_SIGN_IN: &str =
+    "This sign-in is unknown, expired, or was started in another browser. Start it again in this one.";
+
 /// How long a person may spend at an upstream IdP.
 const LOGIN_TTL: Duration = Duration::minutes(10);
 
@@ -44,6 +51,9 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/login/google/callback", get(upstream::callback))
         .route("/login/sso", post(upstream::company))
         .route("/login/sso/callback", get(upstream::callback))
+        .route("/login/saml/{company}/metadata", get(saml::metadata))
+        .route("/login/saml/{company}/acs", post(saml::acs))
+        .route("/login/saml/{company}/confirm", post(saml::confirm))
         .route("/login/email", post(email::send))
         .route("/login/email/verify", get(email::confirm).post(email::verify))
         .route("/login/two-factor", get(second_factor::page).post(second_factor::verify))
@@ -98,16 +108,51 @@ pub struct LoginState {
     pub return_to: String,
 }
 
-/// Records a sign-in waiting for its upstream callback; returns its state.
-pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<String> {
+/// The cookie that binds a sign-in to the browser that started it.
+const BINDING_COOKIE: &str = "gantry_login";
+
+/// Records a sign-in waiting for its upstream callback, bound to this
+/// browser; returns its state and the `Set-Cookie` value for the binding.
+pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<(String, HeaderValue)> {
     let state = random_secret();
+    let cookie = begin_with(cloud, &state, login).await?;
+    Ok((state, cookie))
+}
+
+/// Records a sign-in under a `state` the caller chose, bound to this browser
+/// against login CSRF: it is stored under an id that needs both `state`
+/// (which the IdP sends back) and the secret in [`BINDING_COOKIE`], whose
+/// `Set-Cookie` value this returns, so a response finished in another
+/// browser finds nothing. SAML responses arrive as cross-site POSTs, so with
+/// secure cookies the binding is `SameSite=None`; otherwise `Lax`, which
+/// same-site POSTs in development still carry.
+pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<HeaderValue> {
+    let binding = random_secret();
+    store(cloud, &bound_id(state, &binding), login).await?;
+    let attributes = if cloud.config.secure_cookies() { "SameSite=None; Secure" } else { "SameSite=Lax" };
+    let cookie =
+        format!("{BINDING_COOKIE}={binding}; Path=/login; Max-Age={}; HttpOnly; {attributes}", LOGIN_TTL.num_seconds());
+    Ok(HeaderValue::from_str(&cookie).expect("a valid cookie"))
+}
+
+/// Records a sign-in under `state` alone, for a test sign-in started from the
+/// API that signs nobody in.
+pub async fn begin_unbound(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<()> {
+    store(cloud, &hash_secret(state), login).await
+}
+
+fn bound_id(state: &str, binding: &str) -> String {
+    hash_secret(&format!("{state}.{binding}"))
+}
+
+async fn store(cloud: &Cloud, id: &str, login: &LoginState) -> gantry_core::Result<()> {
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("DELETE FROM login_states WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
     sqlx::query(
         "INSERT INTO login_states (id, method, company_id, nonce, verifier, return_to, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
-    .bind(hash_secret(&state))
+    .bind(id)
     .bind(&login.method)
     .bind(&login.company_id)
     .bind(&login.nonce)
@@ -117,17 +162,36 @@ pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<Str
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
-    Ok(state)
+    tx.commit().await.map_err(db_err)
 }
 
-/// Takes a pending sign-in, so its state works once.
-pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+/// Takes a pending sign-in started in this browser, so its state works
+/// once. Without the browser's binding cookie there is nothing to take.
+pub async fn take(cloud: &Cloud, state: &str, headers: &HeaderMap) -> gantry_core::Result<Option<LoginState>> {
+    let binding = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(BINDING_COOKIE)?.strip_prefix('='))
+        .filter(|value| !value.is_empty());
+    match binding {
+        Some(binding) => take_id(cloud, &bound_id(state, binding)).await,
+        None => Ok(None),
+    }
+}
+
+/// Takes a sign-in recorded with [`begin_unbound`].
+pub async fn take_unbound(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+    take_id(cloud, &hash_secret(state)).await
+}
+
+async fn take_id(cloud: &Cloud, id: &str) -> gantry_core::Result<Option<LoginState>> {
     let row: Option<(String, Option<String>, String, String, String)> = sqlx::query_as(
         "DELETE FROM login_states WHERE id = $1 AND expires_at > now() \
          RETURNING method, company_id, nonce, verifier, return_to",
     )
-    .bind(hash_secret(state))
+    .bind(id)
     .fetch_optional(&cloud.db)
     .await
     .map_err(db_err)?;
@@ -140,10 +204,23 @@ pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<Logi
     }))
 }
 
-/// Opens the session and goes back to where the sign-in started, through
-/// the second factor when the account has one and did not sign in with
-/// company SSO.
+/// Opens the session and goes back to where the sign-in started, unless a
+/// company enforces SSO for the address (or for the account the identity
+/// already belongs to) and this sign-in did not come through it; through the
+/// second factor when the account has one and did not sign in with company
+/// SSO.
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    // Enforcement and accounts must see the address in the one form every
+    // domain match uses.
+    let verified = match gantry_core::identity::normalize_email(&verified.email) {
+        Ok(email) => Verified { email, ..verified },
+        Err(reason) => return pages::error(StatusCode::BAD_REQUEST, &format!("This sign-in was refused: {reason}.")),
+    };
+    match company_sso_required(cloud, &verified).await {
+        Ok(Some(email)) => return sso_required(&email, return_to),
+        Ok(None) => {}
+        Err(err) => return failure(err),
+    }
     let company = verified.company_id.is_some();
     match accounts::sign_in(cloud, origin, verified).await {
         Ok((user, cookie)) => {
@@ -159,6 +236,45 @@ pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_t
         }
         Err(err) => failure(err),
     }
+}
+
+/// The address that must sign in through its company's SSO, when this
+/// sign-in did not.
+async fn company_sso_required(cloud: &Cloud, verified: &Verified) -> gantry_core::Result<Option<String>> {
+    let linked: Option<String> = sqlx::query_scalar(
+        "SELECT u.email FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2",
+    )
+    .bind(&verified.provider)
+    .bind(&verified.subject)
+    .fetch_optional(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    for email in std::iter::once(verified.email.clone()).chain(linked) {
+        if let Some(company) = crate::sso::enforcing_company(cloud, &email).await?
+            && verified.company_id.as_deref() != Some(company.as_str())
+        {
+            return Ok(Some(email));
+        }
+    }
+    Ok(None)
+}
+
+/// Tells someone whose company enforces SSO to sign in through it, with the
+/// button to do so.
+pub fn sso_required(email: &str, return_to: &str) -> Response {
+    let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+    let body = format!(
+        r#"<p class="alert" role="alert">{domain} requires signing in with your company's single sign-on.</p>
+<div class="card"><form method="post" action="/login/sso">
+<input type="hidden" name="email" value="{email}">
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button primary" type="submit">Continue with company SSO</button>
+</form></div>"#,
+        domain = escape(domain),
+        email = escape(email),
+        return_to = escape(return_to),
+    );
+    pages::page(StatusCode::FORBIDDEN, "Sign in", "Use company SSO", None, &body)
 }
 
 /// An error page for a sign-in that cannot go on. Internal errors are logged

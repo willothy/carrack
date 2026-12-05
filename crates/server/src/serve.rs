@@ -14,6 +14,7 @@ use gantry_core::{
     service::GantryConfig,
     session_keys::SessionKeyPolicy,
 };
+use gantry_outbound::dns::Dns;
 use gantry_server::{
     Settings,
     audit_export::{self, BucketSink, Exporter, HttpSink, Sink},
@@ -164,6 +165,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         limits,
         draining: draining.clone(),
         webhooks,
+        dns: args.dns_server.map_or(Dns::System, Dns::Server),
     };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit

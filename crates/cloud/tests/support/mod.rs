@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod saml;
+
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -189,10 +191,13 @@ pub fn pkce() -> (String, String) {
     (verifier, challenge)
 }
 
-/// Follows redirects by hand, keeping the cloud's session cookie.
+/// Follows redirects by hand, keeping the cloud's session cookie (`cookie`)
+/// and every other cookie it is given (sign-in bindings), which it sends to
+/// every host.
 pub struct Browser {
     http: Client,
     pub cookie: Option<String>,
+    jar: HashMap<String, String>,
 }
 
 impl Default for Browser {
@@ -203,22 +208,33 @@ impl Default for Browser {
 
 impl Browser {
     pub fn new() -> Self {
-        Self { http: Client::builder().redirect(Policy::none()).build().unwrap(), cookie: None }
+        Self { http: Client::builder().redirect(Policy::none()).build().unwrap(), cookie: None, jar: HashMap::new() }
     }
 
     fn keep_cookie(&mut self, response: &reqwest::Response) {
         for value in response.headers().get_all("set-cookie") {
             let pair = value.to_str().unwrap().split(';').next().unwrap();
-            if let Some(("gantry_cloud", value)) = pair.split_once('=') {
-                self.cookie = (!value.is_empty()).then(|| value.to_owned());
+            match pair.split_once('=') {
+                Some(("gantry_cloud", value)) => self.cookie = (!value.is_empty()).then(|| value.to_owned()),
+                Some((name, "")) => _ = self.jar.remove(name),
+                Some((name, value)) => _ = self.jar.insert(name.to_owned(), value.to_owned()),
+                None => {}
             }
         }
     }
 
+    /// The `Cookie` header this browser sends.
+    fn cookies(&self) -> Option<String> {
+        let session = self.cookie.iter().map(|value| format!("gantry_cloud={value}"));
+        let pairs: Vec<String> =
+            session.chain(self.jar.iter().map(|(name, value)| format!("{name}={value}"))).collect();
+        (!pairs.is_empty()).then(|| pairs.join("; "))
+    }
+
     pub async fn get(&mut self, url: &str) -> reqwest::Response {
         let mut request = self.http.get(url);
-        if let Some(cookie) = &self.cookie {
-            request = request.header("cookie", format!("gantry_cloud={cookie}"));
+        if let Some(cookies) = self.cookies() {
+            request = request.header("cookie", cookies);
         }
         let response = request.send().await.unwrap();
         self.keep_cookie(&response);
@@ -242,8 +258,8 @@ impl Browser {
         site: &str,
     ) -> reqwest::Response {
         let mut request = self.http.post(url).header("origin", origin).header("sec-fetch-site", site).form(form);
-        if let Some(cookie) = &self.cookie {
-            request = request.header("cookie", format!("gantry_cloud={cookie}"));
+        if let Some(cookies) = self.cookies() {
+            request = request.header("cookie", cookies);
         }
         let response = request.send().await.unwrap();
         self.keep_cookie(&response);

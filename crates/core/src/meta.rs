@@ -14,8 +14,8 @@ use crate::{
     encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
-        TeamSource, TrustPolicy, User, UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SamlConnection, SignIn, SsoCode, SsoConnection,
+        SsoPolicy, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User, UserIdentity, VerifiedDomain,
     },
     model::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
@@ -174,7 +174,8 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn remove_team_member(&self, team_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool>;
 
     async fn sso_connection(&self, org_id: &str) -> Result<Option<SsoConnection>>;
-    /// Creates or replaces the org's SSO connection.
+    /// Creates or replaces the org's OIDC connection, deleting its SAML
+    /// connection in the same transaction (an org has one SSO connection).
     async fn put_sso_connection(&self, connection: &SsoConnection, audit: &AuditRecord) -> Result<()>;
     async fn delete_sso_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool>;
 
@@ -186,6 +187,36 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn create_sso_code(&self, code: &SsoCode) -> Result<()>;
     /// Removes and returns a one-time code, so it can be redeemed once.
     async fn take_sso_code(&self, id: &str) -> Result<Option<SsoCode>>;
+
+    // SAML connections, verified domains, and SSO enforcement.
+
+    async fn saml_connection(&self, org_id: &str) -> Result<Option<SamlConnection>>;
+    /// Creates or replaces the org's SAML connection, deleting its OIDC
+    /// connection in the same transaction.
+    async fn put_saml_connection(&self, connection: &SamlConnection, audit: &AuditRecord) -> Result<()>;
+    async fn delete_saml_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// Records that an assertion `id` from `issuer` was consumed, keeping
+    /// the record until `expires_at` and dropping expired ones. Returns
+    /// false, changing nothing, when it is already recorded: a replay. The
+    /// check and the insert are one atomic step, so replicas sharing the
+    /// store accept an assertion once between them. Not audited.
+    async fn record_saml_assertion(&self, issuer: &str, id: &str, expires_at: DateTime<Utc>) -> Result<bool>;
+    /// The org's domains, verified or not, by domain.
+    async fn verified_domains(&self, org_id: &str) -> Result<Vec<VerifiedDomain>>;
+    /// Creates or replaces the org's record for `domain.domain`.
+    async fn put_verified_domain(&self, domain: &VerifiedDomain, audit: &AuditRecord) -> Result<()>;
+    async fn delete_verified_domain(&self, org_id: &str, domain: &str, audit: &AuditRecord) -> Result<bool>;
+    async fn sso_policy(&self, org_id: &str) -> Result<Option<SsoPolicy>>;
+    /// Creates or replaces the org's SSO policy.
+    async fn put_sso_policy(&self, policy: &SsoPolicy, audit: &AuditRecord) -> Result<()>;
+    /// Records how the session `token_id` was signed in, or for a
+    /// user-bound token, how the session that created or authorized it was,
+    /// and drops the records of credentials that have expired. Not audited
+    /// here: the credential's creation or authorization is.
+    async fn put_session_sign_in(&self, token_id: &str, sign_in: &SignIn) -> Result<()>;
+    /// How the session (or the session behind a user-bound token) was signed
+    /// in; `None` for credentials without a record.
+    async fn session_sign_in(&self, token_id: &str) -> Result<Option<SignIn>>;
 
     async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()>;
     async fn trust_policy(&self, org_id: &str, id: &str) -> Result<Option<TrustPolicy>>;

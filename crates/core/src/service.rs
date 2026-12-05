@@ -24,7 +24,7 @@ use crate::{
     blob::BlobStore,
     client_ip::ClientIp,
     encryption::EncryptionKey,
-    identity::{Role, User},
+    identity::{Role, SignIn, User},
     limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
@@ -254,8 +254,28 @@ impl Gantry {
             token.instance_admin = true;
         }
         let mut orgs = HashMap::new();
+        let mut sign_in = None;
         let user = match (&token.user_id, &token.org_id) {
-            (Some(user_id), Some(org_id)) => Some(self.user_access(org_id, user_id).await?),
+            (Some(user_id), Some(org_id)) => {
+                let mut access = self.user_access(org_id, user_id).await?;
+                if matches!(token.kind, TokenKind::Session | TokenKind::Api)
+                    && self.sso_blocks(org_id, &token, &access.user, &mut sign_in).await?
+                {
+                    if token.kind == TokenKind::Api {
+                        let org = self.meta.org_by_id(org_id).await?;
+                        let slug = org.as_ref().map_or(org_id.as_str(), |o| o.slug.as_str());
+                        return Err(Error::forbidden(format!(
+                            "org {slug} enforces SSO and token {} is not authorized for it; sign in through \
+                             {slug}'s SSO, then authorize the token (POST /api/v1/orgs/{slug}/tokens/{}/sso, or \
+                             Authorize on the org's Tokens page) or create a new one",
+                            token.id, token.id
+                        )));
+                    }
+                    access.role = None;
+                    access.grants.clear();
+                }
+                Some(access)
+            }
             (Some(user_id), None) if token.kind == TokenKind::Session => {
                 let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
                 if user.suspended_at.is_some() {
@@ -265,7 +285,11 @@ impl Gantry {
                     if membership.suspended_at.is_some() {
                         continue;
                     }
-                    let access = self.user_access(&membership.org_id, user_id).await?;
+                    let mut access = self.user_access(&membership.org_id, user_id).await?;
+                    if self.sso_blocks(&membership.org_id, &token, &user, &mut sign_in).await? {
+                        access.role = None;
+                        access.grants.clear();
+                    }
                     orgs.insert(membership.org_id, access);
                 }
                 Some(UserAccess { user, role: None, grants: Vec::new() })
@@ -273,6 +297,80 @@ impl Gantry {
             _ => None,
         };
         Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
+    }
+
+    /// Whether SSO enforcement keeps a session or user-bound token out of an
+    /// org: the org enforces SSO and [`Gantry::sso_required`] says the
+    /// credential did not come through it. `sign_in` caches the
+    /// credential's record across orgs.
+    pub async fn sso_blocks(
+        &self,
+        org_id: &str,
+        token: &Token,
+        user: &User,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<bool> {
+        if !self.meta.sso_policy(org_id).await?.is_some_and(|policy| policy.enforced) {
+            return Ok(false);
+        }
+        self.sso_required(org_id, token, user, sign_in).await
+    }
+
+    /// Whether the org's SSO enforcement, when on, would keep this session
+    /// out: the user's email is at one of the org's verified domains and the
+    /// session was not signed in through the org's SSO (its current
+    /// connection, or for a Gantry Cloud session, the SSO of the company that
+    /// verified the domain at the cloud). Sessions with no record of how they
+    /// were signed in count as signed in some other way. A user-bound token
+    /// carries the record of the session that created or last authorized it,
+    /// so tokens without one need authorizing through the org's SSO.
+    pub async fn sso_required(
+        &self,
+        org_id: &str,
+        token: &Token,
+        user: &User,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<bool> {
+        let Some(domain) = self.verified_domain_of(org_id, &user.email).await? else { return Ok(false) };
+        if sign_in.is_none() {
+            *sign_in = Some(self.meta.session_sign_in(&token.id).await?);
+        }
+        let record = sign_in.as_ref().and_then(Option::as_ref);
+        Ok(!self.sign_in_satisfies(org_id, &domain, record).await?)
+    }
+
+    /// Whether the org's SSO enforcement keeps out a sign-in, recorded as
+    /// `sign_in`, of someone with `email`: the org enforces SSO, the email
+    /// is at one of its verified domains, and the sign-in did not come
+    /// through its SSO.
+    pub async fn sso_shuts_out(&self, org_id: &str, email: &str, sign_in: &SignIn) -> Result<bool> {
+        if !self.meta.sso_policy(org_id).await?.is_some_and(|policy| policy.enforced) {
+            return Ok(false);
+        }
+        let Some(domain) = self.verified_domain_of(org_id, email).await? else { return Ok(false) };
+        Ok(!self.sign_in_satisfies(org_id, &domain, Some(sign_in)).await?)
+    }
+
+    /// The domain of `email` when the org verified it.
+    async fn verified_domain_of(&self, org_id: &str, email: &str) -> Result<Option<String>> {
+        let domain = email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
+        let verified = self.meta.verified_domains(org_id).await?;
+        Ok(verified.iter().any(|d| d.verified_at.is_some() && d.domain == domain).then(|| domain.to_owned()))
+    }
+
+    /// Whether a sign-in came through the org's SSO for someone at `domain`:
+    /// its current connection, or the Gantry Cloud company SSO that verified
+    /// the domain.
+    async fn sign_in_satisfies(&self, org_id: &str, domain: &str, record: Option<&SignIn>) -> Result<bool> {
+        let Some(record) = record else { return Ok(false) };
+        Ok(match (record.method.as_str(), record.connection.as_deref()) {
+            ("cloud", _) => record.sso_domains.iter().any(|d| d == domain),
+            ("oidc", Some(issuer)) => self.meta.sso_connection(org_id).await?.is_some_and(|c| c.issuer == issuer),
+            ("saml", Some(entity)) => {
+                self.meta.saml_connection(org_id).await?.is_some_and(|c| c.idp_entity_id == entity)
+            }
+            _ => false,
+        })
     }
 
     /// What a user may do in an org right now, from their role and teams. A

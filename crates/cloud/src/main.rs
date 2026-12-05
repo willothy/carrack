@@ -157,6 +157,10 @@ struct CloudArgs {
         default_value = "Gantry <no-reply@gantry.dev>"
     )]
     mail_from: String,
+    /// A DNS server (address:port) for the TXT lookups that verify company
+    /// domains, instead of the system's resolver.
+    #[arg(help_heading = "Sign-in", long, env = "GANTRY_CLOUD_DNS_SERVER")]
+    dns_server: Option<std::net::SocketAddr>,
     /// Limit new accounts to these comma-separated emails (ada@example.com)
     /// and domains (@example.com). Existing users always sign in, and sign-in
     /// links go only to allowed addresses and existing users. Unset, anyone
@@ -251,6 +255,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
     let (primary_host, tenant_domain, dev) = (args.primary_host, args.tenant_domain, args.dev);
     let client_ip = ClientIp::configured(args.client_ip_header, args.trust_proxy_headers);
     let key_rotation = args.key_rotation.0;
+    let dns = args.dns_server.map_or(Dns::System, Dns::Server);
     let webauthn_rp_id = args.webauthn_rp_id;
     let config = move |encryption_key| Config {
         public_url,
@@ -258,7 +263,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
         github,
         google,
         mailer,
-        dns: Dns::System,
+        dns,
         outbound,
         primary_host,
         primary_server,

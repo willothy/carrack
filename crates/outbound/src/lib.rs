@@ -14,6 +14,8 @@
 //!   them are checked before they are sent;
 //! - redirects are capped, and never go from `https` to `http`.
 
+pub mod dns;
+
 use std::{
     error::Error as _,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},

@@ -1,5 +1,5 @@
-//! An org's OIDC sign-in connection. The client secret is encrypted with
-//! `GANTRY_ENCRYPTION_KEY` and never returned.
+//! An org's SSO connection: OIDC or SAML (see `saml`). The OIDC client
+//! secret is encrypted with `GANTRY_ENCRYPTION_KEY` and never returned.
 
 use axum::{
     Json, Router,
@@ -9,13 +9,14 @@ use axum::{
 };
 use chrono::Utc;
 use gantry_core::{
-    Error,
+    Ctx, Error,
     identity::{Role, SsoConnection},
+    model::Org,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{ApiState, auth::Auth, error::ApiError, member_org, validate_issuer};
+use super::{ApiState, auth::Auth, error::ApiError, member_org, saml, validate_issuer};
 use crate::auth::callback_url;
 
 pub(super) fn routes() -> Router<ApiState> {
@@ -24,6 +25,7 @@ pub(super) fn routes() -> Router<ApiState> {
 
 #[derive(Serialize)]
 struct SsoView {
+    protocol: &'static str,
     issuer: String,
     client_id: String,
     scopes: Vec<String>,
@@ -36,6 +38,7 @@ struct SsoView {
 
 fn view(state: &ApiState, connection: SsoConnection) -> SsoView {
     SsoView {
+        protocol: "oidc",
         issuer: connection.issuer,
         client_id: connection.client_id,
         scopes: connection.scopes,
@@ -46,14 +49,21 @@ fn view(state: &ApiState, connection: SsoConnection) -> SsoView {
     }
 }
 
+/// The org's connection: OIDC or SAML, told apart by `protocol`.
 async fn show(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(org): Path<String>,
-) -> Result<Json<SsoView>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let connection = state.gantry.meta.sso_connection(&org.id).await?;
-    Ok(Json(view(&state, connection.ok_or_else(|| Error::not_found(format!("SSO connection for {}", org.slug)))?)))
+    let meta = &state.gantry.meta;
+    if let Some(connection) = meta.sso_connection(&org.id).await? {
+        return Ok(Json(json!(view(&state, connection))));
+    }
+    if let Some(connection) = meta.saml_connection(&org.id).await? {
+        return Ok(Json(json!(saml::view(&state, &org, connection))));
+    }
+    Err(Error::not_found(format!("SSO connection for {}", org.slug)).into())
 }
 
 #[derive(Deserialize)]
@@ -69,25 +79,41 @@ struct PutSso {
     default_role: Option<Role>,
 }
 
-/// Creates or replaces the connection after checking the issuer's discovery
-/// document, so a typo fails here rather than at the next sign-in.
+/// Creates or replaces the org's one SSO connection: SAML with
+/// `"protocol": "saml"`, else OIDC.
 async fn put(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(org): Path<String>,
-    Json(body): Json<PutSso>,
-) -> Result<Json<SsoView>, ApiError> {
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     if state.settings.cloud.is_some() {
         return Err(Error::conflict("per-org SSO is disabled: this server signs in through Gantry Cloud").into());
     }
+    match body.get("protocol").and_then(Value::as_str).unwrap_or("oidc") {
+        "oidc" => {
+            let body = serde_json::from_value(body).map_err(|e| Error::invalid(e.to_string()))?;
+            Ok(Json(json!(put_oidc(&state, &ctx, org, body).await?)))
+        }
+        "saml" => {
+            let body = serde_json::from_value(body).map_err(|e| Error::invalid(e.to_string()))?;
+            Ok(Json(json!(saml::put(&state, &ctx, org, body).await?)))
+        }
+        other => Err(Error::invalid(format!("unknown protocol {other:?}; use oidc or saml")).into()),
+    }
+}
+
+/// Creates or replaces the OIDC connection after checking the issuer's
+/// discovery document, so a typo fails here rather than at the next sign-in.
+async fn put_oidc(state: &ApiState, ctx: &Ctx, org: Org, body: PutSso) -> Result<SsoView, ApiError> {
     let key = state
         .settings
         .encryption_key
         .as_ref()
         .ok_or_else(|| Error::invalid("configuring SSO needs GANTRY_ENCRYPTION_KEY on the server"))?;
     let issuer = body.issuer.trim().to_owned();
-    validate_issuer(&state, &issuer).await?;
+    validate_issuer(state, &issuer).await?;
     if body.client_id.trim().is_empty() {
         return Err(Error::invalid("client_id is required").into());
     }
@@ -138,7 +164,7 @@ async fn put(
     });
     let audit = ctx.audit(Some(&org.id), "sso.update", &org.slug, details);
     state.gantry.meta.put_sso_connection(&connection, &audit).await?;
-    Ok(Json(view(&state, connection)))
+    Ok(view(state, connection))
 }
 
 async fn remove(
@@ -147,8 +173,9 @@ async fn remove(
     Path(org): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
+    let meta = &state.gantry.meta;
     let audit = ctx.audit(Some(&org.id), "sso.delete", &org.slug, json!({}));
-    if !state.gantry.meta.delete_sso_connection(&org.id, &audit).await? {
+    if !meta.delete_sso_connection(&org.id, &audit).await? && !meta.delete_saml_connection(&org.id, &audit).await? {
         return Err(Error::not_found(format!("SSO connection for {}", org.slug)).into());
     }
     Ok(StatusCode::NO_CONTENT)

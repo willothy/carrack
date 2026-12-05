@@ -27,7 +27,8 @@ export default defineConfig({
   reporter: [['list']],
   use: { trace: 'retain-on-failure' },
   projects: [
-    { name: 'self-hosted', testIgnore: /cloud/, use: { ...chrome, baseURL } },
+    // e2e/saml.spec.ts runs under playwright.saml.config.ts, against Keycloak.
+    { name: 'self-hosted', testIgnore: /cloud|saml/, use: { ...chrome, baseURL } },
     { name: 'cloud-setup', testMatch: /cloud\.setup\.ts/, use: chrome },
     // The cloud screenshots need the seed untouched, so they run before the cloud tests change it.
     { name: 'cloud-screenshots', testMatch: /cloud-screenshots\.spec\.ts/, dependencies: ['cloud-setup'], use: { ...chrome, storageState: adaState } },
