@@ -5,6 +5,7 @@
 mod support;
 
 use axum::{Json, Router, extract::Query, routing::get};
+use gantry_core::encryption::Keyring;
 use gantry_oidc::{Expected, Oidc};
 use hmac::{Hmac, Mac};
 use reqwest::{Method, StatusCode};
@@ -221,6 +222,39 @@ async fn signing_keys_rotate_without_breaking_issued_tokens() {
         let expected = Expected { audience: support::PRIMARY_CLIENT, nonce: None };
         oidc.verify(&cloud.url, token, &expected).await.unwrap();
     }
+}
+
+/// Signing keys and company IdP secrets sealed with an old key move to the
+/// active one, audited, after which the old key can leave the keyring.
+#[tokio::test]
+async fn keys_rotate_reseals_signing_keys_and_company_secrets() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let mut owner = Browser::new();
+    cloud.sign_in_by_email(&mut owner, "owner@acme.test").await;
+    let token = cloud.dashboard_token(&mut owner).await;
+    let (_, company) = cloud.api(Method::POST, "/v1/companies", &token, Some(json!({ "name": "Acme" }))).await;
+    let id = company["id"].as_str().unwrap();
+    let idp = support::Idp::start("acme", "s").await;
+    let sso = json!({ "issuer": idp.issuer(), "client_id": "acme", "client_secret": "s", "domains": [] });
+    let (status, _) = cloud.api(Method::PUT, &format!("/v1/companies/{id}/sso"), &token, Some(sso)).await;
+    assert!(status.is_success(), "{status}");
+
+    // The keyring gains a new active key; the old one (`default`) decrypts.
+    let key = cloud.cloud.encryption_key();
+    let old = [7u8; 32];
+    key.replace(Keyring::new("2026", vec![("2026".into(), [8; 32]), ("default".into(), old)]).unwrap());
+    let rotation = cloud.cloud.rotate_encryption().await.unwrap();
+    assert_eq!((rotation.active_key.as_str(), rotation.resealed, rotation.current), ("2026", 2, 0));
+    assert_eq!(cloud.cloud.rotate_encryption().await.unwrap().resealed, 0);
+
+    // Without the old key, signing still works.
+    key.replace(Keyring::new("2026", vec![("2026".into(), [8; 32])]).unwrap());
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "ada@example.test").await;
+    let token = id_token(&cloud, &mut browser).await;
+    let oidc = Oidc::new(&gantry_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
+    oidc.verify(&cloud.url, &token, &Expected { audience: support::PRIMARY_CLIENT, nonce: None }).await.unwrap();
+    assert!(cloud.cloud.verify_audit().await.unwrap() > 0);
 }
 
 /// An ID token for the hosted server's client, without PKCE or a nonce.

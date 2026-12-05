@@ -18,8 +18,8 @@ use crate::{
     Error, Result,
     audit::{Actor, AuditRecord},
     auth::{
-        Credential, Grant, Principal, SESSION_PREFIX, SessionSigner, Token, TokenKind, UserAccess, generate_token,
-        generate_user_session, hash_secret, parse_token, parse_user_session, secret_matches,
+        Credential, Grant, Principal, SESSION_PREFIX, SessionError, SessionSigner, Token, TokenKind, UserAccess,
+        generate_token, generate_user_session, hash_secret, parse_token, parse_user_session, secret_matches,
     },
     blob::BlobStore,
     encryption::EncryptionKey,
@@ -49,6 +49,9 @@ pub struct Gantry {
     /// What pull-through cache registries share: see [`crate::upstream`].
     pub upstream: Upstreams,
     last_touched: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// Names this process when it takes leases.
+    pub(crate) instance_id: String,
+    pub(crate) session_keys_reloaded: Mutex<Option<std::time::Instant>>,
 }
 
 /// Who is making a request and from where.
@@ -91,17 +94,19 @@ pub struct NewToken {
 
 impl Gantry {
     pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: GantryConfig) -> Result<Self> {
-        let key: [u8; 32] = rand::random();
-        let key = meta.secret("session-signing-key", key.to_vec()).await?;
-        Ok(Self {
+        let gantry = Self {
             meta,
             blobs,
-            sessions: SessionSigner::new(key),
+            sessions: SessionSigner::from_keys(Vec::new()),
             config,
             outbound: Policy::default(),
             upstream: Upstreams::new(None, &Policy::default()),
             last_touched: Mutex::default(),
-        })
+            instance_id: new_id(),
+            session_keys_reloaded: Mutex::default(),
+        };
+        gantry.load_session_keys().await?;
+        Ok(gantry)
     }
 
     /// Sets the key upstream passwords are sealed with (`GANTRY_ENCRYPTION_KEY`).
@@ -167,7 +172,14 @@ impl Gantry {
 
     pub async fn authenticate_credential(&self, credential: &str, ip: Option<IpAddr>) -> Result<Principal> {
         if credential.starts_with(SESSION_PREFIX) {
-            let claims = self.sessions.verify(credential).ok_or(Error::Unauthenticated)?;
+            let claims = match self.sessions.check(credential) {
+                Ok(claims) => claims,
+                Err(SessionError::UnknownKey) => {
+                    self.reload_session_keys_for_unknown_key().await?;
+                    self.sessions.verify(credential).ok_or(Error::Unauthenticated)?
+                }
+                Err(SessionError::Invalid) => return Err(Error::Unauthenticated),
+            };
             return match claims.tid {
                 None => Ok(Principal::Anonymous),
                 Some(id) => self.load_credential(&id, None, ip).await,
@@ -188,6 +200,9 @@ impl Gantry {
     /// already proven by a signed protocol session.
     async fn load_credential(&self, id: &str, secret: Option<(&str, bool)>, ip: Option<IpAddr>) -> Result<Principal> {
         let (token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
+        if token.kind == TokenKind::Setup {
+            return Err(Error::Unauthenticated);
+        }
         if let Some((secret, session)) = secret
             && (!secret_matches(secret, &hash) || session != (token.kind == TokenKind::Session))
         {
@@ -334,14 +349,25 @@ impl Gantry {
     /// Makes sure the operator-supplied bootstrap token exists as an
     /// instance administrator token.
     pub async fn ensure_bootstrap_token(&self, full: &str) -> Result<()> {
+        self.ensure_bootstrap_token_until(full, None).await
+    }
+
+    /// Like [`Gantry::ensure_bootstrap_token`], creating it to expire at
+    /// `expires_at`. A token that exists keeps its expiry: revoked or
+    /// expired, it stays so.
+    pub async fn ensure_bootstrap_token_until(&self, full: &str, expires_at: Option<DateTime<Utc>>) -> Result<()> {
         let (id, secret) = parse_token(full)
             .ok_or_else(|| Error::invalid("the bootstrap token must come from `gantry token generate`"))?;
-        if let Some((_, hash)) = self.meta.token(id).await? {
-            return if secret_matches(secret, &hash) {
-                Ok(())
-            } else {
-                Err(Error::conflict("a different token already uses the bootstrap token's id"))
-            };
+        if let Some((token, hash)) = self.meta.token(id).await? {
+            if !secret_matches(secret, &hash) {
+                return Err(Error::conflict("a different token already uses the bootstrap token's id"));
+            }
+            if expires_at.is_some() && token.expires_at.is_none() {
+                tracing::warn!(
+                    "the bootstrap token was created without an expiry; revoke it, or keep it knowing it never expires"
+                );
+            }
+            return Ok(());
         }
         let token = new_token(
             id.to_owned(),
@@ -354,7 +380,7 @@ impl Gantry {
                 grants: Vec::new(),
                 instance_admin: true,
                 allowed_cidrs: Vec::new(),
-                expires_at: None,
+                expires_at,
             },
             None,
         );
@@ -363,7 +389,7 @@ impl Gantry {
             actor: Actor::system(),
             action: "token.create".to_owned(),
             target: token.id.clone(),
-            details: serde_json::json!({ "name": token.name, "instance_admin": true }),
+            details: serde_json::json!({ "name": token.name, "instance_admin": true, "expires_at": expires_at }),
             ip: None,
             user_agent: None,
         };

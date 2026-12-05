@@ -19,6 +19,7 @@ pub mod meta;
 pub mod model;
 pub mod search;
 pub mod service;
+pub mod session_keys;
 pub mod upstream;
 
 pub use digest::Digest;

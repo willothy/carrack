@@ -7,7 +7,11 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, auth::Grant};
+use crate::{
+    Error, Result,
+    auth::Grant,
+    encryption::{SealedKind, SealedSecret},
+};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct User {
@@ -226,7 +230,31 @@ pub struct CloudLink {
     pub tenant: String,
     pub issuer: String,
     pub client_id: String,
+    /// The client secret, sealed; empty for a server that authenticates with
+    /// its key.
     pub client_secret: Vec<u8>,
+    /// The PKCS#8 private key the server signs client assertions with
+    /// (`private_key_jwt`), sealed. `None` for servers registered with a
+    /// client secret before keys.
+    pub private_key: Option<Vec<u8>>,
     pub dashboard_origin: Option<String>,
     pub registered_at: DateTime<Utc>,
+}
+
+impl CloudLink {
+    /// The values it holds sealed with the keyring.
+    pub fn sealed_secrets(&self) -> Vec<SealedSecret> {
+        let sealed = |kind, value: &Vec<u8>| SealedSecret {
+            kind,
+            id: "cloud_link".to_owned(),
+            org_id: None,
+            value: value.clone(),
+        };
+        let secret =
+            (!self.client_secret.is_empty()).then(|| sealed(SealedKind::CloudClientSecret, &self.client_secret));
+        secret
+            .into_iter()
+            .chain(self.private_key.as_ref().map(|key| sealed(SealedKind::CloudPrivateKey, key)))
+            .collect()
+    }
 }

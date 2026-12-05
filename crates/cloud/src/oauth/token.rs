@@ -15,7 +15,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
-use super::clients::{self, Client};
+use super::{
+    assertion::{self, ASSERTION_TYPE, Refused},
+    clients::{self, Client},
+};
 use crate::{
     Cloud, Origin,
     accounts::{self, User},
@@ -40,6 +43,8 @@ pub struct TokenForm {
     client_id: Option<String>,
     client_secret: Option<String>,
     code_verifier: Option<String>,
+    client_assertion_type: Option<String>,
+    client_assertion: Option<String>,
 }
 
 fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
@@ -74,14 +79,36 @@ pub async fn token(
             "only authorization_code is supported",
         ));
     }
-    let Some((client_id, secret)) =
-        clients::credentials_from(&headers, form.client_id.as_deref(), form.client_secret.as_deref())
-    else {
-        return Ok(oauth_error(StatusCode::UNAUTHORIZED, "invalid_client", "client authentication is required"));
-    };
-    let client = match clients::find(&cloud, &client_id).await? {
-        Some(client) if clients::authenticates(&client, secret.as_deref()) => client,
-        _ => return Ok(oauth_error(StatusCode::UNAUTHORIZED, "invalid_client", "unknown client or wrong secret")),
+    let client = match (&form.client_assertion_type, &form.client_assertion) {
+        (Some(kind), Some(assertion)) if kind == ASSERTION_TYPE => match assertion::verify(&cloud, assertion).await? {
+            Ok(client) if form.client_id.as_deref().is_none_or(|id| id == client.id()) => client,
+            Ok(_) => return Ok(oauth_error(StatusCode::UNAUTHORIZED, "invalid_client", "client_id does not match")),
+            Err(Refused(why)) => return Ok(oauth_error(StatusCode::UNAUTHORIZED, "invalid_client", &why)),
+        },
+        (Some(_), _) | (None, Some(_)) => {
+            return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "unsupported client assertion"));
+        }
+        (None, None) => {
+            let Some((client_id, secret)) =
+                clients::credentials_from(&headers, form.client_id.as_deref(), form.client_secret.as_deref())
+            else {
+                return Ok(oauth_error(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_client",
+                    "client authentication is required",
+                ));
+            };
+            match clients::find(&cloud, &client_id).await? {
+                Some(client) if clients::authenticates(&client, secret.as_deref()) => client,
+                _ => {
+                    return Ok(oauth_error(
+                        StatusCode::UNAUTHORIZED,
+                        "invalid_client",
+                        "unknown client or wrong secret",
+                    ));
+                }
+            }
+        }
     };
     let Some(code) = form.code else {
         return Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "code is required"));
