@@ -106,6 +106,15 @@ pub struct RetentionPolicy {
     /// other rules say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untagged_max_age: Option<Period>,
+    /// Maven only: keeps the newest N builds of each snapshot
+    /// (`1.0-SNAPSHOT`). In Maven registries `keep_latest` and `max_age`
+    /// judge releases, and these two rules judge snapshot builds; with
+    /// neither set, snapshots are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_keep_latest: Option<u32>,
+    /// Maven only: keeps snapshot builds younger than this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_max_age: Option<Period>,
 }
 
 fn enabled_by_default() -> bool {
@@ -114,17 +123,22 @@ fn enabled_by_default() -> bool {
 
 impl RetentionPolicy {
     pub fn validate(&self, format: RegistryFormat) -> Result<()> {
-        if self.keep_latest.is_none() && self.max_age.is_none() && self.untagged_max_age.is_none() {
+        let snapshots = self.snapshot_keep_latest.is_some() || self.snapshot_max_age.is_some();
+        if self.keep_latest.is_none() && self.max_age.is_none() && self.untagged_max_age.is_none() && !snapshots {
             return Err(Error::invalid("a retention policy needs keep_latest, max_age, or untagged_max_age"));
         }
-        if self.keep_latest == Some(0) {
+        if self.keep_latest == Some(0) || self.snapshot_keep_latest == Some(0) {
             return Err(Error::invalid("keep_latest must be at least 1"));
         }
-        if [self.max_age, self.untagged_max_age].into_iter().flatten().any(|age| age.0 <= TimeDelta::zero()) {
+        let ages = [self.max_age, self.untagged_max_age, self.snapshot_max_age];
+        if ages.into_iter().flatten().any(|age| age.0 <= TimeDelta::zero()) {
             return Err(Error::invalid("retention ages must be longer than zero"));
         }
         if self.untagged_max_age.is_some() && format != RegistryFormat::Oci {
             return Err(Error::invalid("untagged_max_age applies only to OCI registries"));
+        }
+        if snapshots && format != RegistryFormat::Maven {
+            return Err(Error::invalid("snapshot_keep_latest and snapshot_max_age apply only to Maven registries"));
         }
         if self.packages.as_deref().is_some_and(str::is_empty) {
             return Err(Error::invalid("packages must be a non-empty glob"));
@@ -261,6 +275,11 @@ mod tests {
         let untagged: RetentionPolicy = serde_json::from_str(r#"{"untagged_max_age": "7d"}"#).unwrap();
         assert!(untagged.validate(RegistryFormat::Oci).is_ok());
         assert!(untagged.validate(RegistryFormat::Cargo).is_err());
+        let snapshots: RetentionPolicy = serde_json::from_str(r#"{"snapshot_keep_latest": 2}"#).unwrap();
+        assert!(snapshots.validate(RegistryFormat::Maven).is_ok());
+        assert!(snapshots.validate(RegistryFormat::Npm).is_err());
+        let zero: RetentionPolicy = serde_json::from_str(r#"{"snapshot_keep_latest": 0}"#).unwrap();
+        assert!(zero.validate(RegistryFormat::Maven).is_err());
         let empty: RetentionPolicy = serde_json::from_str(r#"{"enabled": false}"#).unwrap();
         assert!(empty.validate(RegistryFormat::Oci).is_err());
         assert!(serde_json::from_str::<RetentionPolicy>(r#"{"keep_latest": 1, "keep": 2}"#).is_err());

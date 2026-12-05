@@ -14,7 +14,7 @@ use carrack_core::{
     meta::MetaStore,
     model::{
         BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
-        VersionTombstone, new_id,
+        VersionTombstone, VersionUpdate, new_id,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
@@ -255,9 +255,10 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
 
 /// The statement that records a tombstone for each version `$filter`
 /// selects (over versions `v` and packages `p`, with the parameter `$1`) in a
-/// hosted npm or cargo registry: those formats never let a deleted version
-/// number be published again. OCI versions are digests, and pull-through
-/// caches follow their upstream.
+/// hosted npm or cargo registry, or that is a Maven release: those never let a
+/// deleted version number be published again (`RegistryFormat::tombstones`,
+/// whose snapshot test the pattern repeats). OCI versions are digests, and
+/// pull-through caches follow their upstream.
 macro_rules! bury {
     ($filter:literal) => {
         concat!(
@@ -265,7 +266,8 @@ macro_rules! bury {
              SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
              JOIN registries r ON r.id = p.registry_id WHERE ",
             $filter,
-            " AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
+            " AND (r.format IN ('npm', 'cargo') OR (r.format = 'maven' AND v.version !~ \
+             '(-SNAPSHOT|-[0-9]{8}\\.[0-9]{6}-[0-9]+)$')) AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
         )
     };
 }
@@ -925,6 +927,55 @@ impl MetaStore for PostgresMeta {
             return Err(Error::not_found(format!("version {version_id}")));
         }
         Ok(())
+    }
+
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let digests: Vec<String> = update.add.iter().map(|r| r.digest.to_string()).collect();
+        // Digests before the version row, the order publish takes them in.
+        lock_digests(&mut tx, &digests).await?;
+        // Locked so a concurrent delete_version_if_unreferenced either waits
+        // for this change or goes first, and this one finds no version.
+        let package_id: Option<String> = sqlx::query_scalar("SELECT package_id FROM versions WHERE id = $1 FOR UPDATE")
+            .bind(version_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let package_id = package_id.ok_or_else(|| Error::not_found(format!("version {version_id}")))?;
+        if let Some(claimed) = claimed_blob(&mut tx, &digests).await? {
+            return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
+        }
+        touch_blobs(&mut tx, &package_id, &digests, Utc::now()).await?;
+        sqlx::query("UPDATE versions SET metadata = $1, size = $2 WHERE id = $3")
+            .bind(Json(&update.metadata))
+            .bind(update.size)
+            .bind(version_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        for reference in &update.remove {
+            sqlx::query("DELETE FROM version_refs WHERE version_id = $1 AND kind = $2 AND digest = $3")
+                .bind(version_id)
+                .bind(reference.kind.as_str())
+                .bind(reference.digest.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        }
+        for reference in &update.add {
+            sqlx::query(
+                "INSERT INTO version_refs (version_id, kind, digest) VALUES ($1, $2, $3) \
+                 ON CONFLICT (version_id, kind, digest) DO NOTHING",
+            )
+            .bind(version_id)
+            .bind(reference.kind.as_str())
+            .bind(reference.digest.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
     }
 
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>> {
