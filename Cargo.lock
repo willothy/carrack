@@ -630,6 +630,333 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "carrack-cargo"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "carrack-core",
+ "futures",
+ "semver",
+ "serde",
+ "serde_json",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "carrack-cloud"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-tests",
+ "carrack-oidc",
+ "carrack-outbound",
+ "carrack-saml",
+ "carrack-server",
+ "chrono",
+ "clap",
+ "futures",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "ipnet",
+ "jsonwebtoken",
+ "lettre",
+ "miniz_oxide",
+ "object_store",
+ "p256",
+ "qrcode",
+ "rand 0.9.5",
+ "rand_core 0.10.1",
+ "reqwest 0.12.28",
+ "rsa",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "totp-rs",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "webauthn-rs",
+]
+
+[[package]]
+name = "carrack-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "carrack-core",
+ "chrono",
+ "clap",
+ "hex",
+ "http",
+ "object_store",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "carrack-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "carrack-outbound",
+ "chrono",
+ "futures",
+ "hex",
+ "hmac 0.12.1",
+ "ipnet",
+ "metrics",
+ "object_store",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ulid",
+ "unicode-normalization",
+ "url",
+]
+
+[[package]]
+name = "carrack-meta-postgres"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "carrack-core",
+ "chrono",
+ "ipnet",
+ "serde_json",
+ "sqlx",
+ "tracing",
+]
+
+[[package]]
+name = "carrack-meta-tests"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "carrack-core",
+ "carrack-meta-postgres",
+ "carrack-meta-turso",
+ "chrono",
+ "futures",
+ "object_store",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "turso",
+]
+
+[[package]]
+name = "carrack-meta-turso"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "carrack-core",
+ "chrono",
+ "futures",
+ "ipnet",
+ "object_store",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "turso",
+]
+
+[[package]]
+name = "carrack-npm"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "carrack-core",
+ "chrono",
+ "futures",
+ "hex",
+ "percent-encoding",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "carrack-oci"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "carrack-core",
+ "chrono",
+ "der",
+ "ed25519-dalek",
+ "futures",
+ "hex",
+ "p256",
+ "p384",
+ "regex",
+ "reqwest 0.12.28",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "spki",
+ "tracing",
+ "url",
+ "x509-cert",
+]
+
+[[package]]
+name = "carrack-oidc"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "carrack-outbound",
+ "chrono",
+ "jsonwebtoken",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "carrack-outbound"
+version = "0.1.0"
+dependencies = [
+ "hickory-resolver",
+ "ipnet",
+ "reqwest 0.12.28",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "carrack-saml"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "carrack-outbound",
+ "carrack-saml",
+ "chrono",
+ "getrandom 0.4.3",
+ "hex",
+ "miniz_oxide",
+ "p256",
+ "rand 0.9.5",
+ "rand_core 0.10.1",
+ "reqwest 0.12.28",
+ "roxmltree",
+ "rsa",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "url",
+ "x509-cert",
+]
+
+[[package]]
+name = "carrack-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "carrack-cargo",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-postgres",
+ "carrack-meta-tests",
+ "carrack-meta-turso",
+ "carrack-npm",
+ "carrack-oci",
+ "carrack-oidc",
+ "carrack-outbound",
+ "carrack-saml",
+ "chrono",
+ "clap",
+ "futures",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac 0.12.1",
+ "http-body",
+ "ipnet",
+ "jsonwebtoken",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "miniz_oxide",
+ "object_store",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "p256",
+ "pin-project-lite",
+ "rand 0.9.5",
+ "rand_core 0.10.1",
+ "reqwest 0.12.28",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tower-http",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1693,333 +2020,6 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
-]
-
-[[package]]
-name = "carrack-cargo"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures",
- "carrack-core",
- "semver",
- "serde",
- "serde_json",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "carrack-cloud"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "futures",
- "carrack-config",
- "carrack-core",
- "carrack-meta-tests",
- "carrack-oidc",
- "carrack-outbound",
- "carrack-saml",
- "carrack-server",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.12.1",
- "ipnet",
- "jsonwebtoken",
- "lettre",
- "miniz_oxide",
- "object_store",
- "p256",
- "qrcode",
- "rand 0.9.5",
- "rand_core 0.10.1",
- "reqwest 0.12.28",
- "rsa",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "subtle",
- "tempfile",
- "tokio",
- "totp-rs",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "url",
- "webauthn-rs",
-]
-
-[[package]]
-name = "carrack-config"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "carrack-core",
- "hex",
- "http",
- "object_store",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "carrack-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures",
- "carrack-outbound",
- "hex",
- "hmac 0.12.1",
- "ipnet",
- "metrics",
- "object_store",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "ulid",
- "unicode-normalization",
- "url",
-]
-
-[[package]]
-name = "carrack-meta-postgres"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "carrack-core",
- "ipnet",
- "serde_json",
- "sqlx",
- "tracing",
-]
-
-[[package]]
-name = "carrack-meta-tests"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "futures",
- "carrack-core",
- "carrack-meta-postgres",
- "carrack-meta-turso",
- "object_store",
- "serde_json",
- "sqlx",
- "tempfile",
- "tokio",
- "turso",
-]
-
-[[package]]
-name = "carrack-meta-turso"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "chrono",
- "futures",
- "carrack-core",
- "ipnet",
- "object_store",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "turso",
-]
-
-[[package]]
-name = "carrack-npm"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures",
- "carrack-core",
- "hex",
- "percent-encoding",
- "reqwest 0.12.28",
- "semver",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "carrack-oci"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "chrono",
- "der",
- "ed25519-dalek",
- "futures",
- "carrack-core",
- "hex",
- "p256",
- "p384",
- "regex",
- "reqwest 0.12.28",
- "rsa",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "spki",
- "tracing",
- "url",
- "x509-cert",
-]
-
-[[package]]
-name = "carrack-oidc"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "carrack-outbound",
- "jsonwebtoken",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "carrack-outbound"
-version = "0.1.0"
-dependencies = [
- "hickory-resolver",
- "ipnet",
- "reqwest 0.12.28",
- "thiserror 2.0.21",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "carrack-saml"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "carrack-outbound",
- "carrack-saml",
- "getrandom 0.4.3",
- "hex",
- "miniz_oxide",
- "p256",
- "rand 0.9.5",
- "rand_core 0.10.1",
- "reqwest 0.12.28",
- "roxmltree",
- "rsa",
- "sha2 0.11.3",
- "thiserror 2.0.21",
- "url",
- "x509-cert",
-]
-
-[[package]]
-name = "carrack-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "futures",
- "carrack-cargo",
- "carrack-config",
- "carrack-core",
- "carrack-meta-postgres",
- "carrack-meta-tests",
- "carrack-meta-turso",
- "carrack-npm",
- "carrack-oci",
- "carrack-oidc",
- "carrack-outbound",
- "carrack-saml",
- "getrandom 0.4.3",
- "hex",
- "hmac 0.12.1",
- "http-body",
- "ipnet",
- "jsonwebtoken",
- "metrics",
- "metrics-exporter-prometheus",
- "miniz_oxide",
- "object_store",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "p256",
- "pin-project-lite",
- "rand 0.9.5",
- "rand_core 0.10.1",
- "reqwest 0.12.28",
- "rsa",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
- "sqlx",
- "tempfile",
- "tokio",
- "tower-http",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
- "url",
 ]
 
 [[package]]
