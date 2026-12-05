@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { gantry, instanceToken, seeded, signIn, unique } from './support'
+import { gantry, seeded, signIn, unique } from './support'
 
 /** SCIM settings, and suspending, reactivating, and removing a member a SCIM client provisioned. */
 
@@ -8,7 +8,7 @@ test.beforeAll(async () => {
 })
 
 test('provisioning: token, sync activity, and the member lifecycle', async ({ page, request }) => {
-  await signIn(page, instanceToken())
+  await signIn(page)
   await page.goto('/acme/scim')
   await expect(page.getByRole('heading', { name: 'Provisioning' })).toBeVisible()
   await expect(page.getByTestId('scim-endpoint')).toHaveValue(`${gantry}/scim/v2/acme`)
