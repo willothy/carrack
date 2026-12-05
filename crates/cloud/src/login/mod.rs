@@ -7,7 +7,7 @@ mod github;
 mod saml;
 mod upstream;
 
-pub use self::saml::saml_sp;
+pub use self::saml::{saml_sp, test_url};
 
 use std::sync::Arc;
 

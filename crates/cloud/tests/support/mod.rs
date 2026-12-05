@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod saml;
+
 use std::{
     collections::HashMap,
     net::SocketAddr,

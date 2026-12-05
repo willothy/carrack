@@ -5,78 +5,14 @@
 mod support;
 
 use gantry_oidc::{Expected, Oidc, random_secret};
-use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
+use gantry_saml::testing::TestIdp;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use support::{Browser, Options, PRIMARY_API, PRIMARY_CLIENT, PRIMARY_SECRET, TestCloud, query};
+use support::{
+    Browser, Options, PRIMARY_API, PRIMARY_CLIENT, PRIMARY_SECRET, TestCloud, query,
+    saml::{post, response_for, saml_company, sign_in, start},
+};
 use url::Url;
-
-/// A company owned by `token`'s user, with `idp` as its SAML IdP and a
-/// verified acme.test.
-async fn saml_company(cloud: &TestCloud, token: &str, idp: &TestIdp) -> String {
-    let (status, company) = cloud.api(Method::POST, "/v1/companies", token, Some(json!({ "name": "Acme" }))).await;
-    assert_eq!(status, StatusCode::CREATED);
-    let id = company["id"].as_str().unwrap().to_owned();
-    let sso = json!({ "protocol": "saml", "metadata_xml": idp.metadata(&[]), "domains": ["acme.test"] });
-    let (status, company) = cloud.api(Method::PUT, &format!("/v1/companies/{id}/sso"), token, Some(sso)).await;
-    assert_eq!(status, StatusCode::OK, "{company}");
-    assert_eq!(company["sso"]["protocol"], "saml");
-    assert_eq!(company["sso"]["acs_url"], format!("{}/login/saml/{id}/acs", cloud.url));
-    let value = company["domains"][0]["txt_record"]["value"].as_str().unwrap().to_owned();
-    cloud.dns.lock().await.insert("_gantry-verification.acme.test".into(), vec![value]);
-    let (status, _) =
-        cloud.api(Method::POST, &format!("/v1/companies/{id}/domains/acme.test/verify"), token, None).await;
-    assert_eq!(status, StatusCode::OK);
-    id
-}
-
-/// Starts company SSO for `email`; returns the RelayState and request ID.
-async fn start(cloud: &TestCloud, browser: &mut Browser, email: &str) -> (String, String) {
-    let response = browser.post_form(&format!("{}/login/sso", cloud.url), &[("email", email)]).await;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER, "{}", response.text().await.unwrap());
-    let location = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
-    let params: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
-    let deflated = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &params["SAMLRequest"]).unwrap();
-    let request = String::from_utf8(miniz_oxide::inflate::decompress_to_vec(&deflated).unwrap()).unwrap();
-    let id = request.split("ID=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
-    (params["RelayState"].clone(), id)
-}
-
-fn response_for(cloud: &TestCloud, idp: &TestIdp, company: &str, request: Option<&str>, email: &str) -> String {
-    let sp = format!("{}/login/saml/{company}/metadata", cloud.url);
-    let acs = format!("{}/login/saml/{company}/acs", cloud.url);
-    let mut template = ResponseTemplate::new(idp, &sp, &acs, request);
-    template.name_id = format!("sub-{email}");
-    template.name_id_format = "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent".into();
-    template.attributes = vec![("email".into(), vec![email.into()]), ("name".into(), vec!["Someone".into()])];
-    template.signed_assertion(idp)
-}
-
-async fn post(
-    cloud: &TestCloud,
-    browser: &mut Browser,
-    company: &str,
-    xml: &str,
-    relay: Option<&str>,
-) -> reqwest::Response {
-    let encoded = encode(xml);
-    let mut form = vec![("SAMLResponse", encoded.as_str())];
-    form.extend(relay.map(|r| ("RelayState", r)));
-    browser.post_form(&format!("{}/login/saml/{company}/acs", cloud.url), &form).await
-}
-
-/// Signs `browser` in through the company's SAML IdP as `email`.
-async fn sign_in(
-    cloud: &TestCloud,
-    browser: &mut Browser,
-    idp: &TestIdp,
-    company: &str,
-    email: &str,
-) -> reqwest::Response {
-    let (relay, request) = start(cloud, browser, email).await;
-    let xml = response_for(cloud, idp, company, Some(&request), email);
-    post(cloud, browser, company, &xml, Some(&relay)).await
-}
 
 /// The claims of the ID token the hosted server gets for `browser`.
 async fn id_token_claims(cloud: &TestCloud, browser: &mut Browser) -> serde_json::Map<String, Value> {
@@ -209,5 +145,68 @@ async fn enforced_company_sso_refuses_other_sign_ins() {
     assert_eq!(status, StatusCode::OK);
     let mut erin = Browser::new();
     cloud.sign_in_by_email(&mut erin, "erin@acme.test").await;
+    cloud.cloud.verify_audit().await.unwrap();
+}
+
+#[tokio::test]
+async fn company_owners_test_their_saml_idp_and_manage_domains() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let idp = TestIdp::rsa("https://idp.acme.test");
+    let mut it = Browser::new();
+    cloud.sign_in_by_email(&mut it, "it@acme.test").await;
+    let token = cloud.dashboard_token(&mut it).await;
+    let company = saml_company(&cloud, &token, &idp).await;
+    let test = format!("/v1/companies/{company}/sso/test");
+
+    // Results go only to dashboard pages.
+    let evil = json!({ "redirect_uri": "https://evil.test/acme/sso" });
+    assert_eq!(cloud.api(Method::POST, &test, &token, Some(evil)).await.0, StatusCode::BAD_REQUEST);
+    let mut stranger = Browser::new();
+    cloud.sign_in_by_email(&mut stranger, "eve@other.test").await;
+    let stranger = cloud.dashboard_token(&mut stranger).await;
+    let page = json!({ "redirect_uri": "https://app.gantry.test/acme/sso" });
+    assert_eq!(cloud.api(Method::POST, &test, &stranger, Some(page.clone())).await.0, StatusCode::NOT_FOUND);
+
+    let run = |email: &'static str| {
+        let (cloud, idp, company, test, token, page) = (&cloud, &idp, &company, &test, &token, page.clone());
+        async move {
+            let (status, started) = cloud.api(Method::POST, test, token, Some(page)).await;
+            assert_eq!(status, StatusCode::OK, "{started}");
+            let url = Url::parse(started["url"].as_str().unwrap()).unwrap();
+            assert!(url.as_str().starts_with("https://idp."), "{url}");
+            let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            let deflated =
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &params["SAMLRequest"]).unwrap();
+            let request = String::from_utf8(miniz_oxide::inflate::decompress_to_vec(&deflated).unwrap()).unwrap();
+            let id = request.split("ID=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+            let mut browser = Browser::new();
+            let xml = response_for(cloud, idp, company, Some(&id), email);
+            let response = post(cloud, &mut browser, company, &xml, Some(&params["RelayState"])).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert!(browser.cookie.is_none(), "a test signs nobody in");
+            let location = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+            assert!(location.as_str().starts_with("https://app.gantry.test/acme/sso?"), "{location}");
+            location.query_pairs().into_owned().collect::<std::collections::HashMap<_, _>>()
+        }
+    };
+    let ok = run("ada@acme.test").await;
+    assert_eq!((ok["sso_test"].as_str(), ok["email"].as_str()), ("ok", "ada@acme.test"));
+    assert_eq!(ok["name_id"], "sub-ada@acme.test");
+    let refused = run("ada@elsewhere.test").await;
+    assert_eq!(refused["sso_test"], "error");
+    assert!(refused["error_description"].contains("elsewhere.test"), "{refused:?}");
+
+    // Domains come and go without touching the IdP.
+    let domain = format!("/v1/companies/{company}/domains/Ops.Test");
+    let (status, added) = cloud.api(Method::PUT, &domain, &token, None).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let names: Vec<&str> = added["domains"].as_array().unwrap().iter().filter_map(|d| d["domain"].as_str()).collect();
+    assert_eq!(names, ["acme.test", "ops.test"]);
+    assert_eq!(added["sso"]["protocol"], "saml");
+    assert_eq!(cloud.api(Method::PUT, &domain, &stranger, None).await.0, StatusCode::NOT_FOUND);
+    let lower = format!("/v1/companies/{company}/domains/ops.test");
+    let (status, removed) = cloud.api(Method::DELETE, &lower, &token, None).await;
+    assert_eq!((status, removed["domains"].as_array().unwrap().len()), (StatusCode::OK, 1));
+    assert_eq!(cloud.api(Method::DELETE, &lower, &token, None).await.0, StatusCode::NOT_FOUND);
     cloud.cloud.verify_audit().await.unwrap();
 }

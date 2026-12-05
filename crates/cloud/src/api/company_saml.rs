@@ -16,7 +16,15 @@ use serde_json::{Value, json};
 use sqlx::types::Json as Jsonb;
 
 use super::companies::{owned, parse_domains, set_domains, view as company_view};
-use crate::{Cloud, accounts::Caller, audit, db::db_err, error::ApiError, login::saml_sp};
+use crate::{
+    Cloud,
+    accounts::Caller,
+    audit,
+    config::is_localhost,
+    db::db_err,
+    error::ApiError,
+    login::{saml_sp, test_url},
+};
 
 type SamlRow = (String, String, Jsonb<Vec<String>>, Option<String>, Option<String>, Option<String>, bool);
 
@@ -196,6 +204,39 @@ pub async fn put_enforcement(
     audit::append(&mut tx, &record).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(Json(company_view(&cloud, &id, &name, created_at).await?))
+}
+
+#[derive(Deserialize)]
+pub struct TestSso {
+    /// Where the result goes: a page of the Gantry dashboard.
+    redirect_uri: String,
+}
+
+/// `POST /v1/companies/{id}/sso/test`: starts a test sign-in through the
+/// company's SAML IdP and returns the URL to send the browser to. The
+/// response is verified like a real sign-in's, then the browser returns to
+/// `redirect_uri` with `sso_test=ok` and the mapped `email`, `name`, and
+/// `name_id`, or `sso_test=error` and `error_description`. Nobody is
+/// signed in.
+pub async fn test(
+    State(cloud): State<Arc<Cloud>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    Json(body): Json<TestSso>,
+) -> Result<Json<Value>, ApiError> {
+    owned(&cloud, &caller, &id).await?;
+    let dashboard = |url: &url::Url| {
+        cloud.config.dashboard_origins().iter().any(|allowed| allowed.origin() == url.origin())
+            || (cloud.config.dev && is_localhost(url))
+    };
+    let redirect_uri = url::Url::parse(&body.redirect_uri)
+        .ok()
+        .filter(|url| url.fragment().is_none() && dashboard(url))
+        .ok_or_else(|| Error::invalid("redirect_uri must be a page of the Gantry dashboard"))?;
+    let url = test_url(&cloud, id, redirect_uri.to_string())
+        .await?
+        .ok_or_else(|| Error::invalid("testing needs the company's SAML IdP connected"))?;
+    Ok(Json(json!({ "url": url })))
 }
 
 /// Whether the caller's session or token came through the company's SSO.

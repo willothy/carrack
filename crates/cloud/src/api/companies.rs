@@ -281,6 +281,62 @@ async fn put_oidc(cloud: &Cloud, caller: &Caller, id: &str, body: PutOidc) -> Re
     Ok(Json(view(cloud, &id, &name, created_at).await?))
 }
 
+/// `PUT /v1/companies/{id}/domains/{domain}`: adds a domain to verify,
+/// keeping the company's SSO as it is.
+pub async fn add_domain(
+    State(cloud): State<Arc<Cloud>>,
+    caller: Caller,
+    Path((id, domain)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let (name, created_at) = owned(&cloud, &caller, &id).await?;
+    let domain = parse_domains(&[domain])?.remove(0);
+    let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    let added = sqlx::query(
+        "INSERT INTO company_domains (company_id, domain, verification_token) VALUES ($1, $2, $3) \
+         ON CONFLICT (company_id, domain) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(&domain)
+    .bind(random_secret())
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    if added > 0 {
+        let record =
+            audit::record(caller.actor(), &caller.origin, "company.domain.add", &id, json!({ "domain": domain }));
+        audit::append(&mut tx, &record).await?;
+    }
+    tx.commit().await.map_err(db_err)?;
+    Ok(Json(view(&cloud, &id, &name, created_at).await?))
+}
+
+/// `DELETE /v1/companies/{id}/domains/{domain}`: SSO enforcement and
+/// company sign-in stop covering the domain.
+pub async fn remove_domain(
+    State(cloud): State<Arc<Cloud>>,
+    caller: Caller,
+    Path((id, domain)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let (name, created_at) = owned(&cloud, &caller, &id).await?;
+    let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    let removed = sqlx::query("DELETE FROM company_domains WHERE company_id = $1 AND domain = $2")
+        .bind(&id)
+        .bind(&domain)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+    if removed == 0 {
+        return Err(Error::not_found(format!("domain {domain}")).into());
+    }
+    let record =
+        audit::record(caller.actor(), &caller.origin, "company.domain.remove", &id, json!({ "domain": domain }));
+    audit::append(&mut tx, &record).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(Json(view(&cloud, &id, &name, created_at).await?))
+}
+
 /// `POST /v1/companies/{id}/domains/{domain}/verify`: checks the TXT record.
 /// A domain can be verified by one company only.
 pub async fn verify_domain(

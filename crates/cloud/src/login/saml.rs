@@ -68,27 +68,43 @@ pub async fn is_saml(cloud: &Cloud, company: &str) -> gantry_core::Result<bool> 
 
 /// Sends the browser to the company's IdP with an AuthnRequest.
 pub async fn start(cloud: &Cloud, company: String, return_to: String) -> Response {
-    let idp = match idp(cloud, &company).await {
-        Ok(Some(idp)) => idp,
-        Ok(None) => return pages::error(StatusCode::BAD_REQUEST, "This company no longer has SSO."),
-        Err(err) => return failure(err),
-    };
+    match authn_url(cloud, company, return_to, SIGN_IN).await {
+        Ok(Some(url)) => Redirect::to(&url).into_response(),
+        Ok(None) => pages::error(StatusCode::BAD_REQUEST, "This company no longer has SSO."),
+        Err(err) => failure(err),
+    }
+}
+
+/// The IdP URL for a test sign-in: its response is verified exactly like a
+/// real sign-in's (and its assertion consumed), then the browser returns to
+/// `return_to` with `sso_test=ok` and the `email`, `name`, and `name_id`
+/// it maps to, or `sso_test=error` and `error_description`. Nobody is
+/// signed in. `None` when the company has no SAML IdP.
+pub async fn test_url(cloud: &Cloud, company: String, return_to: String) -> gantry_core::Result<Option<String>> {
+    authn_url(cloud, company, return_to, TEST).await
+}
+
+const SIGN_IN: &str = "saml";
+const TEST: &str = "saml-test";
+
+async fn authn_url(
+    cloud: &Cloud,
+    company: String,
+    return_to: String,
+    method: &str,
+) -> gantry_core::Result<Option<String>> {
+    let Some(idp) = idp(cloud, &company).await? else { return Ok(None) };
     let relay_state = random_secret();
-    let request = match authn_request(&saml_sp(cloud, &company), &idp.sso_url, &relay_state) {
-        Ok(request) => request,
-        Err(err) => return failure(Error::invalid(err)),
-    };
+    let request = authn_request(&saml_sp(cloud, &company), &idp.sso_url, &relay_state).map_err(Error::invalid)?;
     let login = LoginState {
-        method: "saml".into(),
+        method: method.into(),
         company_id: Some(company),
         nonce: request.id,
         verifier: String::new(),
         return_to,
     };
-    match begin_with(cloud, &relay_state, &login).await {
-        Ok(()) => Redirect::to(request.url.as_str()).into_response(),
-        Err(err) => failure(err),
-    }
+    begin_with(cloud, &relay_state, &login).await?;
+    Ok(Some(request.url.to_string()))
 }
 
 pub async fn metadata(State(cloud): State<Arc<Cloud>>, Path(company): Path<String>) -> Response {
@@ -122,7 +138,9 @@ pub async fn acs(
         None => Ok(None),
     };
     let login = match login {
-        Ok(login) => login.filter(|l| l.method == "saml" && l.company_id.as_deref() == Some(company.as_str())),
+        Ok(login) => login.filter(|l| {
+            matches!(l.method.as_str(), SIGN_IN | TEST) && l.company_id.as_deref() == Some(company.as_str())
+        }),
         Err(err) => return failure(err),
     };
     if login.is_none() && !idp.idp_initiated {
@@ -130,6 +148,25 @@ pub async fn acs(
     }
     let request_id = login.as_ref().map(|l| l.nonce.as_str());
     let return_to = login.as_ref().map_or("/", |l| l.return_to.as_str());
+    if let Some(login) = login.as_ref().filter(|l| l.method == TEST) {
+        let result = verify(&cloud, &company, &idp, request_id, &form.response).await;
+        let Ok(mut url) = url::Url::parse(&login.return_to) else {
+            return pages::error(StatusCode::BAD_REQUEST, "This test sign-in has no page to return to.");
+        };
+        match result {
+            Ok(verified) => url
+                .query_pairs_mut()
+                .append_pair("sso_test", "ok")
+                .append_pair("email", &verified.email)
+                .append_pair("name", verified.name.as_deref().unwrap_or_default())
+                .append_pair("name_id", &verified.subject),
+            Err(err) => url
+                .query_pairs_mut()
+                .append_pair("sso_test", "error")
+                .append_pair("error_description", &err.to_string()),
+        };
+        return Redirect::to(url.as_str()).into_response();
+    }
     match verify(&cloud, &company, &idp, request_id, &form.response).await {
         Ok(verified) => finish(&cloud, &origin, verified, return_to).await,
         Err(err) => failure(err),
