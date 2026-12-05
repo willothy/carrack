@@ -21,6 +21,25 @@ pub fn normalize(name: &str) -> String {
     normalized
 }
 
+/// The normalized name of a project named in a request path, refused unless
+/// it is only lowercase letters and digits joined by single dashes, so
+/// nothing but a project name reaches a package lookup or an upstream URL
+/// (a percent-encoded `../` does not normalize to one).
+pub fn project(name: &str) -> Result<String, PypiError> {
+    let normalized = normalize(name);
+    let valid = !normalized.is_empty()
+        && normalized
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+    if valid { Ok(normalized) } else { Err(PypiError::not_found(format!("project {name:?}"))) }
+}
+
+/// The sdist filename PEP 625 requires: the normalized name with
+/// underscores, the normalized version, and `.tar.gz`.
+pub fn sdist_filename(project: &str, version: &Version) -> String {
+    format!("{}-{version}.tar.gz", project.replace('-', "_"))
+}
+
 /// Checks a project name against the core metadata rules: ASCII letters,
 /// digits, `.`, `_`, and `-`, starting and ending with a letter or digit.
 pub fn validate(name: &str) -> Result<(), PypiError> {
@@ -132,6 +151,15 @@ mod tests {
         ] {
             assert_eq!(normalize(raw), normal, "{raw}");
         }
+    }
+
+    #[test]
+    fn checks_request_names() {
+        assert_eq!(project("Zope.Interface").unwrap(), "zope-interface");
+        for name in ["%2e%2e/", "../x", "a/b", "", "...", "caf\u{e9}", "a%2Fb", "a b"] {
+            assert!(project(name).is_err(), "{name:?}");
+        }
+        assert_eq!(sdist_filename("my-pkg", &Version::parse("1.0-1").unwrap()), "my_pkg-1.0.post1.tar.gz");
     }
 
     #[test]

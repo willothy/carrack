@@ -296,8 +296,8 @@ pub async fn index_slash(access: Access) -> Redirect {
 }
 
 /// `/simple/{project}` without the trailing slash.
-pub async fn project_slash(access: Access, Path(ProjectPath { project }): Path<ProjectPath>) -> Redirect {
-    Redirect::permanent(&format!("{}/simple/{}/", access.base_url(), names::normalize(&project)))
+pub async fn project_slash(access: Access, Path(ProjectPath { project }): Path<ProjectPath>) -> Result<Redirect> {
+    Ok(Redirect::permanent(&format!("{}/simple/{}/", access.base_url(), names::project(&project)?)))
 }
 
 /// `/simple/{project}/`. Other spellings of a name redirect to its
@@ -309,7 +309,7 @@ pub async fn project(
     Query(query): Query<Format>,
 ) -> Result<Response> {
     let form = Form::negotiate(&headers, query.format.as_deref())?;
-    let name = names::normalize(&project);
+    let name = names::project(&project)?;
     if name != project {
         let mut location = format!("{}/simple/{name}/", access.base_url());
         if let Some(format) = &query.format {

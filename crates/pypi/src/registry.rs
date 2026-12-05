@@ -88,7 +88,7 @@ impl Access {
     /// The package of a project, by any spelling of its name, after checking
     /// the caller may perform `action` on it.
     pub async fn find_project(&self, project: &str, action: Action) -> Result<Package> {
-        let name = names::normalize(project);
+        let name = names::project(project)?;
         self.authorize(Some(&name), action)?;
         self.carrack
             .meta

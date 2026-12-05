@@ -20,7 +20,7 @@ pub struct FilePath {
 /// `/files/{project}/{filename}`, and `{filename}.metadata` for a wheel's
 /// METADATA. Yanked files stay downloadable, as PEP 592 requires.
 pub async fn download(access: Access, Path(path): Path<FilePath>) -> Result<Response> {
-    let project = names::normalize(&path.project);
+    let project = names::project(&path.project)?;
     access.authorize(Some(&project), Action::Read)?;
     if let Some(filename) = path.filename.strip_suffix(".metadata") {
         return metadata(&access, &project, filename).await;
