@@ -291,9 +291,27 @@ production), so changing it orphans every passkey.
 
 Account → Sessions lists the browsers signed in to Gantry Cloud and the sessions on the registry server
 (`GET /v1/me/sessions` on the cloud, `GET /api/v1/me/sessions` on the server). Signing one out also revokes the tokens
-it issued, and "Sign out others" ends every session but the current one. An org's Security page gathers its single
-sign-on and SCIM provisioning; on self-hosted servers everyone signs in through the org's identity provider, so second
-factors are configured there.
+it issued, and "Sign out others" ends every session but the current one. Signing a Gantry Cloud session out (or
+signing out of the cloud) also ends the sessions it opened on every server within 60 seconds: servers ask the cloud
+(`POST /v1/servers/sessions`, with their client key) at most once a minute per session whether it is still signed in,
+and keep it if the cloud cannot be reached. An org's Security page gathers its single sign-on and SCIM provisioning;
+on self-hosted servers everyone signs in through the org's identity provider, so second factors are configured there.
+
+On a cloud-mode server, org administrators can also set **sign-in rules** for the people in their org, on the
+Security page or with the API:
+
+```sh
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/security -H "Authorization: Bearer $ADMIN" \
+  -d '{"require_two_factor": true, "allowed_methods": ["sso", "github"]}'
+```
+
+`require_two_factor` lets in only sessions that passed a second factor at Gantry Cloud (company SSO counts: the
+company's IdP owns it), and `allowed_methods` (`github`, `google`, `email`, `sso`; `null` for any) only sessions
+that signed in one of those ways. The rules hold on every request, so saving them shuts out sessions that do not meet
+them at their next request: they act in the org with no role, and `GET /api/v1/me` marks the membership
+`"blocked": "two_factor_required"` or `"sign_in_method"`, which the dashboard explains with a way back in. Rules that
+would shut out the session saving them are refused. API tokens are not sign-ins and are not held to them. Changes are
+audited and reach webhooks as `org.security.update`.
 
 ### Provisioning (SCIM) and suspending people
 
