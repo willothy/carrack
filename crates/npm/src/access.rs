@@ -2,11 +2,11 @@
 //! unpublish a package is decided by Gantry grants and a registry's
 //! visibility, not by per-package owners and collaborators, and there are no
 //! stars; these commands get errors that say so, except `npm access get
-//! status`, which the registry's visibility answers.
+//! status`, which the registry's visibility answers. The errors are 400s:
+//! npm retries a 5xx for over a minute before showing it.
 
 use axum::{
     Json,
-    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use gantry_core::model::Visibility;
@@ -19,28 +19,22 @@ fn grants(handler: &Handler<'_>) -> String {
 }
 
 pub fn owners(handler: &Handler<'_>) -> NpmError {
-    NpmError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        format!(
-            "Gantry does not track npm package owners: publish rights come from Gantry token grants, managed at {}",
-            grants(handler)
-        ),
-    )
+    NpmError::invalid(format!(
+        "Gantry does not track npm package owners: publish rights come from Gantry token grants, managed at {}",
+        grants(handler)
+    ))
 }
 
 pub fn access(handler: &Handler<'_>) -> NpmError {
-    NpmError::new(
-        StatusCode::NOT_IMPLEMENTED,
-        format!(
-            "Gantry does not manage npm access, teams, or collaborators: access comes from Gantry token grants, \
-             managed at {}, and the registry's visibility",
-            grants(handler)
-        ),
-    )
+    NpmError::invalid(format!(
+        "Gantry does not manage npm access, teams, or collaborators: access comes from Gantry token grants, \
+         managed at {}, and the registry's visibility",
+        grants(handler)
+    ))
 }
 
 pub fn stars() -> NpmError {
-    NpmError::new(StatusCode::NOT_IMPLEMENTED, "Gantry does not support stars")
+    NpmError::invalid("Gantry does not support stars")
 }
 
 impl Handler<'_> {

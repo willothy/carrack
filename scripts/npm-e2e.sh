@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Exercises the npm format with the real npm CLI against a fresh Gantry: publish
-# (unscoped and scoped), install, dist-tags, deprecate, unpublish, whoami, and a
-# read-only token refused on publish. Needs node and a built `gantry`
-# (cargo build -p gantry-server). Leaves ~/.npmrc and the npm cache alone.
+# (unscoped and scoped), install, search, dist-tags, deprecate (and a concurrent
+# one made against a stale _rev), unpublish and the refused republish, audit on
+# a hosted registry and through a pull-through cache of npmjs, owner, access,
+# star, whoami, and a read-only token refused on publish. Needs node, network
+# access to registry.npmjs.org, and a built `gantry` (cargo build -p
+# gantry-server). Leaves ~/.npmrc and the npm cache alone.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 gantry=${GANTRY_BIN:-$root/target/debug/gantry}
 port=${PORT:-5066}
 work=$(mktemp -d)
-trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"' EXIT
+trap '{ kill $(jobs -p) && wait; } 2>/dev/null || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 
 token=$("$gantry" token generate)
@@ -23,12 +26,16 @@ api() {
 }
 secret() { node -pe 'JSON.parse(require("fs").readFileSync(0)).secret'; }
 api POST /orgs/acme/registries '{"slug":"js","format":"npm"}' >/dev/null
+api POST /orgs/acme/registries '{"slug":"npmjs","format":"npm","upstream":{"url":"https://registry.npmjs.org","ttl":"1h"}}' >/dev/null
 writer=$(api POST /orgs/acme/tokens '{"name":"ci","grants":[{"registries":"js","actions":["read","write","delete"]}]}' | secret)
 reader=$(api POST /orgs/acme/tokens '{"name":"reader","grants":[{"registries":"js","actions":["read"]}]}' | secret)
+narrow=$(api POST /orgs/acme/tokens '{"name":"narrow","grants":[{"registries":"js","packages":"@acme/*","actions":["read"]}]}' | secret)
+proxy=$(api POST /orgs/acme/tokens '{"name":"proxy","grants":[{"registries":"npmjs","actions":["read"]}]}' | secret)
 
-for who in writer reader; do
+for who in writer reader narrow; do
   printf 'registry=%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$base" "$port" "${!who}" >"$work/$who.npmrc"
 done
+printf 'registry=%s/npm/acme/npmjs/\n//localhost:%s/npm/acme/npmjs/:_authToken=%s\n' "$base" "$port" "$proxy" >"$work/proxy.npmrc"
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
 # Separate caches, so installs download what publishes packed instead of reusing it.
 as() { local who=$1; shift; npm_config_userconfig="$work/$who.npmrc" npm_config_cache="$work/cache-$who" npm "$@"; }
@@ -74,6 +81,19 @@ test "$(cd "$work/app" && node -p 'require("@acme/greet")()')" = "hello from 1.0
 (cd "$work/app" && as reader install gantry-hello@beta)
 test "$(cd "$work/app" && node -p 'require("gantry-hello")()')" = "hello from 1.1.0"
 
+step "search finds what each token can read"
+as reader search gantry
+names() { node -pe 'JSON.parse(require("fs").readFileSync(0)).map(p => p.name).join()'; }
+test "$(as reader search --json hello | names)" = gantry-hello
+test "$(as reader search --json greet | names)" = @acme/greet
+test "$(as narrow search --json e | names)" = @acme/greet
+
+step "npm audit on a hosted registry finds nothing, and npm install stays quiet"
+(cd "$work/app" && as reader audit) | tee "$work/audit.out"
+grep -q "found 0 vulnerabilities" "$work/audit.out"
+(cd "$work/app" && rm -rf node_modules && npm_config_audit=true as reader install 2>&1) | tee "$work/install.out"
+grep -q "found 0 vulnerabilities" "$work/install.out"
+
 step "dist-tags"
 as writer dist-tag add gantry-hello@1.0.0 stable
 as writer dist-tag ls gantry-hello
@@ -90,12 +110,59 @@ test "$(as reader view gantry-hello@1.0.0 deprecated)" = "use 1.1.0"
 as writer deprecate gantry-hello@1.0.0 ""
 test -z "$(as reader view gantry-hello@1.0.0 deprecated)"
 
+step "two deprecations read the same _rev; the one written second is refused"
+# A proxy in front of Gantry holds the first deprecation's PUT until a second
+# deprecation, started after it, has been applied, then lets it through.
+cat >"$work/hold.js" <<'EOF'
+const http = require("http"), fs = require("fs");
+const [listen, target, marker] = process.argv.slice(2);
+let held = null, released = false;
+const forward = ([req, body, res], then) => {
+  const upstream = http.request({ host: "127.0.0.1", port: target, method: req.method, path: req.url, headers: req.headers }, (r) => {
+    res.writeHead(r.statusCode, r.headers);
+    r.pipe(res);
+    r.on("end", () => then && then());
+  });
+  upstream.end(body);
+};
+http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    const request = [req, Buffer.concat(chunks), res];
+    if (req.method !== "PUT" || released) return forward(request);
+    if (!held) { held = request; fs.writeFileSync(marker, ""); return; }
+    released = true;
+    forward(request, () => forward(held));
+  });
+}).listen(listen, "127.0.0.1");
+EOF
+hold=$((port + 1))
+node "$work/hold.js" "$hold" "$port" "$work/held" &
+printf 'registry=http://localhost:%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$hold" "$hold" "$writer" >"$work/hold.npmrc"
+for _ in $(seq 50); do curl -s -o /dev/null "http://localhost:$hold/npm/acme/js/-/ping" && break; sleep 0.1; done
+deprecate_via_hold() {
+  npm_config_userconfig="$work/hold.npmrc" npm_config_cache="$work/cache-hold-$1" npm deprecate gantry-hello@1.0.0 "from $1"
+}
+deprecate_via_hold first >"$work/first.out" 2>&1 &
+first=$!
+for _ in $(seq 100); do [ -f "$work/held" ] && break; sleep 0.1; done
+[ -f "$work/held" ] || { cat "$work/first.out"; echo "the first deprecation never arrived"; exit 1; }
+deprecate_via_hold second
+if wait "$first"; then echo "the deprecation made against a stale _rev succeeded"; exit 1; fi
+grep -m1 "409 Conflict" "$work/first.out"
+test "$(as reader view gantry-hello@1.0.0 deprecated)" = "from second"
+as writer deprecate gantry-hello@1.0.0 ""
+
 step "unpublish one version"
 expect_fail "E403" as reader unpublish gantry-hello@1.1.0
 as writer unpublish gantry-hello@1.1.0
 test "$(as reader view gantry-hello versions --json | node -pe '[].concat(JSON.parse(require("fs").readFileSync(0))).join()')" = 1.0.0
 test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $reader" "$base/npm/acme/js/gantry-hello/-/gantry-hello-1.1.0.tgz")" = 404
 as reader view gantry-hello dist-tags --json
+
+step "an unpublished version number cannot be published again"
+expect_fail "Cannot publish over previously published version \"1.1.0\"" publish writer hello-1.1.0
 
 step "a scope mapping sends only @acme to gantry"
 printf '@acme:registry=%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$base" "$port" "$reader" >"$work/scoped.npmrc"
@@ -104,6 +171,22 @@ test "$(as scoped view @acme/greet version)" = 1.0.0
 step "unpublish a whole package"
 as writer unpublish @acme/greet --force
 expect_fail "E404" as reader view @acme/greet
+expect_fail "@acme/greet was unpublished" as reader view @acme/greet
+expect_fail "Cannot publish over previously published version" publish writer greet-1.0.0
+
+step "owner, access, and star say that Gantry grants decide"
+expect_fail "does not track npm package owners" as writer owner ls gantry-hello
+expect_fail "does not track npm package owners" as writer owner add bob gantry-hello
+expect_fail "does not manage npm access" as writer access list collaborators gantry-hello
+expect_fail "does not manage npm access" as writer access list packages
+test "$(as reader access get status gantry-hello)" = "gantry-hello: private"
+expect_fail "does not support stars" as writer star gantry-hello
+
+step "npm audit through a pull-through cache of npmjs reports npmjs's advisories"
+mkdir "$work/old"
+(cd "$work/old" && echo '{"name":"old","version":"0.0.0"}' >package.json && as proxy install lodash@4.17.20)
+(cd "$work/old" && as proxy audit --json >"$work/proxy-audit.json") && { echo "lodash 4.17.20 audited clean"; exit 1; }
+node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1])); if (!r.vulnerabilities.lodash) process.exit(1); console.log("lodash:", r.vulnerabilities.lodash.severity)' "$work/proxy-audit.json"
 
 step "audit chain"
 api GET /orgs/acme/audit/verify '' && echo

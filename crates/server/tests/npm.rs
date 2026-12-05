@@ -395,6 +395,7 @@ async fn search_finds_readable_packages() {
     assert_eq!(first["package"]["description"], "gantry-hello says hi");
     assert_eq!(first["package"]["keywords"], json!(["greeting"]));
     assert_eq!(first["package"]["scope"], "unscoped");
+    assert_eq!(first["package"]["publisher"]["username"], "ci");
     assert_eq!(body["objects"][0]["package"]["scope"], "acme");
     assert!(first["package"]["date"].is_string() && first["score"]["final"].is_number());
 
@@ -450,7 +451,7 @@ async fn owners_access_and_stars_explain_themselves() {
     let doc = publish_doc("hello", "1.0.0", b"one", "latest");
     assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED);
     let refused = |(status, body): (StatusCode, Value), says: &str| {
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body["error"].as_str().unwrap().contains(says), "{body}");
     };
 

@@ -150,6 +150,7 @@ fn result(package: &Package, version: &Version) -> Value {
             "keywords": manifest.get("keywords").filter(|k| k.is_array()).cloned().unwrap_or_else(|| json!([])),
             "date": version.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
             "links": links,
+            "publisher": { "username": manifest["_npmUser"]["name"] },
             "maintainers": [],
         },
         "score": { "final": 1.0, "detail": { "quality": 1.0, "popularity": 1.0, "maintenance": 1.0 } },

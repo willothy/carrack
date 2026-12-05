@@ -101,6 +101,12 @@ impl Handler<'_> {
         dist.entry("integrity").or_insert_with(|| json!(format!("sha512-{}", B64.encode(Sha512::digest(&tarball)))));
         dist.entry("shasum").or_insert_with(|| json!(hex::encode(Sha1::digest(&tarball))));
         dist.remove("tarball");
+        // As npmjs does, record who published the version.
+        match (self.ctx.principal.actor().name, manifest.as_object_mut()) {
+            (Some(publisher), Some(fields)) => fields.insert("_npmUser".into(), json!({ "name": publisher })),
+            (None, Some(fields)) => fields.remove("_npmUser"),
+            (_, None) => None,
+        };
         let size = tarball.len() as i64;
         let digest = self.gantry.blobs.put_bytes(Bytes::from(tarball), Algorithm::Sha512).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
