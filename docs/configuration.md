@@ -90,6 +90,7 @@ previous value and logs a warning.
 | `GANTRY_ENCRYPTION_KEY`, `GANTRY_ENCRYPTION_KEYS` | The keyring is rebuilt; an invalid file keeps the previous keyring |
 | `GANTRY_VAULT_TOKEN` | The next Vault request uses the new token (point it at Vault Agent's sink file) |
 | `GANTRY_CLOUD_CLIENT_SECRET` | The hosted server signs in with the new secret |
+| `GANTRY_AUDIT_EXPORT_TOKEN` | The next batch sent to the audit export endpoint carries the new token |
 | `GANTRY_CLOUD_PRIMARY_CLIENT_SECRET`, `GANTRY_CLOUD_GITHUB_CLIENT_SECRET`, `GANTRY_CLOUD_GOOGLE_CLIENT_SECRET` | The cloud uses the new secret |
 
 Secrets read once at startup (`GANTRY_BOOTSTRAP_TOKEN`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, `GANTRY_CLOUD_SMTP_URL`)
@@ -180,6 +181,27 @@ rotate each kind.
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `allow_cidrs` | `GANTRY_OUTBOUND_ALLOW_CIDRS` |  | Comma-separated CIDRs that requests to user-configured URLs (upstreams, OIDC issuers) may reach besides public addresses, such as an internal Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none. |
+
+### `[webhooks]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `retry_for` | `GANTRY_WEBHOOK_RETRY_FOR` | `24h` | How long a webhook delivery is retried after it is enqueued (or redelivered) before it is given up as failed. |
+| `first_retry` | `GANTRY_WEBHOOK_FIRST_RETRY` | `10s` | The wait after a delivery's first failed attempt. It doubles with each further failure, up to an hour. |
+| `timeout` | `GANTRY_WEBHOOK_TIMEOUT` | `10s` | How long one delivery request may take before it counts as failed. |
+| `disable_after_failures` | `GANTRY_WEBHOOK_DISABLE_AFTER_FAILURES` | `30` | Disable a webhook, with an audit event, once this many consecutive attempts (across its deliveries) failed over at least GANTRY_WEBHOOK_DISABLE_AFTER. An administrator enables it again. |
+| `disable_after` | `GANTRY_WEBHOOK_DISABLE_AFTER` | `24h` | How long a webhook's failures must have lasted before it is disabled. |
+
+### `[audit_export]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `bucket` | `GANTRY_AUDIT_EXPORT_BUCKET` | `false` | Stream every audit chain (each org's and the instance's) as JSON lines to the storage bucket, under audit/<chain>/<date>/<first seq>-<last seq>.jsonl. Objects are written once and never changed. |
+| `roll_events` | `GANTRY_AUDIT_EXPORT_ROLL_EVENTS` | `1000` | Start a new bucket object after this many events of a chain. |
+| `roll_after` | `GANTRY_AUDIT_EXPORT_ROLL_AFTER` | `5m` | Write a bucket object once its oldest event has waited this long, however few events it holds. |
+| `url` | `GANTRY_AUDIT_EXPORT_URL` |  | Also send every audit event to this HTTP endpoint, in order, as GANTRY_AUDIT_EXPORT_FORMAT says: a Splunk HTTP Event Collector (https://splunk:8088/services/collector/event), Datadog's log intake (https://http-intake.logs.datadoghq.com/api/v2/logs), or any endpoint taking JSON lines. |
+| `format` | `GANTRY_AUDIT_EXPORT_FORMAT` | `jsonl` | What the endpoint expects: `jsonl` (one event per line), `splunk` (HEC events), or `datadog` (a JSON array of logs). |
+| `token` | `GANTRY_AUDIT_EXPORT_TOKEN` |  | The endpoint's credential: sent as `Authorization: Splunk <token>`, `DD-API-KEY`, or `Authorization: Bearer <token>`. Reloads. Secret: takes `file:` and `env:` references, or `GANTRY_AUDIT_EXPORT_TOKEN_FILE`. |
 
 ### `[limits]`
 

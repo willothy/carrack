@@ -60,6 +60,10 @@ sequenceDiagram
   A docker push is many requests: a blob upload that is streaming finishes, and the client's next request goes to
   another replica (upload sessions and parts live in the shared database and bucket, so any replica continues
   them). Requests still running at the timeout are cut off and the process exits.
+- Background workers stop taking work when the drain starts: the webhook worker claims no new deliveries and
+  records the batch it is sending, and the audit exporter finishes its pass and releases the `audit-export` lease,
+  so another replica takes over at once. Both count against `GANTRY_SHUTDOWN_TIMEOUT`; a delivery cut off by it is
+  sent again once its claim expires.
 - The metrics listener keeps answering through the drain, so `/readyz` there reports `draining`.
 - A server fenced from its bucket log (see [architecture.md](architecture.md#bucket-change-log)) skips the delay,
   drains for the timeout, and exits with an error.
@@ -101,6 +105,9 @@ Histograms (`*_duration_seconds`) have buckets from 1 ms to 300 s.
 | `gantry_storage_operations_total` | counter | `op` (`list`, `delete`), `outcome` | items listed and deleted |
 | `gantry_proxy_cache_total` | counter | `format`, `result` (`hit`, `miss`, `revalidated`, `stale`) | pull-through cache answers, from the `x-gantry-cache` header |
 | `gantry_upstream_request_duration_seconds` | histogram | `format`, `outcome` (`2xx`, `3xx`, `4xx`, `5xx`, `error`) | requests to pull-through caches' upstreams, to response headers |
+| `gantry_webhook_request_duration_seconds` | histogram | `outcome` (`2xx`, `3xx`, `4xx`, `5xx`, `error`) | webhook deliveries, to response headers (no URL label: the span names the webhook) |
+| `gantry_audit_export_request_duration_seconds` | histogram | `format` (`jsonl`, `splunk`, `datadog`), `outcome` (`2xx`, `4xx`, `5xx`, `error`) | batches sent to `GANTRY_AUDIT_EXPORT_URL` |
+| `gantry_audit_exported_events_total` | counter | `sink` (`bucket`, `http`) | audit events exported (bucket objects themselves are in the storage series) |
 | `gantry_gc_runs_total` | counter | `kind` (`full`, `retention`), `trigger` (`schedule`, `api`), `status` (`succeeded`, `failed`), `mode` (`delete`, `dry_run`) | finished garbage collection and retention runs |
 | `gantry_gc_run_duration_seconds` | histogram | `kind` | how long runs took |
 | `gantry_gc_last_run_timestamp_seconds` | gauge | `kind`, `status` | when the last run of each outcome finished |
@@ -131,6 +138,7 @@ trace), `OTEL_EXPORTER_OTLP_HEADERS`, and `OTEL_EXPORTER_OTLP_TIMEOUT`.
 | Metadata call | `meta.<method>`, like `meta.publish` | `db.system`, `db.operation` |
 | Bucket call | `storage.<op>`, like `storage.put` | `op` |
 | Upstream fetch | `upstream` | `format`, `method`, `host`, `status` |
+| Webhook delivery | `webhook` | `webhook` (its id), `event`, `delivery`, `status` |
 
 A request with a W3C `traceparent` header continues the caller's trace. With tracing on, every log line written
 inside a request carries the request span, `trace_id` included; with `GANTRY_LOG_JSON=true` it is

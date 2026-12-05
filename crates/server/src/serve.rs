@@ -15,8 +15,10 @@ use gantry_core::{
 };
 use gantry_server::{
     Settings,
+    audit_export::{self, BucketSink, Exporter, HttpSink, Sink},
     cloud::{CloudConfig, CloudMode},
     health::{self, Draining, Health},
+    webhooks::Deliverer,
 };
 
 use crate::{
@@ -69,6 +71,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         gantry_server::observability::install();
     }
     let gc = settings::gc(&args)?;
+    let webhooks = settings::webhooks(&args)?;
     let (limits, body_limits) = settings::limits(&args);
     let Opened { secrets, metadata, bucket, storage_location, presigner, encryption_key } = open(&args).await?;
     if let Err(err) = health::mark(&bucket).await {
@@ -129,6 +132,20 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         let health = Health { gantry: gantry.clone(), cloud: cloud.clone(), draining: draining.clone() };
         telemetry::serve_metrics(listen, health).await?;
     }
+    // Background work stops when the drain starts and finishes what it holds within the drain timeout.
+    let mut workers = vec![tokio::spawn(
+        Arc::new(Deliverer::new(gantry.clone(), encryption_key.clone(), webhooks.clone())).run(draining.clone()),
+    )];
+    let sinks = audit_sinks(&args, &secrets, &gantry)?;
+    if !sinks.is_empty() {
+        tracing::info!(
+            bucket = args.audit_export_bucket,
+            url = args.audit_export_url.as_ref().map(|u| u.as_str()),
+            "exporting the audit log"
+        );
+        let interval = audit_export::interval(args.audit_export_roll_after.0);
+        workers.push(tokio::spawn(Exporter::new(gantry.clone(), sinks).run(interval, draining.clone())));
+    }
     let settings = Settings {
         dashboard_origins: args.dashboard_origins,
         encryption_key,
@@ -136,6 +153,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         cloud,
         limits,
         draining: draining.clone(),
+        webhooks,
     };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
@@ -148,7 +166,8 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
             None => std::future::pending().await,
         }
     };
-    let drain = Drain { delay: args.shutdown_delay.0.to_std()?, timeout: args.shutdown_timeout.0.to_std()?, draining };
+    let drain =
+        Drain { delay: args.shutdown_delay.0.to_std()?, timeout: args.shutdown_timeout.0.to_std()?, draining, workers };
     let fenced = shutdown::serve(listener, app, drain, fenced).await?;
     if let Some(reason) = fenced {
         bail!("stopped: another gantry took over the metadata log ({reason})");
@@ -162,6 +181,32 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
     telemetry.shutdown();
     Ok(())
+}
+
+/// Where the audit log goes, from the GANTRY_AUDIT_EXPORT_* settings. The
+/// endpoint is the operator's, so it is reached whatever its address.
+fn audit_sinks(args: &ServeArgs, secrets: &Secrets, gantry: &Gantry) -> anyhow::Result<Vec<Sink>> {
+    let mut sinks = Vec::new();
+    if args.audit_export_bucket {
+        sinks.push(Sink::Bucket(BucketSink {
+            bucket: gantry.blobs.bucket().clone(),
+            roll_events: args.audit_export_roll_events,
+            roll_after: args.audit_export_roll_after.0,
+        }));
+    }
+    if let Some(url) = &args.audit_export_url {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent(concat!("Gantry/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        sinks.push(Sink::Http(HttpSink {
+            url: url.clone(),
+            format: args.audit_export_format,
+            token: secrets.audit_export_token.clone(),
+            client,
+        }));
+    }
+    Ok(sinks)
 }
 
 /// Cloud mode from the GANTRY_CLOUD_* settings, which `settings::check`

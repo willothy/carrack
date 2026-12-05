@@ -91,6 +91,36 @@ jobs:
       - run: cargo build -p gantry-server -p gantry-cloud
       - run: scripts/cloud-e2e.sh
 
+  # Webhooks and audit export with docker, npm, and cargo publishes: signed
+  # deliveries with a retry, and exported objects that verify offline.
+  webhooks-e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        meta: [turso, postgres]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: gantry
+          POSTGRES_PASSWORD: gantry
+          POSTGRES_DB: gantry
+          POSTGRES_INITDB_ARGS: --locale-provider=icu --icu-locale=en-US
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gantry" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p gantry-server
+      - if: matrix.meta == 'turso'
+        run: scripts/webhooks-e2e.sh
+      - if: matrix.meta == 'postgres'
+        run: scripts/webhooks-e2e.sh
+        env:
+          GANTRY_DATABASE_URL: ${{ env.POSTGRES_URL }}
+
   # Downloads redirected to presigned URLs on MinIO: the real clients fetch
   # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
   # suite passes with redirects on.

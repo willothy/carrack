@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
-    audit::{AuditEvent, AuditQuery, AuditRecord},
+    audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord},
     auth::{SessionKey, Token},
     encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
@@ -20,6 +20,7 @@ use gantry_core::{
     },
     search::PackageCursor,
     upstream::UpstreamEntry,
+    webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use serde_json::Value;
 use tracing::Instrument;
@@ -179,4 +180,17 @@ instrumented! {
     reseal_secret(secret: &SealedSecret, value: &[u8], audit: &AuditRecord) -> bool;
     session_keys() -> Vec<SessionKey>;
     add_session_key(key: &SessionKey, previous_until: DateTime<Utc>, audit: &AuditRecord) -> ();
+    create_webhook(webhook: &Webhook, audit: &AuditRecord) -> ();
+    webhook(org_id: &str, id: &str) -> Option<Webhook>;
+    list_webhooks(org_id: &str) -> Vec<Webhook>;
+    update_webhook(webhook: &Webhook, audit: &AuditRecord) -> bool;
+    delete_webhook(id: &str, audit: &AuditRecord) -> bool;
+    enqueue_webhook_delivery(delivery: &WebhookDelivery) -> ();
+    webhook_delivery(id: &str) -> Option<WebhookDelivery>;
+    claim_webhook_deliveries(claim: &str, now: DateTime<Utc>, lease: TimeDelta, limit: usize) -> Vec<WebhookDelivery>;
+    record_webhook_attempt(outcome: &AttemptOutcome) -> AttemptRecorded;
+    webhook_attempts(webhook_id: &str, limit: usize) -> Vec<WebhookAttempt>;
+    redeliver_webhook(delivery_id: &str, audit: &AuditRecord) -> bool;
+    audit_export_cursors(sink: &str) -> Vec<AuditExportCursor>;
+    advance_audit_export_cursor(from: Option<i64>, to: &AuditExportCursor) -> bool;
 }

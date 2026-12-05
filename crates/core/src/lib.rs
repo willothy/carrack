@@ -22,6 +22,7 @@ pub mod search;
 pub mod service;
 pub mod session_keys;
 pub mod upstream;
+pub mod webhook;
 
 pub use digest::Digest;
 pub use error::{Error, Result};

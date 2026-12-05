@@ -65,6 +65,7 @@ function OrgShell({ scope }: { scope: OrgScope }) {
   const members = useQuery(queries.members(scope))
   const sso = useQuery({ ...queries.sso(scope), enabled: scope.isAdmin && !cloud })
   const trust = useQuery({ ...queries.trustPolicies(scope), enabled: scope.isAdmin })
+  const webhooks = useQuery({ ...queries.webhooks(scope), enabled: scope.isAdmin })
   const available = (query: { isError: boolean; error: unknown; isPending: boolean }) => !query.isPending && !(query.isError && isMissingEndpoint(query.error))
   return (
     <Shell
@@ -72,6 +73,7 @@ function OrgShell({ scope }: { scope: OrgScope }) {
         members: available(members),
         sso: scope.isAdmin && !cloud && available(sso),
         trust: scope.isAdmin && available(trust),
+        webhooks: scope.isAdmin && available(webhooks),
       }}
       onSignOut={async () => {
         if (scope.credential.kind === 'user') await scope.client.logout().catch(() => {})

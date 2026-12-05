@@ -22,9 +22,11 @@ mod sso;
 mod support;
 mod tokens;
 mod upstream;
+mod webhooks;
 
 pub use self::{
     audit::*, cloud::*, gc::*, identity::*, keys::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
+    webhooks::*,
 };
 
 /// Expands to one test per case. `$open` names an async function returning
@@ -88,6 +90,14 @@ macro_rules! suite {
             orgs_are_created_with_their_admin,
             sealed_secrets_reseal_once,
             session_keys_rotate,
+            webhooks_round_trip_and_cascade,
+            audit_events_enqueue_webhook_deliveries,
+            webhook_claims_lease_and_record_attempts,
+            webhook_logs_keep_the_newest_attempts,
+            failing_webhooks_disable_once,
+            concurrent_webhook_claims_take_each_once,
+            webhook_secrets_reseal,
+            audit_export_cursors_compare_and_swap,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {

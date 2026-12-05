@@ -1,4 +1,5 @@
 pub mod api;
+pub mod audit_export;
 mod auth;
 pub mod cloud;
 pub mod health;
@@ -7,6 +8,7 @@ pub mod limits;
 pub mod observability;
 pub mod setup;
 mod surface;
+pub mod webhooks;
 
 use std::sync::Arc;
 
@@ -45,6 +47,8 @@ pub struct Settings {
     pub gc: GcConfig,
     /// Sign-in through Gantry Cloud for every org, instead of per-org SSO.
     pub cloud: Option<Arc<cloud::CloudMode>>,
+    /// Retries and auto-disabling of webhook deliveries.
+    pub webhooks: webhooks::WebhookConfig,
     /// Body limits, timeouts, and rate limits for every route.
     pub limits: limits::Limits,
     /// Set when shutdown starts, failing `/readyz`.
@@ -75,6 +79,11 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
         oidc: Arc::new(Oidc::new(&gantry.outbound)),
         collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
+        webhooks: Arc::new(webhooks::Deliverer::new(
+            gantry.clone(),
+            settings.encryption_key.clone(),
+            settings.webhooks.clone(),
+        )),
         settings: Arc::new(settings),
     };
     let mut control = api::router(state.clone())

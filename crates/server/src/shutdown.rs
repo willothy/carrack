@@ -1,6 +1,8 @@
 //! Graceful shutdown: fail /readyz, keep serving for GANTRY_SHUTDOWN_DELAY
 //! (or until a second signal), close the listener, and give what is in flight
-//! GANTRY_SHUTDOWN_TIMEOUT.
+//! GANTRY_SHUTDOWN_TIMEOUT: requests, and background workers (webhook
+//! delivery, audit export), which stop taking new work when the drain starts
+//! and finish what they hold.
 
 use std::{
     net::SocketAddr,
@@ -16,6 +18,8 @@ pub struct Drain {
     pub delay: Duration,
     pub timeout: Duration,
     pub draining: Draining,
+    /// Background tasks that end on their own once `draining` is set.
+    pub workers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 /// Serves `app` until SIGTERM, Ctrl-C, or `fenced` resolves, then drains.
@@ -27,7 +31,7 @@ pub async fn serve(
     drain: Drain,
     fenced: impl Future<Output = String> + Send + 'static,
 ) -> anyhow::Result<Option<String>> {
-    let Drain { delay, timeout, draining } = drain;
+    let Drain { delay, timeout, draining, workers } = drain;
     let reason = Arc::new(OnceLock::new());
     let closing = Arc::new(Notify::new());
     let signal = {
@@ -65,11 +69,16 @@ pub async fn serve(
         closing.notified().await;
         tokio::time::sleep(timeout).await;
     };
+    let finished = async {
+        let served = server.await;
+        futures::future::join_all(workers).await;
+        served
+    };
     tokio::select! {
-        served = server => served?,
+        served = finished => served?,
         () = deadline => tracing::warn!(
             in_flight = observability::in_flight(),
-            "requests were still in flight at GANTRY_SHUTDOWN_TIMEOUT; stopping anyway"
+            "requests or background work were still in flight at GANTRY_SHUTDOWN_TIMEOUT; stopping anyway"
         ),
     }
     Ok(reason.get().cloned())

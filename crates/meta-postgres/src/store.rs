@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
-    audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
+    audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::{SessionKey, Token},
     encryption::{SealedKind, SealedSecret},
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
@@ -19,6 +19,7 @@ use gantry_core::{
     },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     upstream::UpstreamEntry,
+    webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use serde_json::Value;
 use sqlx::{
@@ -45,6 +46,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_cloud.sql")),
     (5, include_str!("../migrations/0005_tombstones.sql")),
     (6, include_str!("../migrations/0006_keys.sql")),
+    (7, include_str!("../migrations/0007_webhooks.sql")),
 ];
 
 pub struct PostgresMeta {
@@ -96,6 +98,52 @@ async fn insert_audit(conn: &mut PgConnection, record: &AuditRecord) -> Result<(
         .execute(&mut *conn)
         .await
         .map_err(db_err)?;
+    enqueue_webhooks(conn, &id, at, record).await
+}
+
+/// Enqueues a delivery of an audit event to each enabled webhook of its org
+/// that wants it (see `MetaStore`), inside the event's transaction.
+async fn enqueue_webhooks(
+    conn: &mut PgConnection,
+    event_id: &str,
+    at: DateTime<Utc>,
+    record: &AuditRecord,
+) -> Result<()> {
+    let Some(org_id) = record.org_id.as_deref().filter(|_| webhook::is_event(&record.action)) else { return Ok(()) };
+    let rows: Vec<rows::WebhookRow> =
+        sqlx::query_as(concat!("SELECT ", webhook_cols!(), " FROM webhooks WHERE org_id = $1 AND enabled"))
+            .bind(org_id)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db_err)?;
+    let mut hooks = rows.into_iter().map(rows::webhook).collect::<Result<Vec<_>>>()?;
+    hooks.retain(|hook| hook.wants(record));
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM orgs WHERE id = $1")
+        .bind(org_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    let payload = webhook::payload(event_id, at, slug.as_deref().unwrap_or_default(), record);
+    for hook in hooks {
+        sqlx::query(concat!(
+            "INSERT INTO webhook_deliveries (",
+            delivery_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, $7, $7, $7)"
+        ))
+        .bind(new_id())
+        .bind(&hook.id)
+        .bind(org_id)
+        .bind(event_id)
+        .bind(&record.action)
+        .bind(&payload)
+        .bind(at)
+        .execute(&mut *conn)
+        .await
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 
@@ -1951,6 +1999,22 @@ impl MetaStore for PostgresMeta {
                 value,
             }))
             .collect();
+        let hooks: Vec<(String, String, Vec<u8>, Option<Vec<u8>>)> =
+            sqlx::query_as("SELECT id, org_id, secret, previous_secret FROM webhooks ORDER BY id")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        for (id, org_id, secret, previous) in hooks {
+            if let Some(previous) = previous {
+                secrets.push(SealedSecret {
+                    kind: SealedKind::WebhookPreviousSecret,
+                    id: id.clone(),
+                    org_id: Some(org_id.clone()),
+                    value: previous,
+                });
+            }
+            secrets.push(SealedSecret { kind: SealedKind::WebhookSecret, id, org_id: Some(org_id), value: secret });
+        }
         if let Some(link) = self.cloud_link().await? {
             secrets.extend(link.sealed_secrets());
         }
@@ -1970,6 +2034,10 @@ impl MetaStore for PostgresMeta {
             }
             SealedKind::CloudPrivateKey => {
                 "UPDATE cloud_link SET private_key = $1 WHERE 'cloud_link' = $2 AND private_key = $3"
+            }
+            SealedKind::WebhookSecret => "UPDATE webhooks SET secret = $1 WHERE id = $2 AND secret = $3",
+            SealedKind::WebhookPreviousSecret => {
+                "UPDATE webhooks SET previous_secret = $1 WHERE id = $2 AND previous_secret = $3"
             }
         };
         let query = sqlx::query(sql).bind(value).bind(&secret.id).bind(&secret.value);
@@ -2069,5 +2137,303 @@ impl MetaStore for PostgresMeta {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)
+    }
+
+    async fn create_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<()> {
+        let sql = concat!(
+            "INSERT INTO webhooks (",
+            webhook_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
+        );
+        let query = sqlx::query(sql)
+            .bind(&webhook.id)
+            .bind(&webhook.org_id)
+            .bind(&webhook.url)
+            .bind(&webhook.description)
+            .bind(Json(&webhook.events))
+            .bind(&webhook.filter)
+            .bind(webhook.enabled)
+            .bind(&webhook.disabled_reason)
+            .bind(&webhook.secret)
+            .bind(&webhook.previous_secret)
+            .bind(webhook.previous_secret_until)
+            .bind(webhook.failures)
+            .bind(webhook.failing_since)
+            .bind(webhook.created_at)
+            .bind(webhook.updated_at)
+            .bind(&webhook.created_by);
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn webhook(&self, org_id: &str, id: &str) -> Result<Option<Webhook>> {
+        let row: Option<rows::WebhookRow> =
+            sqlx::query_as(concat!("SELECT ", webhook_cols!(), " FROM webhooks WHERE org_id = $1 AND id = $2"))
+                .bind(org_id)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        row.map(rows::webhook).transpose()
+    }
+
+    async fn list_webhooks(&self, org_id: &str) -> Result<Vec<Webhook>> {
+        let rows: Vec<rows::WebhookRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            webhook_cols!(),
+            " FROM webhooks WHERE org_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(rows::webhook).collect()
+    }
+
+    async fn update_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<bool> {
+        let query = sqlx::query(
+            "UPDATE webhooks SET url = $1, description = $2, events = $3, filter = $4, enabled = $5, \
+             disabled_reason = $6, secret = $7, previous_secret = $8, previous_secret_until = $9, updated_at = $10, \
+             failures = CASE WHEN NOT enabled AND $5 THEN 0 ELSE failures END, \
+             failing_since = CASE WHEN NOT enabled AND $5 THEN NULL ELSE failing_since END \
+             WHERE id = $11",
+        )
+        .bind(&webhook.url)
+        .bind(&webhook.description)
+        .bind(Json(&webhook.events))
+        .bind(&webhook.filter)
+        .bind(webhook.enabled)
+        .bind(&webhook.disabled_reason)
+        .bind(&webhook.secret)
+        .bind(&webhook.previous_secret)
+        .bind(webhook.previous_secret_until)
+        .bind(webhook.updated_at)
+        .bind(&webhook.id);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn delete_webhook(&self, id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited(sqlx::query("DELETE FROM webhooks WHERE id = $1").bind(id), audit).await? > 0)
+    }
+
+    async fn enqueue_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<()> {
+        sqlx::query(concat!(
+            "INSERT INTO webhook_deliveries (",
+            delivery_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+        ))
+        .bind(&delivery.id)
+        .bind(&delivery.webhook_id)
+        .bind(&delivery.org_id)
+        .bind(&delivery.event_id)
+        .bind(&delivery.event_type)
+        .bind(&delivery.payload)
+        .bind(delivery.state.as_str())
+        .bind(delivery.attempts)
+        .bind(delivery.created_at)
+        .bind(delivery.retry_from)
+        .bind(delivery.next_attempt_at)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn webhook_delivery(&self, id: &str) -> Result<Option<WebhookDelivery>> {
+        let row: Option<rows::DeliveryRow> =
+            sqlx::query_as(concat!("SELECT ", delivery_cols!(), " FROM webhook_deliveries WHERE id = $1"))
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        row.map(rows::delivery).transpose()
+    }
+
+    async fn claim_webhook_deliveries(
+        &self,
+        claim: &str,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: usize,
+    ) -> Result<Vec<WebhookDelivery>> {
+        // SKIP LOCKED: replicas claiming at once each take different rows
+        // instead of queueing behind one another; the committed claim then
+        // keeps them apart until it expires.
+        let rows: Vec<rows::DeliveryRow> = sqlx::query_as(concat!(
+            "UPDATE webhook_deliveries SET claim = $1, claimed_until = $2 WHERE id IN (\
+             SELECT d.id FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id \
+             WHERE d.state = 'pending' AND d.next_attempt_at <= $3 \
+             AND (d.claimed_until IS NULL OR d.claimed_until <= $3) AND (w.enabled OR d.event_type = 'ping') \
+             ORDER BY d.next_attempt_at, d.id LIMIT $4 FOR UPDATE OF d SKIP LOCKED) RETURNING ",
+            delivery_cols!()
+        ))
+        .bind(claim)
+        .bind(now + lease)
+        .bind(now)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        let mut claimed = rows.into_iter().map(rows::delivery).collect::<Result<Vec<_>>>()?;
+        claimed.sort_by(|a, b| (a.next_attempt_at, &a.id).cmp(&(b.next_attempt_at, &b.id)));
+        Ok(claimed)
+    }
+
+    async fn record_webhook_attempt(&self, outcome: &AttemptOutcome) -> Result<AttemptRecorded> {
+        let attempt = &outcome.attempt;
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let held: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM webhook_deliveries WHERE id = $1 AND claim = $2 FOR UPDATE")
+                .bind(&attempt.delivery_id)
+                .bind(&outcome.claim)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if held.is_none() {
+            return Ok(AttemptRecorded::default());
+        }
+        let state = match (attempt.success, outcome.retry_at) {
+            (true, _) => DeliveryState::Succeeded,
+            (false, Some(_)) => DeliveryState::Pending,
+            (false, None) => DeliveryState::Failed,
+        };
+        sqlx::query(
+            "UPDATE webhook_deliveries SET state = $1, attempts = attempts + 1, \
+             next_attempt_at = COALESCE($2, next_attempt_at), claim = NULL, claimed_until = NULL WHERE id = $3",
+        )
+        .bind(state.as_str())
+        .bind(outcome.retry_at.filter(|_| !attempt.success))
+        .bind(&attempt.delivery_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(concat!(
+            "INSERT INTO webhook_attempts (",
+            attempt_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+        ))
+        .bind(&attempt.id)
+        .bind(&attempt.delivery_id)
+        .bind(&attempt.webhook_id)
+        .bind(&attempt.event_id)
+        .bind(&attempt.event_type)
+        .bind(attempt.at)
+        .bind(attempt.status)
+        .bind(attempt.latency_ms)
+        .bind(attempt.success)
+        .bind(&attempt.error)
+        .bind(&attempt.response)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let hook = &attempt.webhook_id;
+        sqlx::query(
+            "DELETE FROM webhook_attempts WHERE webhook_id = $1 AND id < \
+             (SELECT id FROM webhook_attempts WHERE webhook_id = $1 ORDER BY id DESC OFFSET $2 LIMIT 1)",
+        )
+        .bind(hook)
+        .bind(outcome.keep_attempts.max(1) - 1)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            "DELETE FROM webhook_deliveries d WHERE d.webhook_id = $1 AND d.state <> 'pending' \
+             AND NOT EXISTS (SELECT 1 FROM webhook_attempts a WHERE a.delivery_id = d.id)",
+        )
+        .bind(hook)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let mut disabled = false;
+        if attempt.success {
+            sqlx::query("UPDATE webhooks SET failures = 0, failing_since = NULL WHERE id = $1")
+                .bind(hook)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        } else {
+            let streak: Option<(bool, i64, DateTime<Utc>)> = sqlx::query_as(
+                "UPDATE webhooks SET failures = failures + 1, failing_since = COALESCE(failing_since, $1) \
+                 WHERE id = $2 RETURNING enabled, failures, failing_since",
+            )
+            .bind(attempt.at)
+            .bind(hook)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            if let Some((true, failures, since)) = streak
+                && failures >= outcome.disable_after_failures
+                && since <= attempt.at - outcome.disable_after
+            {
+                sqlx::query(
+                    "UPDATE webhooks SET enabled = FALSE, disabled_reason = 'failing', updated_at = $1 WHERE id = $2",
+                )
+                .bind(attempt.at)
+                .bind(hook)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                let mut audit = outcome.disable_audit.clone();
+                audit.details["failures"] = serde_json::json!(failures);
+                audit.details["failing_since"] = serde_json::json!(since);
+                insert_audit(&mut tx, &audit).await?;
+                disabled = true;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(AttemptRecorded { recorded: true, disabled })
+    }
+
+    async fn webhook_attempts(&self, webhook_id: &str, limit: usize) -> Result<Vec<WebhookAttempt>> {
+        let rows: Vec<rows::AttemptRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            attempt_cols!(),
+            " FROM webhook_attempts WHERE webhook_id = $1 ORDER BY id DESC LIMIT $2"
+        ))
+        .bind(webhook_id)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(rows::attempt).collect()
+    }
+
+    async fn redeliver_webhook(&self, delivery_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let query = sqlx::query(
+            "UPDATE webhook_deliveries SET state = 'pending', retry_from = $1, next_attempt_at = $1, claim = NULL, \
+             claimed_until = NULL WHERE id = $2",
+        )
+        .bind(Utc::now())
+        .bind(delivery_id);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>> {
+        let rows: Vec<rows::AuditExportCursorRow> = sqlx::query_as(
+            "SELECT sink, chain, seq, hash, updated_at FROM audit_export_cursors WHERE sink = $1 ORDER BY chain",
+        )
+        .bind(sink)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(rows::audit_export_cursor).collect()
+    }
+
+    async fn advance_audit_export_cursor(&self, from: Option<i64>, to: &AuditExportCursor) -> Result<bool> {
+        let query = match from {
+            None => sqlx::query(
+                "INSERT INTO audit_export_cursors (sink, chain, seq, hash, updated_at) VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT DO NOTHING",
+            ),
+            Some(_) => sqlx::query(
+                "UPDATE audit_export_cursors SET seq = $3, hash = $4, updated_at = $5 \
+                 WHERE sink = $1 AND chain = $2 AND seq = $6",
+            ),
+        };
+        let mut query = query.bind(&to.sink).bind(&to.chain).bind(to.seq).bind(&to.hash).bind(to.updated_at);
+        if let Some(from) = from {
+            query = query.bind(from);
+        }
+        Ok(query.execute(&self.pool).await.map_err(db_err)?.rows_affected() > 0)
     }
 }

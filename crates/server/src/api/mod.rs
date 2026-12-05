@@ -17,6 +17,7 @@ mod sso;
 mod teams;
 mod tokens;
 mod trust_policies;
+mod webhooks;
 
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ pub(crate) struct ApiState {
     pub oidc: Arc<Oidc>,
     pub collector: Arc<Collector>,
     pub settings: Arc<Settings>,
+    pub webhooks: Arc<crate::webhooks::Deliverer>,
 }
 
 pub(crate) fn router(state: ApiState) -> Router {
@@ -58,6 +60,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(gc::routes())
         .merge(keys::routes())
         .merge(retention::routes())
+        .merge(webhooks::routes())
         .with_state(state)
 }
 

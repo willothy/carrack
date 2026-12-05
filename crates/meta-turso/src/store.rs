@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
-    audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
+    audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::{SessionKey, Token},
     encryption::{SealedKind, SealedSecret},
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
@@ -27,6 +27,7 @@ use gantry_core::{
     },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     upstream::UpstreamEntry,
+    webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
@@ -51,6 +52,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../migrations/0006_cloud.sql")),
     (7, include_str!("../migrations/0007_tombstones.sql")),
     (8, include_str!("../migrations/0008_keys.sql")),
+    (9, include_str!("../migrations/0009_webhooks.sql")),
 ];
 const READERS: usize = 4;
 
@@ -149,7 +151,7 @@ async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
     conn.execute("INSERT INTO audit_events (id, at, chain, org_id, actor, action, target, details, ip, user_agent, prev_hash, hash, \
          actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
-            id,
+            id.clone(),
             at.timestamp_millis(),
             chain,
             record.org_id.clone(),
@@ -164,7 +166,68 @@ async fn insert_audit(conn: &Connection, record: &AuditRecord) -> Result<()> {
             record.actor.id.clone(),
             record.actor.name.clone(),
         ]).await.map_err(db_err)?;
+    enqueue_webhooks(conn, &id, at, record).await
+}
+
+/// Enqueues a delivery of an audit event to each enabled webhook of its org
+/// that wants it (see `MetaStore`), inside the event's transaction.
+async fn enqueue_webhooks(conn: &Connection, event_id: &str, at: DateTime<Utc>, record: &AuditRecord) -> Result<()> {
+    let Some(org_id) = record.org_id.as_deref().filter(|_| webhook::is_event(&record.action)) else { return Ok(()) };
+    let sql = format!("SELECT {} FROM webhooks WHERE org_id = ? AND enabled = 1", rows::WEBHOOK_COLS);
+    let mut hooks = query(conn, &sql, params![org_id]).await?.iter().map(rows::webhook).collect::<Result<Vec<_>>>()?;
+    hooks.retain(|hook| hook.wants(record));
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    let slug = match query(conn, "SELECT slug FROM orgs WHERE id = ?", params![org_id]).await?.first() {
+        Some(row) => rows::text(row, 0)?,
+        None => String::new(),
+    };
+    let at = DateTime::from_timestamp_millis(at.timestamp_millis()).expect("now is a valid timestamp");
+    let payload = webhook::payload(event_id, at, &slug, record);
+    for hook in hooks {
+        conn.execute(
+            &format!(
+                "INSERT INTO webhook_deliveries ({}) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?)",
+                rows::DELIVERY_COLS
+            ),
+            params![
+                new_id(),
+                hook.id,
+                org_id,
+                event_id,
+                record.action.clone(),
+                payload.clone(),
+                at.timestamp_millis(),
+                at.timestamp_millis(),
+                at.timestamp_millis()
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+    }
     Ok(())
+}
+
+fn webhook_params(hook: &Webhook) -> Vec<Value> {
+    params![
+        hook.id.clone(),
+        hook.org_id.clone(),
+        hook.url.clone(),
+        hook.description.clone(),
+        serde_json::json!(hook.events).to_string(),
+        hook.filter.clone(),
+        i64::from(hook.enabled),
+        hook.disabled_reason.clone(),
+        hook.secret.clone(),
+        hook.previous_secret.clone(),
+        hook.previous_secret_until.map(|at| at.timestamp_millis()),
+        hook.failures,
+        hook.failing_since.map(|at| at.timestamp_millis()),
+        hook.created_at.timestamp_millis(),
+        hook.updated_at.timestamp_millis(),
+        hook.created_by.clone(),
+    ]
 }
 
 /// Creates the package if needed, with its folded name and name grams.
@@ -1994,6 +2057,29 @@ impl MetaStore for TursoMeta {
             )
             .await?,
         );
+        secrets.extend(
+            self.read_all("SELECT id, org_id, secret, previous_secret FROM webhooks ORDER BY id", vec![], |row| {
+                let (id, org_id) = (rows::text(row, 0)?, rows::text(row, 1)?);
+                let mut sealed = vec![SealedSecret {
+                    kind: SealedKind::WebhookSecret,
+                    id: id.clone(),
+                    org_id: Some(org_id.clone()),
+                    value: rows::blob(row, 2)?,
+                }];
+                if let Ok(Value::Blob(previous)) = row.get_value(3) {
+                    sealed.push(SealedSecret {
+                        kind: SealedKind::WebhookPreviousSecret,
+                        id,
+                        org_id: Some(org_id),
+                        value: previous,
+                    });
+                }
+                Ok(sealed)
+            })
+            .await?
+            .into_iter()
+            .flatten(),
+        );
         if let Some(link) = self.cloud_link().await? {
             secrets.extend(link.sealed_secrets());
         }
@@ -2013,6 +2099,10 @@ impl MetaStore for TursoMeta {
             }
             SealedKind::CloudPrivateKey => {
                 "UPDATE cloud_link SET private_key = ? WHERE 'cloud_link' = ? AND private_key = ?"
+            }
+            SealedKind::WebhookSecret => "UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?",
+            SealedKind::WebhookPreviousSecret => {
+                "UPDATE webhooks SET previous_secret = ? WHERE id = ? AND previous_secret = ?"
             }
         };
         let changed =
@@ -2066,5 +2156,285 @@ impl MetaStore for TursoMeta {
         let tx = self.begin().await?;
         tx.execute("DELETE FROM leases WHERE name = ? AND holder = ?", params![name, holder]).await.map_err(db_err)?;
         tx.commit().await
+    }
+
+    async fn create_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<()> {
+        let sql = format!("INSERT INTO webhooks ({}) VALUES ({})", rows::WEBHOOK_COLS, placeholders(16));
+        self.audited(&sql, webhook_params(webhook), audit).await?;
+        Ok(())
+    }
+
+    async fn webhook(&self, org_id: &str, id: &str) -> Result<Option<Webhook>> {
+        let sql = format!("SELECT {} FROM webhooks WHERE org_id = ? AND id = ?", rows::WEBHOOK_COLS);
+        self.read_one(&sql, params![org_id, id], rows::webhook).await
+    }
+
+    async fn list_webhooks(&self, org_id: &str) -> Result<Vec<Webhook>> {
+        let sql = format!("SELECT {} FROM webhooks WHERE org_id = ? ORDER BY created_at, id", rows::WEBHOOK_COLS);
+        self.read_all(&sql, params![org_id], rows::webhook).await
+    }
+
+    async fn update_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<bool> {
+        let enabled = i64::from(webhook.enabled);
+        let changed = self
+            .audited(
+                "UPDATE webhooks SET url = ?, description = ?, events = ?, filter = ?, enabled = ?, disabled_reason = ?, \
+                 secret = ?, previous_secret = ?, previous_secret_until = ?, updated_at = ?, \
+                 failures = CASE WHEN enabled = 0 AND ? = 1 THEN 0 ELSE failures END, \
+                 failing_since = CASE WHEN enabled = 0 AND ? = 1 THEN NULL ELSE failing_since END \
+                 WHERE id = ?",
+                params![
+                    webhook.url.clone(),
+                    webhook.description.clone(),
+                    serde_json::json!(webhook.events).to_string(),
+                    webhook.filter.clone(),
+                    enabled,
+                    webhook.disabled_reason.clone(),
+                    webhook.secret.clone(),
+                    webhook.previous_secret.clone(),
+                    webhook.previous_secret_until.map(|at| at.timestamp_millis()),
+                    webhook.updated_at.timestamp_millis(),
+                    enabled,
+                    enabled,
+                    webhook.id.clone(),
+                ],
+                audit,
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
+    async fn delete_webhook(&self, id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited("DELETE FROM webhooks WHERE id = ?", params![id], audit).await? > 0)
+    }
+
+    async fn enqueue_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            &format!("INSERT INTO webhook_deliveries ({}) VALUES ({})", rows::DELIVERY_COLS, placeholders(11)),
+            params![
+                delivery.id.clone(),
+                delivery.webhook_id.clone(),
+                delivery.org_id.clone(),
+                delivery.event_id.clone(),
+                delivery.event_type.clone(),
+                delivery.payload.clone(),
+                delivery.state.as_str(),
+                delivery.attempts,
+                delivery.created_at.timestamp_millis(),
+                delivery.retry_from.timestamp_millis(),
+                delivery.next_attempt_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn webhook_delivery(&self, id: &str) -> Result<Option<WebhookDelivery>> {
+        let sql = format!("SELECT {} FROM webhook_deliveries WHERE id = ?", rows::DELIVERY_COLS);
+        self.read_one(&sql, params![id], rows::delivery).await
+    }
+
+    async fn claim_webhook_deliveries(
+        &self,
+        claim: &str,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: usize,
+    ) -> Result<Vec<WebhookDelivery>> {
+        let now_ms = now.timestamp_millis();
+        let due = "d.state = 'pending' AND d.next_attempt_at <= ? AND (d.claimed_until IS NULL OR d.claimed_until <= ?) \
+                   AND (d.event_type = 'ping' OR d.webhook_id IN (SELECT id FROM webhooks WHERE enabled = 1))";
+        // Look before taking the write lock, so an idle worker never takes it.
+        let ids = self
+            .read_all(
+                &format!("SELECT d.id FROM webhook_deliveries d WHERE {due} ORDER BY d.next_attempt_at, d.id LIMIT ?"),
+                params![now_ms, now_ms, limit as i64],
+                |row| rows::text(row, 0),
+            )
+            .await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The single writer cannot change between this re-check and the update.
+        let tx = self.begin().await?;
+        let mut params: Vec<Value> = ids.into_iter().map(Value::from).collect();
+        params.extend(params![now_ms, now_ms]);
+        let sql = format!(
+            "SELECT {} FROM webhook_deliveries d WHERE d.id IN ({}) AND {due} ORDER BY d.next_attempt_at, d.id",
+            rows::DELIVERY_COLS,
+            placeholders(params.len() - 2)
+        );
+        let claimed = query(&tx, &sql, params).await?.iter().map(rows::delivery).collect::<Result<Vec<_>>>()?;
+        if !claimed.is_empty() {
+            let mut params = params![claim, (now + lease).timestamp_millis()];
+            params.extend(claimed.iter().map(|d| Value::from(d.id.clone())));
+            tx.execute(
+                &format!(
+                    "UPDATE webhook_deliveries SET claim = ?, claimed_until = ? WHERE id IN ({})",
+                    placeholders(claimed.len())
+                ),
+                params,
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        tx.commit().await?;
+        Ok(claimed)
+    }
+
+    async fn record_webhook_attempt(&self, outcome: &AttemptOutcome) -> Result<AttemptRecorded> {
+        let attempt = &outcome.attempt;
+        let at = attempt.at.timestamp_millis();
+        let tx = self.begin().await?;
+        let held = query(
+            &tx,
+            "SELECT 1 FROM webhook_deliveries WHERE id = ? AND claim = ?",
+            params![attempt.delivery_id.clone(), outcome.claim.clone()],
+        )
+        .await?;
+        if held.is_empty() {
+            tx.commit().await?;
+            return Ok(AttemptRecorded::default());
+        }
+        let state = match (attempt.success, outcome.retry_at) {
+            (true, _) => DeliveryState::Succeeded,
+            (false, Some(_)) => DeliveryState::Pending,
+            (false, None) => DeliveryState::Failed,
+        };
+        tx.execute(
+            "UPDATE webhook_deliveries SET state = ?, attempts = attempts + 1, \
+             next_attempt_at = COALESCE(?, next_attempt_at), claim = NULL, claimed_until = NULL WHERE id = ?",
+            params![
+                state.as_str(),
+                outcome.retry_at.filter(|_| !attempt.success).map(|at| at.timestamp_millis()),
+                attempt.delivery_id.clone()
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            &format!("INSERT INTO webhook_attempts ({}) VALUES ({})", rows::ATTEMPT_COLS, placeholders(11)),
+            params![
+                attempt.id.clone(),
+                attempt.delivery_id.clone(),
+                attempt.webhook_id.clone(),
+                attempt.event_id.clone(),
+                attempt.event_type.clone(),
+                at,
+                attempt.status,
+                attempt.latency_ms,
+                i64::from(attempt.success),
+                attempt.error.clone(),
+                attempt.response.clone(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        let hook = attempt.webhook_id.clone();
+        tx.execute(
+            "DELETE FROM webhook_attempts WHERE webhook_id = ? AND id < \
+             (SELECT id FROM webhook_attempts WHERE webhook_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            params![hook.clone(), hook.clone(), outcome.keep_attempts.max(1) - 1],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM webhook_deliveries WHERE webhook_id = ? AND state != 'pending' \
+             AND NOT EXISTS (SELECT 1 FROM webhook_attempts a WHERE a.delivery_id = webhook_deliveries.id)",
+            params![hook.clone()],
+        )
+        .await
+        .map_err(db_err)?;
+        let mut disabled = false;
+        if attempt.success {
+            tx.execute("UPDATE webhooks SET failures = 0, failing_since = NULL WHERE id = ?", params![hook])
+                .await
+                .map_err(db_err)?;
+        } else {
+            tx.execute(
+                "UPDATE webhooks SET failures = failures + 1, failing_since = COALESCE(failing_since, ?) WHERE id = ?",
+                params![at, hook.clone()],
+            )
+            .await
+            .map_err(db_err)?;
+            let streak =
+                query(&tx, "SELECT enabled, failures, failing_since FROM webhooks WHERE id = ?", params![hook.clone()])
+                    .await?
+                    .into_iter()
+                    .next()
+                    .map(|row| Ok::<_, Error>((rows::int(&row, 0)? != 0, rows::int(&row, 1)?, rows::ts(&row, 2)?)))
+                    .transpose()?;
+            if let Some((true, failures, since)) = streak
+                && failures >= outcome.disable_after_failures
+                && since <= attempt.at - outcome.disable_after
+            {
+                tx.execute(
+                    "UPDATE webhooks SET enabled = 0, disabled_reason = 'failing', updated_at = ? WHERE id = ?",
+                    params![at, hook],
+                )
+                .await
+                .map_err(db_err)?;
+                let mut audit = outcome.disable_audit.clone();
+                audit.details["failures"] = serde_json::json!(failures);
+                audit.details["failing_since"] = serde_json::json!(since);
+                insert_audit(&tx, &audit).await?;
+                disabled = true;
+            }
+        }
+        tx.commit().await?;
+        Ok(AttemptRecorded { recorded: true, disabled })
+    }
+
+    async fn webhook_attempts(&self, webhook_id: &str, limit: usize) -> Result<Vec<WebhookAttempt>> {
+        let sql = format!(
+            "SELECT {} FROM webhook_attempts WHERE webhook_id = ? ORDER BY id DESC LIMIT ?",
+            rows::ATTEMPT_COLS
+        );
+        self.read_all(&sql, params![webhook_id, limit as i64], rows::attempt).await
+    }
+
+    async fn redeliver_webhook(&self, delivery_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let now = Utc::now().timestamp_millis();
+        let changed = self
+            .audited(
+                "UPDATE webhook_deliveries SET state = 'pending', retry_from = ?, next_attempt_at = ?, claim = NULL, \
+                 claimed_until = NULL WHERE id = ?",
+                params![now, now, delivery_id],
+                audit,
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
+    async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>> {
+        self.read_all(
+            "SELECT sink, chain, seq, hash, updated_at FROM audit_export_cursors WHERE sink = ? ORDER BY chain",
+            params![sink],
+            rows::audit_export_cursor,
+        )
+        .await
+    }
+
+    async fn advance_audit_export_cursor(&self, from: Option<i64>, to: &AuditExportCursor) -> Result<bool> {
+        let tx = self.begin().await?;
+        let (sink, chain, seq, hash, at) =
+            (to.sink.clone(), to.chain.clone(), to.seq, to.hash.clone(), to.updated_at.timestamp_millis());
+        let changed = match from {
+            None => tx.execute(
+                "INSERT INTO audit_export_cursors (sink, chain, seq, hash, updated_at) VALUES (?, ?, ?, ?, ?) \
+                 ON CONFLICT DO NOTHING",
+                params![sink, chain, seq, hash, at],
+            ),
+            Some(from) => tx.execute(
+                "UPDATE audit_export_cursors SET seq = ?, hash = ?, updated_at = ? WHERE sink = ? AND chain = ? AND seq = ?",
+                params![seq, hash, at, sink, chain, from],
+            ),
+        }
+        .await
+        .map_err(db_err)?;
+        tx.commit().await?;
+        Ok(changed > 0)
     }
 }

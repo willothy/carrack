@@ -13,6 +13,7 @@ import {
   ServerIcon,
   ShieldCheckIcon,
   UsersIcon,
+  WebhookIcon,
   WorkflowIcon,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -48,7 +49,7 @@ import { cn } from '@/lib/utils'
 import { GantryMark } from './brand'
 import { PackageSearch } from './search'
 
-type Features = { members: boolean; sso: boolean; trust: boolean }
+type Features = { members: boolean; sso: boolean; trust: boolean; webhooks: boolean }
 
 export function Shell({ features, onSignOut, children }: { features: Features; onSignOut: () => Promise<void>; children: ReactNode }) {
   const { org, isAdmin, credential } = useOrg()
@@ -61,6 +62,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
     { to: '/$org/members', label: 'Members', icon: UsersIcon, show: features.members },
     { to: '/$org/sso', label: 'Single sign-on', icon: ShieldCheckIcon, show: features.sso },
     { to: '/$org/trust', label: 'Trust policies', icon: WorkflowIcon, show: features.trust },
+    { to: '/$org/webhooks', label: 'Webhooks', icon: WebhookIcon, show: features.webhooks },
     { to: '/$org/gc', label: 'Garbage collection', icon: RecycleIcon, show: credential.instanceAdmin === true },
   ] as const
 

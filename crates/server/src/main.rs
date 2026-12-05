@@ -12,7 +12,7 @@ use gantry_core::audit::Actor;
 
 use gantry_server::cloud::{Credentials, stored_credentials};
 
-use crate::cli::{Cli, CloudCommand, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
+use crate::cli::{AuditCommand, Cli, CloudCommand, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -61,6 +61,31 @@ async fn main() -> anyhow::Result<()> {
                 anyhow::bail!("this server still authenticates with a client secret; start it once to roll to a key");
             };
             println!("{}", client_key.assertion(&link.client_id, &format!("{}/oauth/token", link.issuer))?);
+            Ok(())
+        }
+        Some(Command::Audit(AuditCommand::VerifyExport { path, json })) => {
+            let reports = gantry_server::audit_export::verify_export(&path)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+            }
+            for report in &reports {
+                let range = match (report.first_seq, report.last_seq) {
+                    (Some(first), Some(last)) => format!("events {first} to {last}"),
+                    _ => "no events".to_owned(),
+                };
+                let line = format!(
+                    "{}: {} events in {} objects ({range}), head {}",
+                    report.chain, report.events, report.files, report.head
+                );
+                match (&report.error, json) {
+                    (Some(error), _) => eprintln!("{line}\n  FAILED: {error}"),
+                    (None, false) => println!("{line}: verified"),
+                    (None, true) => {}
+                }
+            }
+            if reports.iter().any(|r| r.error.is_some()) {
+                anyhow::bail!("the export does not verify");
+            }
             Ok(())
         }
         Some(Command::Serve(args)) => serve::run(*args).await,

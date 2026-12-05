@@ -58,7 +58,7 @@ pub struct AuditRecord {
     pub user_agent: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuditEvent {
     pub seq: i64,
     pub id: String,
@@ -95,6 +95,17 @@ pub struct AuditQuery {
     pub until: Option<DateTime<Utc>>,
     pub limit: usize,
     pub ascending: bool,
+}
+
+/// How far an audit export sink has got in one chain: the last event it
+/// delivered. Chains are org ids, or `""` for the instance chain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AuditExportCursor {
+    pub sink: String,
+    pub chain: String,
+    pub seq: i64,
+    pub hash: String,
+    pub updated_at: DateTime<Utc>,
 }
 
 pub fn chain_hash(prev_hash: &str, id: &str, at: DateTime<Utc>, record: &AuditRecord) -> String {

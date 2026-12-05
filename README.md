@@ -247,6 +247,36 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
   -H "Authorization: Bearer $TOKEN"
 ```
 
+### Webhooks and audit export
+
+Org administrators point webhooks at their CI, chat, or security tools. Every delivery is a signed JSON `POST`,
+retried with growing waits for a day until the endpoint answers 2xx; an endpoint that keeps failing is turned off
+with an audit event. The dashboard has a Webhooks page with the delivery log, redelivery, and test pings.
+
+```sh
+# Publishes, deletes, yanks, and tags in the containers registry, and every token event. The answer holds the
+# signing secret, shown this once.
+curl -X POST https://registry.example.com/api/v1/orgs/acme/webhooks -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://ci.example.com/hooks/gantry","events":["version.*","tag.*","token.*"],"filter":"containers/*"}'
+```
+
+Each request carries `Gantry-Event`, `Gantry-Event-Id` (the audit event's id, the same on every retry, so drop
+duplicates by it), `Gantry-Delivery`, and `Gantry-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the
+HMAC-SHA256 of `<t>.<raw body>` keyed with the secret. Check it and reject a `t` older than a few minutes. After a
+rotation (`POST .../webhooks/{id}/secret`), requests carry a second `v1` from the old secret for 24 hours.
+
+For SIEMs, `GANTRY_AUDIT_EXPORT_BUCKET=true` streams every audit chain to the storage bucket as JSON lines under
+`audit/<chain>/<date>/<first seq>-<last seq>.jsonl`, and `GANTRY_AUDIT_EXPORT_URL` sends it to Splunk's HTTP Event
+Collector, Datadog's log intake, or any endpoint taking JSON lines (`GANTRY_AUDIT_EXPORT_FORMAT`). Records keep their
+`hash` and `prev_hash`; `gantry audit verify-export <dir>` verifies a downloaded copy offline:
+
+```sh
+aws s3 sync s3://acme-gantry/registry/audit ./audit && gantry audit verify-export ./audit
+```
+
+See [Webhooks](docs/architecture.md#webhooks) and [Audit export](docs/architecture.md#audit-export).
+
 ## Configuration
 
 Settings come from flags, environment variables (`GANTRY_*`), or a TOML file (`--config gantry.toml` or
@@ -316,6 +346,7 @@ cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, nod
 cargo build -p gantry-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
 cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
+cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, node, cargo, jq; ports 5211, 5212, 5215
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
 ```
 
@@ -351,7 +382,7 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
-invitations, single sign-on, and trust policies, with package search (press ⌘K), OCI image sizes and layers, retention
+invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, retention
 policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
 build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
 calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's
