@@ -22,6 +22,7 @@ import { Route as OrgIndexRouteImport } from './routes/$org.index'
 import { Route as OrgAuditRouteImport } from './routes/$org.audit'
 import { Route as OrgGcRouteImport } from './routes/$org.gc'
 import { Route as OrgMembersRouteImport } from './routes/$org.members'
+import { Route as OrgScimRouteImport } from './routes/$org.scim'
 import { Route as OrgSecurityRouteImport } from './routes/$org.security'
 import { Route as OrgSsoRouteImport } from './routes/$org.sso'
 import { Route as OrgTokensRouteImport } from './routes/$org.tokens'
@@ -104,6 +105,11 @@ const OrgGcRoute = OrgGcRouteImport.update({
 const OrgMembersRoute = OrgMembersRouteImport.update({
   id: '/members',
   path: '/members',
+  getParentRoute: () => OrgRoute,
+} as any)
+const OrgScimRoute = OrgScimRouteImport.update({
+  id: '/scim',
+  path: '/scim',
   getParentRoute: () => OrgRoute,
 } as any)
 const OrgSecurityRoute = OrgSecurityRouteImport.update({
@@ -212,6 +218,7 @@ export interface FileRoutesByFullPath {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/scim': typeof OrgScimRoute
   '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
@@ -241,6 +248,7 @@ export interface FileRoutesByTo {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/scim': typeof OrgScimRoute
   '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
@@ -275,6 +283,7 @@ export interface FileRoutesById {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/scim': typeof OrgScimRoute
   '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
@@ -310,6 +319,7 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/scim'
     | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
@@ -339,6 +349,7 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/scim'
     | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
@@ -372,6 +383,7 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/scim'
     | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
@@ -498,6 +510,13 @@ declare module '@tanstack/react-router' {
       path: '/members'
       fullPath: '/$org/members'
       preLoaderRoute: typeof OrgMembersRouteImport
+      parentRoute: typeof OrgRoute
+    }
+    '/$org/scim': {
+      id: '/$org/scim'
+      path: '/scim'
+      fullPath: '/$org/scim'
+      preLoaderRoute: typeof OrgScimRouteImport
       parentRoute: typeof OrgRoute
     }
     '/$org/security': {
@@ -633,6 +652,7 @@ interface OrgRouteChildren {
   OrgAuditRoute: typeof OrgAuditRoute
   OrgGcRoute: typeof OrgGcRoute
   OrgMembersRoute: typeof OrgMembersRoute
+  OrgScimRoute: typeof OrgScimRoute
   OrgSecurityRoute: typeof OrgSecurityRoute
   OrgSsoRoute: typeof OrgSsoRoute
   OrgTokensRoute: typeof OrgTokensRoute
@@ -648,6 +668,7 @@ const OrgRouteChildren: OrgRouteChildren = {
   OrgAuditRoute: OrgAuditRoute,
   OrgGcRoute: OrgGcRoute,
   OrgMembersRoute: OrgMembersRoute,
+  OrgScimRoute: OrgScimRoute,
   OrgSecurityRoute: OrgSecurityRoute,
   OrgSsoRoute: OrgSsoRoute,
   OrgTokensRoute: OrgTokensRoute,

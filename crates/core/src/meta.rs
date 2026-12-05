@@ -20,6 +20,7 @@ use crate::{
     model::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
     },
+    scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
     security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
@@ -149,7 +150,8 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn list_members(&self, org_id: &str) -> Result<Vec<(Membership, User)>>;
     /// Adds a member or changes their role.
     async fn set_membership(&self, org_id: &str, user_id: &str, role: Role, audit: &AuditRecord) -> Result<()>;
-    /// Removes a member and their team memberships in the org.
+    /// Removes a member, their team memberships and SCIM record in the org,
+    /// and revokes their tokens and sessions there (see "User lifecycle").
     async fn remove_membership(&self, org_id: &str, user_id: &str, audit: &AuditRecord) -> Result<bool>;
 
     async fn create_team(&self, team: &Team, audit: &AuditRecord) -> Result<()>;
@@ -345,6 +347,69 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn put_org_domains(&self, org_id: &str, domains: &[AutoJoinDomain], audit: &AuditRecord) -> Result<()>;
     /// Orgs that auto-join `domain` (lowercased), as `(org_id, role)`.
     async fn domain_orgs(&self, domain: &str) -> Result<Vec<(String, Role)>>;
+
+    // User lifecycle and SCIM. Suspending a member, removing one
+    // (`remove_membership`), suspending a user, or deleting one also revokes,
+    // in the same transaction, the API tokens and sessions bound to that user
+    // (in that org, or everywhere for a user), recording one `token.revoke`
+    // event per token in the token's chain with the caller's actor and the
+    // cause as `details.reason`. Org-owned tokens they created, trusted
+    // publishing tokens, and SCIM tokens are not bound to a user and stay.
+
+    /// Every user, by email then id.
+    async fn list_users(&self) -> Result<Vec<User>>;
+    /// Users with `email` (lowercased), each with the issuers of their
+    /// identities: none for a user provisioned by SCIM who has not signed in.
+    async fn users_by_email(&self, email: &str) -> Result<Vec<(User, Vec<String>)>>;
+    /// Gives an existing user another identity (a pending user's first
+    /// sign-in). Fails with `Error::Conflict` when the identity belongs to
+    /// someone.
+    async fn add_user_identity(&self, identity: &UserIdentity, audit: &AuditRecord) -> Result<()>;
+    /// In one transaction, folds a pending user (one with no identity, which
+    /// SCIM provisioned for one org) into `into`, then deletes it: each of
+    /// its memberships moves to `into` with its role, creation time, and
+    /// suspension, or, where `into` is already a member, leaves `into`'s
+    /// role and suspends it too if the pending membership was suspended. Its
+    /// SCIM records and team memberships move the same way. Records `audit`
+    /// once in the chain of each org the pending user belonged to. Returns
+    /// false for a missing pending user; fails with `Error::Conflict` for one
+    /// that has an identity.
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool>;
+    /// Suspends or reactivates a user everywhere; suspending revokes their
+    /// tokens and sessions. Returns false for a missing user; a user already
+    /// in that state is left alone, unaudited.
+    async fn set_user_suspended(&self, user_id: &str, suspended: bool, audit: &AuditRecord) -> Result<bool>;
+    /// Deletes a user with their identities, memberships (recording a
+    /// `member.remove` event in each org's chain), and team memberships, and
+    /// revokes their tokens and sessions. Returns false for a missing user.
+    async fn delete_user(&self, user_id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// Suspends or reactivates an org member, keeping their role and teams;
+    /// suspending revokes their tokens and sessions in the org. Returns false
+    /// for a missing member; a member already in that state is left alone,
+    /// unaudited.
+    async fn set_member_suspended(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        suspended: bool,
+        audit: &AuditRecord,
+    ) -> Result<bool>;
+    /// The org's members matching `filter`, oldest membership first.
+    async fn scim_members(&self, org_id: &str, filter: &ScimMemberFilter) -> Result<Vec<ScimMember>>;
+    /// In one transaction: inserts the user if asked, makes them a member
+    /// (suspended if asked), and stores their SCIM record. Fails with
+    /// `Error::Conflict`, changing nothing, when they are already a member or
+    /// another member has the user name.
+    async fn create_scim_member(&self, member: &NewScimMember, audit: &AuditRecord) -> Result<()>;
+    /// Creates or replaces a member's SCIM record. Fails with
+    /// `Error::Conflict` when another member has the user name, and
+    /// `Error::NotFound` when the user is not a member. Removing the member
+    /// deletes it.
+    async fn put_scim_user(&self, scim: &ScimUser, audit: &AuditRecord) -> Result<()>;
+    /// The org's teams that SCIM described, in any order.
+    async fn scim_groups(&self, org_id: &str) -> Result<Vec<ScimGroup>>;
+    /// Creates or replaces a team's SCIM record; deleting the team deletes it.
+    async fn put_scim_group(&self, group: &ScimGroup, audit: &AuditRecord) -> Result<()>;
 
     /// This server's Gantry Cloud registration, if it has one.
     async fn cloud_link(&self) -> Result<Option<CloudLink>>;

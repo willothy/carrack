@@ -12,7 +12,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_magic_link_limits.sql")),
     (3, include_str!("../migrations/0003_client_keys.sql")),
-    (4, include_str!("../migrations/0004_two_factor.sql")),
+    (5, include_str!("../migrations/0005_two_factor.sql")),
 ];
 
 pub fn db_err(err: sqlx::Error) -> Error {

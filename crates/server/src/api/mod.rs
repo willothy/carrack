@@ -14,12 +14,14 @@ mod orgs;
 mod packages;
 mod registries;
 mod retention;
+mod scim;
 mod sessions;
 mod signatures;
 mod sso;
 mod teams;
 mod tokens;
 mod trust_policies;
+mod users;
 mod webhooks;
 
 use std::sync::Arc;
@@ -55,6 +57,8 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(packages::routes())
         .merge(tokens::routes())
         .merge(members::routes())
+        .merge(users::routes())
+        .merge(scim::routes())
         .merge(invitations::routes())
         .merge(domains::routes())
         .merge(teams::routes())

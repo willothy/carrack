@@ -170,6 +170,7 @@ fn reject(surface: Surface, status: StatusCode, message: &str) -> Response {
         }
         Surface::Npm => NpmError::new(status, message).into_response(),
         Surface::Cargo => CargoError::new(status, message).into_response(),
+        Surface::Scim => crate::scim::ScimError::status(status, message).into_response(),
         _ => {
             let code = if status == StatusCode::TOO_MANY_REQUESTS { "rate_limited" } else { "timeout" };
             (status, Json(json!({ "error": { "code": code, "message": message } }))).into_response()

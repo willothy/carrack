@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { ChevronRightIcon, GlobeLockIcon, KeyRoundIcon, LogInIcon, ShieldCheckIcon } from 'lucide-react'
+import { ChevronRightIcon, GlobeLockIcon, KeyRoundIcon, LogInIcon, ShieldCheckIcon, UserCogIcon } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { toast } from 'sonner'
 import { InlineError, PageHeader, SkeletonRows } from '@/components/states'
@@ -30,6 +30,8 @@ function SecurityPage() {
   const cloud = mode !== 'self-hosted'
   const sso = useQuery({ ...queries.sso(scope), enabled: !cloud })
   const ssoConfigured = sso.data !== undefined
+  const scim = useQuery(queries.scim(scope))
+  const scimServed = !(scim.isError && isMissingEndpoint(scim.error))
   return (
     <>
       <PageHeader title="Security" description="How people sign in to this organization, and what they must have to get in." />
@@ -50,6 +52,15 @@ function SecurityPage() {
               badge={!cloud && !sso.isPending ? <Badge variant={ssoConfigured ? 'success' : 'secondary'}>{ssoConfigured ? 'Connected' : 'Not set up'}</Badge> : null}
               to="/$org/sso"
             />
+            {scimServed && (
+              <LinkRow
+                icon={<UserCogIcon />}
+                title="Provisioning"
+                detail="SCIM: your identity provider creates, updates, and suspends members and teams."
+                badge={scim.data ? <Badge variant={scim.data.token ? 'success' : 'secondary'}>{scim.data.token ? 'On' : 'Off'}</Badge> : null}
+                to="/$org/scim"
+              />
+            )}
           </div>
         </section>
         {cloud ? <SignInRules /> : <SelfHostedNote />}
@@ -58,7 +69,7 @@ function SecurityPage() {
   )
 }
 
-function LinkRow({ icon, title, detail, badge, to }: { icon: ReactNode; title: string; detail: string; badge?: ReactNode; to: '/$org/sso' }) {
+function LinkRow({ icon, title, detail, badge, to }: { icon: ReactNode; title: string; detail: string; badge?: ReactNode; to: '/$org/sso' | '/$org/scim' }) {
   const { org } = useOrg()
   return (
     <Link to={to} params={{ org: org.slug }} className="group flex items-center gap-3 border-b px-4 py-3 outline-offset-[-2px] transition-colors duration-150 last:border-b-0 hover:bg-muted/60">

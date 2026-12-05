@@ -190,6 +190,7 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
         name: Some("Ada".into()),
         created_at: now,
         last_login_at: Some(now),
+        suspended_at: None,
     };
     let identity = gantry_core::identity::UserIdentity {
         issuer: "https://idp.acme.dev".into(),

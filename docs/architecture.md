@@ -442,6 +442,96 @@ sequenceDiagram
 - `gantry-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
   the routes and provisioning.
 
+### User lifecycle
+
+Org administrators suspend, reactivate, and remove members; instance administrators suspend, reactivate, and delete
+accounts on the whole server (`/api/v1/users`). Every change takes effect at the caller's next request, because
+credentials are loaded from the metadata store on every request and never cached:
+
+| Action | Access | Credentials bound to the user | Audit (and webhooks) |
+| --- | --- | --- | --- |
+| Suspend a member | None in that org; role, teams, and SCIM record are kept | Their API tokens and sessions **in that org** are revoked | `member.suspend`, one `token.revoke` per token |
+| Reactivate a member | Role and teams back | Revoked tokens stay revoked | `member.reactivate` |
+| Remove a member | Membership, teams, and SCIM record deleted | Revoked in that org | `member.remove`, `token.revoke` |
+| Suspend an account | Refused everywhere, sign-in included | Every API token and session they hold is revoked | `user.suspend` (instance chain), `token.revoke` in each token's org |
+| Delete an account | Memberships, teams, identities deleted | Revoked | `user.delete`, `member.remove` in each org, `token.revoke` |
+
+- **What is revoked.** Only credentials bound to the user (`tokens.user_id`): their personal (user-bound) API tokens
+  and their sign-in sessions. A server-wide session from Gantry Cloud is kept when one membership is suspended (it
+  simply has no access to that org any more) and revoked when the account is. Protocol sessions (`gts_`) point at
+  the credential that minted them, so they die with it. Org-owned tokens (`"user_bound": false`) the person
+  created, trust policies they created, and the short-lived tokens trusted publishing mints for those policies keep
+  working: they belong to the org, not the person. Revocation happens in the same transaction as the suspension
+  (`MetaStore::set_member_suspended`, `set_user_suspended`, `delete_user`, `remove_membership`), with each
+  `token.revoke` event carrying the cause as `details.reason` and the administrator (or SCIM token) as the actor.
+- **Reactivation** restores the membership, not the tokens: the person signs in again and creates new ones.
+- **Sign-in** refuses a suspended account (`access_denied`, "this account is suspended"), and per-org SSO refuses a
+  member suspended in that org. `Gantry::user_access` treats a suspended membership as no role, and a suspended
+  user as unauthenticated.
+- An administrator cannot suspend themselves.
+
+### SCIM
+
+Each org can be provisioned by its identity provider over SCIM 2.0 (RFC 7643, RFC 7644) at `/scim/v2/{org}`:
+`Users` are members, `Groups` are teams, plus `ServiceProviderConfig`, `ResourceTypes`, and `Schemas`. Bulk,
+sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
+
+- **Token.** An org administrator creates the bearer token (`POST /api/v1/orgs/{org}/scim/token`, shown once); it is
+  a `TokenKind::Scim` row in `tokens`, hashed like every credential, refused everywhere but its org's SCIM endpoint,
+  and not listed with the org's tokens. Creating another revokes the previous one (`token.revoke`, reason
+  `scim.rotate`); `DELETE .../scim/token` turns provisioning off. `GET /api/v1/orgs/{org}/scim` gives the endpoint
+  URL, the token's creation and last use, and the newest change a SCIM token made (from the audit log). Events SCIM
+  causes name the token as the actor (`kind: token`, name `SCIM`) and carry `details.source: "scim"`.
+- **Users.** A member's SCIM record (`scim_users`) keeps what the client sent: `userName` (unique in the org,
+  ignoring case), `externalId`, and the rest of the resource (name, emails, title, phone numbers, the enterprise
+  extension's department, manager, employee number, and so on), minus `password`, which is never stored. `active`
+  is the membership's suspension, so deactivating a user in the IdP suspends them here at once (above). `groups` is
+  read-only. Members added another way appear too, with their email as `userName`. DELETE removes the member.
+- **Creating a user** adds an existing person when their email is already known through an issuer the org trusts
+  (`scim::trusted_issuers`: the org's own SSO issuer, or Gantry Cloud in cloud mode). Otherwise it provisions a
+  *pending* user with no identity, shown as Pending in the dashboard. A pending user belongs to the org that
+  provisioned it and to no other: another org's SCIM provisioning the same email gets its own pending user, an
+  administrator cannot add another org's pending user to their org (409 until the person signs in), and only the
+  owning org's SCIM changes its email and name (which follow SCIM until the person signs in). So no org can change
+  an email another org's pending membership waits on.
+- **Claiming.** A sign-in with a verified email claims the pending users it may (`provision::pending`, the one
+  place SSO enforcement must gate): through an org's own connection only that org's, since its IdP asserts email
+  for that org alone; through Gantry Cloud (trusted to assert email for every org, as for invitations) every
+  org's. A first sign-in becomes the oldest of them (`user.link`, in that org's chain), so that member keeps their
+  user id; every other is merged into the person (`MetaStore::merge_pending_user`, one transaction, `user.claim`
+  in the provisioning org's chain): each membership moves with its role, suspension, team memberships, and SCIM
+  record, and where the person is already a member they keep their role and take the suspension. Later sign-ins
+  claim pending users provisioned since. Each SCIM record has its own `id`, the resource id the org's client was
+  given (the pending user's id), which survives the merge, so every client keeps addressing the member, and group
+  members, by the id it knows. An identity from another org's IdP never claims a pending user or is linked by
+  email, since that org's administrators control what email it asserts.
+- **Groups.** POST creates a team with no grants (an administrator grants it access), its slug made from
+  `displayName` (unique in the org, ignoring case: a clash is a 409). Members are added with the `scim` team
+  source, which sign-ins never remove; replacing a group's members (PUT with members, PATCH `replace`) makes the
+  team hold exactly those. `externalId` is kept in `scim_groups`.
+- **Filters** parse the whole grammar (`eq ne co sw ew gt ge lt le pr`, `and or not`, parentheses, value paths
+  like `emails[type eq "work"]`, URN-qualified attributes). Top-level `userName`, `externalId`, and `id` equality
+  is looked up in the store (`MetaStore::scim_members`); everything else is evaluated against each resource.
+  Strings compare ignoring case except `id`, `externalId`, and member ids. Lists page with `startIndex` and
+  `count` (default 100, at most 200) and honor `attributes` and `excludedAttributes`.
+- **PATCH** is applied to the resource's JSON, then validated like a PUT, so both write paths check the same rules.
+  It takes what Okta and Entra ID send: op names in any case, `replace` without a path (including dotted and
+  URN-qualified keys), `"active": "False"` as a string, `add`/`replace` of `emails[type eq "work"].value` on a
+  user without one (which creates it), `remove` of `members[value eq "…"]` or of `members` with a value list.
+  Replacing a complex attribute merges its sub-attributes (RFC 7644 3.5.2.3). The payloads are fixtures in
+  `crates/server/tests/fixtures/scim`.
+- **Errors** are SCIM's (`urn:ietf:params:scim:api:messages:2.0:Error`, `status` as a string): 401 with
+  `WWW-Authenticate: Bearer` for a missing or wrong token (including another org's), 404 for unknown resources, 409
+  `uniqueness`, and 400 with `invalidFilter`, `invalidSyntax` (no JSON, a missing schema), `invalidValue`,
+  `invalidPath`, `noTarget`, or `mutability`. Requests and responses are `application/scim+json` (plain JSON is
+  accepted).
+- **Cloud mode.** IdPs use Gantry Cloud's endpoint, `{cloud}/scim/v2/{server client id}/{org}`, which is what
+  `GET .../scim` reports. The cloud relays each request unchanged to that server's `/scim/v2/{org}` (tenant
+  servers through the outbound policy) and the answer back, so the server checks the token and applies the change
+  before the IdP hears back; resource locations name the cloud URL. The cloud keeps no SCIM state and creates no
+  accounts: a provisioned person gets a cloud account at their own first sign-in, under the cloud's normal sign-up
+  rules, which then claims every org's pending server user for their email.
+
 ### Trusted publishing
 
 A **trust policy** says which CI workloads may publish: an issuer, an audience (the public URL unless set), and
@@ -622,7 +712,7 @@ optional glob over `<registry>/<package>` that package events must match, and an
 | `version.publish`, `version.delete`, `version.yank`, `version.unyank` | Publishes (OCI pushes with their tag in `data.tag`), deletes (API, npm unpublish, retention), cargo yanks |
 | `tag.set`, `tag.delete`, `package.delete` | npm dist-tags, OCI tag deletes, package deletes |
 | `token.create`, `token.revoke`, `token.exchange` | API tokens and trusted publishing exchanges |
-| `member.add`, `member.update`, `member.remove` | Membership changes, including sign-ins that add members |
+| `member.add`, `member.update`, `member.remove`, `member.suspend`, `member.reactivate` | Membership changes, including sign-ins and SCIM |
 | `sso.update`, `sso.delete` | The org's SSO connection |
 
 A subscription names event types or a prefix ending in `*` (`token.*`; `*` for all). The filter narrows only
@@ -1022,7 +1112,9 @@ it (and `/auth`) cross-origin.
   `/versions`, `/versions/{version}`, `/tags`
 - `GET /orgs/{org}/packages?q=`: search across every registry of the org the caller can read
 - `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
-- `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
+- `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`, `POST .../{user_id}/suspend`, `POST .../{user_id}/reactivate`
+- `GET /orgs/{org}/scim`, `POST|DELETE /orgs/{org}/scim/token` (org administrators)
+- `GET /users`, `GET|DELETE /users/{id}`, `POST /users/{id}/suspend`, `POST /users/{id}/reactivate` (instance administrators)
 - `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
   `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
 - `GET|PUT|DELETE /orgs/{org}/sso` (`PUT` is refused in cloud mode)
@@ -1152,6 +1244,11 @@ flowchart TD
   later event types are included), the filter, the secret shown once with a verification snippet, rotation with
   or without overlap, test pings, enable and disable, and the delivery log (refreshed every 5 seconds) with
   redelivery.
+- Org admins suspend, reactivate, and remove members from the member list (each behind a confirmation that says
+  what happens to their tokens), which shows Active, Suspended, Pending (provisioned, not signed in), Account
+  suspended, and SCIM badges; instance administrators also suspend, reactivate, or delete the account there.
+  Provisioning (`/$org/scim`) shows the SCIM base URL, creates and rotates the token (shown once), turns SCIM off,
+  and shows the last change the IdP made.
 - Org admins edit an OCI registry's signature policy under its Signatures tab: the mode (off, audit, enforce), the
   repository glob, public keys (several, for rotation), keyless identities (issuer and an exact or regex subject),
   and an optional private trusted root, next to the violations under the current revision (refreshed every 10
@@ -1181,4 +1278,5 @@ flowchart TD
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo
 7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
-   target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; then SCIM, SAML
+   target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; SCIM and user
+   lifecycle; then SAML

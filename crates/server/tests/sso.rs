@@ -307,7 +307,11 @@ impl Harness {
     }
 
     fn login_url(&self, challenge: &str) -> String {
-        let mut url = Url::parse(&format!("{}/auth/acme/login", self.base)).unwrap();
+        self.login_url_for("acme", challenge)
+    }
+
+    fn login_url_for(&self, org: &str, challenge: &str) -> String {
+        let mut url = Url::parse(&format!("{}/auth/{org}/login", self.base)).unwrap();
         url.query_pairs_mut()
             .append_pair("redirect_uri", &format!("{DASHBOARD}/auth/callback"))
             .append_pair("state", "dashboard-state")
@@ -336,7 +340,13 @@ impl Harness {
 
     /// Signs in through the dashboard flow and returns the session token.
     async fn sign_in(&self) -> (String, Value) {
-        let (landing, verifier) = self.sign_in_redirect().await;
+        self.sign_in_through("acme").await
+    }
+
+    /// Signs in through `org`'s connection.
+    async fn sign_in_through(&self, org: &str) -> (String, Value) {
+        let (verifier, challenge) = verifier_and_challenge();
+        let landing = self.follow_to_dashboard(self.login_url_for(org, &challenge)).await;
         let params = params(&landing);
         assert_eq!(params.get("state").map(String::as_str), Some("dashboard-state"));
         let code = params.get("code").unwrap_or_else(|| panic!("sign-in failed: {params:?}"));
@@ -574,14 +584,180 @@ async fn members_publish_with_sessions_and_user_bound_tokens() {
     assert_eq!(h.npm_publish(&session, "gantry-hello", "1.0.2").await, StatusCode::FORBIDDEN);
 
     let membership = format!("/api/v1/orgs/acme/members/{user_id}");
-    assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
-    let (status, _) = h.api(Method::GET, "/api/v1/orgs/acme/registries", &bound, None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "former members' tokens lose the org");
     let (status, _) = h.api(Method::PUT, &membership, &h.admin, Some(json!({ "role": "admin" }))).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) =
         h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/gantry-hello", &bound, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "an admin owner lifts the cap to the token's own grants");
+    assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
+    let (status, _) = h.api(Method::GET, "/api/v1/orgs/acme/registries", &bound, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "removing a member revokes their tokens");
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &session, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn scim_users_are_claimed_at_sign_in_and_suspension_refuses_it() {
+    let h = start().await;
+    let (_, created) = h.api(Method::POST, "/api/v1/orgs/acme/scim/token", &h.admin, None).await;
+    let scim = created["secret"].as_str().unwrap().to_owned();
+    let scim_request = |method: Method, path: String, body: Option<Value>| {
+        let mut request = h.http.request(method, format!("{}/scim/v2/acme{path}", h.base)).bearer_auth(&scim);
+        if let Some(body) = body {
+            request = request.header(header::CONTENT_TYPE, "application/scim+json").body(body.to_string());
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let user = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "ada@acme.dev", "externalId": "okta-ada" });
+    let (status, provisioned) = scim_request(Method::POST, "/Users".into(), Some(user.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{provisioned}");
+    let id = provisioned["id"].as_str().unwrap().to_owned();
+
+    let (session, signed_in) = h.sign_in().await;
+    assert_eq!(signed_in["id"], id.as_str(), "the first sign-in claims the pending user");
+    let (_, members) = h.api(Method::GET, "/api/v1/orgs/acme/members", &h.admin, None).await;
+    assert_eq!((members[0]["pending"].clone(), members[0]["user"]["name"].clone()), (json!(false), json!("Ada")));
+    let events = h.audit_actions().await;
+    let link = events.iter().find(|e| e["action"] == "user.link").expect("a user.link event");
+    assert_eq!((link["target"].clone(), link["actor"]["kind"].clone()), (json!(id), json!("user")));
+
+    let deactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "replace", "value": { "active": false } }] });
+    let (status, _) = scim_request(Method::PATCH, format!("/Users/{id}"), Some(deactivate)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &session, None).await.0, StatusCode::UNAUTHORIZED);
+    let (landing, _) = h.sign_in_redirect().await;
+    let refused = params(&landing);
+    assert_eq!(refused.get("error").map(String::as_str), Some("access_denied"), "{refused:?}");
+    assert!(refused["error_description"].contains("suspended"), "{refused:?}");
+
+    let reactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "Replace", "path": "active", "value": "True" }] });
+    assert_eq!(scim_request(Method::PATCH, format!("/Users/{id}"), Some(reactivate)).await.0, StatusCode::OK);
+    h.sign_in().await;
+    assert_eq!(h.api(Method::POST, &format!("/api/v1/users/{id}/suspend"), &h.admin, None).await.0, StatusCode::OK);
+    let (landing, _) = h.sign_in_redirect().await;
+    assert!(params(&landing)["error_description"].contains("account is suspended"));
+    assert_eq!(h.api(Method::POST, &format!("/api/v1/users/{id}/reactivate"), &h.admin, None).await.0, StatusCode::OK);
+
+    assert_eq!(scim_request(Method::DELETE, format!("/Users/{id}"), None).await.0, StatusCode::NO_CONTENT);
+    let (status, again) = scim_request(Method::POST, "/Users".into(), Some(user)).await;
+    assert_eq!(status, StatusCode::CREATED, "{again}");
+    assert_eq!(again["id"], id.as_str(), "a known user signed in through the org's IdP is added, not duplicated");
+}
+
+#[tokio::test]
+async fn pending_users_belong_to_the_org_that_provisioned_them() {
+    let h = start().await;
+    assert_eq!(
+        h.api(Method::POST, "/api/v1/orgs", &h.admin, Some(json!({ "slug": "beta" }))).await.0,
+        StatusCode::CREATED
+    );
+    let sso = json!({
+        "issuer": h.idp.issuer(),
+        "client_id": CLIENT_ID,
+        "client_secret": CLIENT_SECRET,
+        "allowed_domains": ["acme.dev", "evil.test"],
+    });
+    assert_eq!(h.api(Method::PUT, "/api/v1/orgs/beta/sso", &h.admin, Some(sso)).await.0, StatusCode::OK);
+    let mut tokens = HashMap::new();
+    for org in ["acme", "beta"] {
+        let (_, created) = h.api(Method::POST, &format!("/api/v1/orgs/{org}/scim/token"), &h.admin, None).await;
+        tokens.insert(org, created["secret"].as_str().unwrap().to_owned());
+    }
+    let scim = |org: &'static str, method: Method, path: String, body: Option<Value>| {
+        let mut request = h.http.request(method, format!("{}/scim/v2/{org}{path}", h.base)).bearer_auth(&tokens[org]);
+        if let Some(body) = body {
+            request = request.header(header::CONTENT_TYPE, "application/scim+json").body(body.to_string());
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let user = |name: &str| json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": name });
+    let provision = |name: &'static str| {
+        let scim = &scim;
+        async move {
+            let mut ids = HashMap::new();
+            for org in ["acme", "beta"] {
+                let (status, created) = scim(org, Method::POST, "/Users".into(), Some(user(name))).await;
+                assert_eq!(status, StatusCode::CREATED, "{created}");
+                ids.insert(org, created["id"].as_str().unwrap().to_owned());
+            }
+            assert_ne!(ids["acme"], ids["beta"], "each org provisions its own pending user");
+            ids
+        }
+    };
+
+    // beta tries to take over acme's pending user, then points its own at the attacker.
+    let ada = provision("ada@acme.dev").await;
+    let adopt = format!("/api/v1/orgs/beta/members/{}", ada["acme"]);
+    let (status, body) = h.api(Method::PUT, &adopt, &h.admin, Some(json!({ "role": "member" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "another org's pending user cannot be added: {body}");
+    let (status, _) =
+        scim("beta", Method::PUT, format!("/Users/{}", ada["acme"]), Some(user("mallory@evil.test"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) =
+        scim("beta", Method::PUT, format!("/Users/{}", ada["beta"]), Some(user("mallory@evil.test"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, members) = h.api(Method::GET, "/api/v1/orgs/acme/members", &h.admin, None).await;
+    assert_eq!(
+        (members[0]["user"]["email"].clone(), members[0]["pending"].clone()),
+        (json!("ada@acme.dev"), json!(true))
+    );
+    h.idp.set(|s| s.user = json!({ "sub": "mallory", "email": "mallory@evil.test", "email_verified": true }));
+    let (mallory, claimed) = h.sign_in_through("beta").await;
+    assert_eq!(claimed["id"], ada["beta"].as_str());
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &mallory, None).await;
+    assert_eq!(me["memberships"].as_array().unwrap().len(), 1);
+    assert_eq!(h.api(Method::GET, "/api/v1/orgs/acme", &mallory, None).await.0, StatusCode::NOT_FOUND);
+    h.idp.set(|s| s.user = json!({ "sub": "ada", "email": "ada@acme.dev", "email_verified": true, "groups": [] }));
+    let (_, signed_in) = h.sign_in().await;
+    assert_eq!(signed_in["id"], ada["acme"].as_str(), "ada still claims acme's pending user");
+
+    // Both orgs provision grace; each org's connection claims only its own.
+    let grace = provision("grace@acme.dev").await;
+    let promote = format!("/api/v1/orgs/acme/members/{}", grace["acme"]);
+    assert_eq!(h.api(Method::PUT, &promote, &h.admin, Some(json!({ "role": "admin" }))).await.0, StatusCode::OK);
+    let group = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Readers", "members": [{ "value": grace["beta"] }] });
+    let (status, readers) = scim("beta", Method::POST, "/Groups".into(), Some(group)).await;
+    assert_eq!(status, StatusCode::CREATED, "{readers}");
+    h.idp.set(|s| s.user = json!({ "sub": "grace", "email": "grace@acme.dev", "email_verified": true, "groups": [] }));
+    let (session, person) = h.sign_in().await;
+    assert_eq!(person["id"], grace["acme"].as_str());
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["memberships"].as_array().unwrap().len(), 1, "acme's IdP vouches for grace in acme only");
+    let (_, beta) = h.api(Method::GET, "/api/v1/orgs/beta/members", &h.admin, None).await;
+    let pending = beta.as_array().unwrap().iter().find(|m| m["user"]["email"] == "grace@acme.dev").unwrap();
+    assert_eq!(
+        (pending["user"]["id"].as_str(), pending["pending"].clone()),
+        (Some(grace["beta"].as_str()), json!(true))
+    );
+
+    let (session, again) = h.sign_in_through("beta").await;
+    assert_eq!(again["id"], grace["acme"].as_str(), "beta's pending user merges into grace");
+    let (_, me) = h.api(Method::GET, "/api/v1/me", &session, None).await;
+    let mut roles: Vec<_> = me["memberships"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    roles.sort();
+    assert_eq!(roles, ["admin", "member"], "each org keeps its role");
+    let (_, team) = h.api(Method::GET, "/api/v1/orgs/beta/teams/readers", &h.admin, None).await;
+    assert_eq!(team["members"][0]["id"], grace["acme"].as_str());
+    let (status, resource) = scim("beta", Method::GET, format!("/Users/{}", grace["beta"]), None).await;
+    assert_eq!(
+        (status, resource["id"].as_str()),
+        (StatusCode::OK, Some(grace["beta"].as_str())),
+        "beta's client keeps its id"
+    );
+    let (_, group) = scim("beta", Method::GET, format!("/Groups/{}", readers["id"].as_str().unwrap()), None).await;
+    assert_eq!(group["members"][0]["value"], grace["beta"].as_str());
+    let (_, events) = h.api(Method::GET, "/api/v1/orgs/beta/audit?limit=1000", &h.admin, None).await;
+    let claim =
+        events.as_array().unwrap().iter().find(|e| e["action"] == "user.claim").expect("a user.claim event in beta");
+    assert_eq!(
+        (claim["target"].as_str(), claim["details"]["pending_user"].as_str()),
+        (Some(grace["acme"].as_str()), Some(grace["beta"].as_str()))
+    );
 }
 
 #[tokio::test]

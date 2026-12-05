@@ -30,6 +30,7 @@ mod mail;
 mod oauth;
 mod pages;
 mod reseal;
+mod scim;
 mod two_factor;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -175,6 +176,7 @@ impl Cloud {
             .merge(oauth::router())
             .merge(login::router())
             .merge(account::router())
+            .merge(scim::router())
             .with_state(self.clone())
             .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
                 tracing::debug_span!("request", method = %request.method(), path = request.uri().path())

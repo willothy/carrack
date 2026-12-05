@@ -39,7 +39,9 @@ async fn list(
     Ok(Json(
         tokens
             .into_iter()
-            .filter(|t| t.kind != TokenKind::Session && (admin || t.user_id.as_deref() == user_id))
+            .filter(|t| {
+                !matches!(t.kind, TokenKind::Session | TokenKind::Scim) && (admin || t.user_id.as_deref() == user_id)
+            })
             .collect(),
     ))
 }

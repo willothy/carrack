@@ -221,7 +221,7 @@ impl Gantry {
     /// already proven by a signed protocol session.
     async fn load_credential(&self, id: &str, secret: Option<(&str, bool)>, ip: Option<IpAddr>) -> Result<Principal> {
         let (mut token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
-        if token.kind == TokenKind::Setup {
+        if matches!(token.kind, TokenKind::Setup | TokenKind::Scim) {
             return Err(Error::Unauthenticated);
         }
         if let Some((secret, session)) = secret
@@ -258,7 +258,13 @@ impl Gantry {
             (Some(user_id), Some(org_id)) => Some(self.user_access(org_id, user_id).await?),
             (Some(user_id), None) if token.kind == TokenKind::Session => {
                 let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
+                if user.suspended_at.is_some() {
+                    return Err(Error::Unauthenticated);
+                }
                 for membership in self.meta.user_memberships(user_id).await? {
+                    if membership.suspended_at.is_some() {
+                        continue;
+                    }
                     let access = self.user_access(&membership.org_id, user_id).await?;
                     orgs.insert(membership.org_id, access);
                 }
@@ -269,10 +275,15 @@ impl Gantry {
         Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
     }
 
-    /// What a user may do in an org right now, from their role and teams.
+    /// What a user may do in an org right now, from their role and teams. A
+    /// suspended user is refused outright; a member suspended in the org has
+    /// no role there.
     pub async fn user_access(&self, org_id: &str, user_id: &str) -> Result<UserAccess> {
         let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
-        let role = self.meta.membership(org_id, user_id).await?.map(|m| m.role);
+        if user.suspended_at.is_some() {
+            return Err(Error::Unauthenticated);
+        }
+        let role = self.meta.membership(org_id, user_id).await?.filter(|m| m.suspended_at.is_none()).map(|m| m.role);
         let grants = match role {
             Some(_) => {
                 self.meta.user_teams(org_id, user_id).await?.into_iter().flat_map(|(team, _)| team.grants).collect()
