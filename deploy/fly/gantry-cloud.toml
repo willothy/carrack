@@ -1,0 +1,43 @@
+# Gantry Cloud on Fly.io. Its state is in Postgres, so it keeps no volume and may run on several machines.
+# See deploy/fly/README.md for the secrets it needs, then
+#   fly deploy -c deploy/fly/gantry-cloud.toml
+
+app = "gantry-cloud"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 40
+
+[build]
+  image = "ghcr.io/willothy/gantry-cloud:latest"
+
+[env]
+  GANTRY_CLOUD_LISTEN = "0.0.0.0:8080"
+  # Also the OIDC issuer registry servers trust: set it to the final domain before servers register.
+  GANTRY_CLOUD_PUBLIC_URL = "https://gantry-cloud.fly.dev"
+  GANTRY_TRUST_PROXY_HEADERS = "true"
+  GANTRY_LOG_JSON = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Sign-in and token exchanges should not wait for a cold start.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 400
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"
