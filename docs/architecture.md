@@ -1138,9 +1138,11 @@ never be used again while other files of its version can. So **each file is a ve
   uploaded to a release that already has files refers to the oldest of them as its `subject`, so retention
   (which keeps a version's referrers with it) keeps or deletes a release whole and `keep_latest` counts releases.
   The cost: deleting a release's first file alone keeps its blob for as long as the release's later files exist.
-- **Uploads** are checked before any bytes are read (names, PEP 440 version, filename against project and version,
-  permission, filename reuse), streamed to storage with `sha256_digest` checked before the blob becomes visible,
-  and for wheels the METADATA is read with ranged reads of the stored zip (its end, central directory, then the one
+- **Uploads** are refused before the form is read without a token; the grant is checked when `name` arrives, the
+  other fields are capped (256, 2 MiB in all), and before the file's bytes are read Carrack checks the name, the
+  PEP 440 version, the filename against project and version (PEP 625 for sdists), and filename reuse. The file is
+  streamed to storage with `sha256_digest` checked before the blob becomes visible (or after, when the form sends it
+  later), and for wheels the METADATA is read with ranged reads of the stored zip (its end, central directory, then the one
   entry), checked against the project and version, and stored as a blob the version references for PEP 658.
 - **Pages** are built from the versions on each read, in HTML or JSON by `Accept`, with yanks (PEP 592), metadata
   hashes (PEP 658 and 714), sizes, upload times, and versions (PEP 700).
@@ -1182,8 +1184,8 @@ What a cache keeps falls in two kinds:
 | cargo index file | served | `GET` with `If-None-Match` |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
 | PyPI project page | served | `GET` (JSON) with `If-None-Match` |
-| PyPI file | served forever | fetched from the URL the page names, verified against its `sha256`, cached |
-| PyPI `.metadata` | served | `GET` with `If-None-Match`, verified against the page's `core-metadata` hash |
+| PyPI file | served forever | fetched from the URL the page names, verified against its `sha256` and `size`, cached |
+| PyPI `.metadata` | served forever | fetched once (when the page lists its SHA-256), verified against it, cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.

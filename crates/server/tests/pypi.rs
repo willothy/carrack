@@ -341,7 +341,9 @@ async fn upload_index_download_yank_delete_and_permissions() {
     let (status, body) = server.upload("py", Some(&writer), &fields, "demo_pkg-1.0.tar.gz", sdist).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("has already been used"), "{body}");
-    let (status, body) = server.upload("py", Some(&writer), &fields, "demo_pkg-1.0.zip", b"zip".to_vec()).await;
+    let (_, rebuilt, _) = wheel("demo-pkg", "1.0", None);
+    let build = "demo_pkg-1.0-1-py3-none-any.whl";
+    let (status, body) = server.upload("py", Some(&writer), &fields, build, rebuilt).await;
     assert_eq!(status, StatusCode::OK, "another filename of a deleted release is fine: {body}");
 
     // The management API lists each file as a version and sizes it with its METADATA.
@@ -419,4 +421,86 @@ async fn retention_keeps_and_deletes_whole_releases() {
         .upload("py", Some(&writer), &[("name", "demo"), ("version", "1.0")], "demo-1.0.tar.gz", b"1.0".to_vec())
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "retention leaves tombstones: {body}");
+}
+
+/// The upload form is bounded and checked as it arrives: anonymous callers
+/// are refused before it is read, the grant as soon as the name arrives,
+/// and the fields besides the file are capped in number and total size.
+#[tokio::test]
+async fn uploads_are_bounded_and_checked_early() {
+    let server = start().await;
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "py", "format": "pypi" })).await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let reader = server.token(json!(["read"])).await;
+    let post = |token: Option<&str>, form: Form| {
+        let request = server.http.post(server.url("py/legacy/")).multipart(form);
+        let request = match token {
+            Some(token) => request.basic_auth("__token__", Some(token)),
+            None => request,
+        };
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.text().await.unwrap())
+        }
+    };
+    let big = "x".repeat(900 << 10);
+
+    let (status, _) = post(None, Form::new().text("name", "demo").text("description", big.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let form = Form::new().text("name", "demo").text("description", "y".repeat(3 << 20));
+    let (status, body) = post(Some(&reader), form).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the grant is checked before the next field is read: {body}");
+
+    let mut many = Form::new().text("name", "demo");
+    for i in 0..256 {
+        many = many.text("classifiers", format!("Topic :: {i}"));
+    }
+    let (status, body) = post(Some(&writer), many).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("at most 256 form fields"), "{body}");
+    let heavy = Form::new().text("name", "demo").text("a", big.clone()).text("b", big.clone()).text("c", big);
+    let (status, body) = post(Some(&writer), heavy).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("2 MiB in all"), "{body}");
+
+    // sha256_digest is checked wherever it is in the form.
+    let (name, file, _) = wheel("demo", "1.0", None);
+    let late = Form::new()
+        .text("name", "demo")
+        .text("version", "1.0")
+        .part("content", Part::bytes(file.clone()).file_name(name.clone()))
+        .text("sha256_digest", "0".repeat(64));
+    let (status, body) = post(Some(&writer), late).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("not the sha256_digest"), "{body}");
+    assert_eq!(server.get("py/simple/demo/", Some(&writer), None).await.status(), StatusCode::NOT_FOUND);
+    let digest = sha256(&file);
+    let late = Form::new()
+        .text("name", "demo")
+        .text("version", "1.0")
+        .part("content", Part::bytes(file).file_name(name))
+        .text("sha256_digest", digest);
+    assert_eq!(post(Some(&writer), late).await.0, StatusCode::OK);
+
+    // New sdists need PEP 625 names.
+    for filename in ["Demo-1.0.0.tar.gz", "demo-1.0.0.zip", "demo-01.0.0.tar.gz"] {
+        let (status, body) = server
+            .upload("py", Some(&writer), &[("name", "Demo"), ("version", "1.0.0")], filename, b"x".to_vec())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filename}: {body}");
+        assert!(body.contains("demo-1.0.0.tar.gz (PEP 625"), "{filename}: {body}");
+    }
+    let (status, body) = server
+        .upload("py", Some(&writer), &[("name", "Demo"), ("version", "1.0.0")], "demo-1.0.0.tar.gz", b"x".to_vec())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Names in paths are only project names.
+    for path in ["py/simple/%252e%252e%2F/", "py/files/%252e%252e%2F/x.whl", "py/simple/..%2F..%2Fapi/"] {
+        assert_eq!(server.get(path, Some(&writer), None).await.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let yank = server.http.post(server.url("py/projects/demo/1.0/yank")).basic_auth("__token__", Some(&writer));
+    let long = json!({ "reason": "r".repeat(1001) }).to_string();
+    assert_eq!(yank.body(long).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
 }

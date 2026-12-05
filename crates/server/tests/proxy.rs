@@ -664,6 +664,7 @@ async fn pypi_pull_through() {
     let fake = Fake::start(None).await;
     let good = b"a wheel".as_slice();
     let metadata = b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n".as_slice();
+    let huge = vec![b'x'; (16 << 20) + 1];
     let page = json!({
         "meta": { "api-version": "1.1" },
         "name": "demo",
@@ -683,6 +684,30 @@ async fn pypi_pull_through() {
                 "hashes": { "sha256": &sha256(b"what the index promised")[7..] },
                 "yanked": "bad release",
             },
+            {
+                "filename": "demo-1.2-py3-none-any.whl",
+                "url": "/files/demo-1.2-py3-none-any.whl",
+                "hashes": { "sha256": &sha256(good)[7..] },
+                "core-metadata": true,
+            },
+            {
+                "filename": "demo-1.3-py3-none-any.whl",
+                "url": "/files/demo-1.3-py3-none-any.whl",
+                "hashes": { "sha256": &sha256(good)[7..] },
+                "core-metadata": { "sha256": &sha256(b"other metadata")[7..] },
+            },
+            {
+                "filename": "demo-1.4.tar.gz",
+                "url": "/files/demo-1.4.tar.gz",
+                "hashes": { "sha256": &sha256(good)[7..] },
+                "size": 3,
+            },
+            {
+                "filename": "demo-1.5-py3-none-any.whl",
+                "url": "/files/demo-1.5-py3-none-any.whl",
+                "hashes": { "sha256": &sha256(good)[7..] },
+                "core-metadata": { "sha256": &sha256(&huge)[7..] },
+            },
         ],
     })
     .to_string();
@@ -690,6 +715,10 @@ async fn pypi_pull_through() {
     fake.put("/files/demo-1.0-py3-none-any.whl", "application/octet-stream", good.to_vec());
     fake.put("/files/demo-1.0-py3-none-any.whl.metadata", "application/octet-stream", metadata.to_vec());
     fake.put("/files/demo-1.1.tar.gz", "application/octet-stream", b"something else".to_vec());
+    fake.put("/files/demo-1.2-py3-none-any.whl.metadata", "application/octet-stream", metadata.to_vec());
+    fake.put("/files/demo-1.3-py3-none-any.whl.metadata", "application/octet-stream", metadata.to_vec());
+    fake.put("/files/demo-1.4.tar.gz", "application/octet-stream", good.to_vec());
+    fake.put("/files/demo-1.5-py3-none-any.whl.metadata", "application/octet-stream", huge.clone());
     server.proxy("pypi", "pypi", json!({ "url": format!("{}/simple", fake.base), "ttl": "1h" })).await;
     let token = server.token().await;
     let json = [("accept", "application/vnd.pypi.simple.v1+json")];
@@ -701,7 +730,8 @@ async fn pypi_pull_through() {
     assert_eq!(body["files"][0]["url"], format!("{files}/demo-1.0-py3-none-any.whl"));
     assert_eq!(body["files"][0]["requires-python"], ">=3.8");
     assert_eq!(body["files"][1]["yanked"], "bad release");
-    assert_eq!(body["versions"], json!(["1.0", "1.1"]));
+    assert_eq!(body["versions"], json!(["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]));
+    assert_eq!(body["files"][2]["core-metadata"], false, "metadata without a hash is not offered");
     let html = server.get("/pypi/acme/pypi/simple/demo/", &token, &[]).await;
     assert_eq!(cache_status(&html), "hit");
     assert!(html.text().await.unwrap().contains(r#"data-yanked="bad release">demo-1.1.tar.gz</a>"#));
@@ -712,6 +742,38 @@ async fn pypi_pull_through() {
     assert_eq!(server.get(metadata_path, &token, &[]).await.bytes().await.unwrap(), metadata);
     assert_eq!(server.get(metadata_path, &token, &[]).await.bytes().await.unwrap(), metadata);
     assert_eq!(fake.hits("GET /files/demo-1.0-py3-none-any.whl.metadata"), 1);
+    let files_path = "/pypi/acme/pypi/files/demo";
+    let unhashed = server.get(&format!("{files_path}/demo-1.2-py3-none-any.whl.metadata"), &token, &[]).await;
+    assert_eq!(unhashed.status(), StatusCode::NOT_FOUND);
+    assert_eq!(fake.hits("GET /files/demo-1.2-py3-none-any.whl.metadata"), 0);
+    let mismatched = format!("{files_path}/demo-1.3-py3-none-any.whl.metadata");
+    assert!(!server.arrives_whole(&mismatched, &token).await);
+    assert!(!server.arrives_whole(&mismatched, &token).await);
+    assert_eq!(
+        fake.hits("GET /files/demo-1.3-py3-none-any.whl.metadata"),
+        2,
+        "metadata that does not verify is not cached"
+    );
+    assert!(
+        !server.arrives_whole(&format!("{files_path}/demo-1.5-py3-none-any.whl.metadata"), &token).await,
+        "metadata is capped"
+    );
+    assert!(
+        !server.arrives_whole(&format!("{files_path}/demo-1.4.tar.gz"), &token).await,
+        "the page's size is enforced"
+    );
+    for path in [
+        "/pypi/acme/pypi/simple/%252e%252e%2F/",
+        "/pypi/acme/pypi/files/%252e%252e%2F/x.whl",
+        "/pypi/acme/pypi/simple/a%2F..%2F..%2Fx/",
+    ] {
+        assert_eq!(server.get(path, &token, &[]).await.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let hits = fake.state.hits.lock().unwrap().clone();
+    assert!(
+        hits.keys().all(|k| !k.contains("%2") && !k.contains("..")),
+        "nothing but a project name reaches the upstream: {hits:?}"
+    );
 
     let download = "/pypi/acme/pypi/files/demo/demo-1.0-py3-none-any.whl";
     for (status, body) in server.shared_fetch(&fake, download, &token, 6).await {
@@ -723,7 +785,11 @@ async fn pypi_pull_through() {
     assert!(!server.arrives_whole(tampered, &token).await);
     assert!(!server.arrives_whole(tampered, &token).await);
     assert_eq!(fake.hits("GET /files/demo-1.1.tar.gz"), 2, "refused files are not cached");
-    assert_eq!(server.cached_versions().await, ["acme/pypi/demo@demo-1.0-py3-none-any.whl"]);
+    assert_eq!(
+        server.cached_versions().await,
+        ["acme/pypi/demo@demo-1.0-py3-none-any.whl"],
+        "refused files are not recorded"
+    );
 
     let upload = server
         .http
@@ -745,4 +811,32 @@ async fn pypi_pull_through() {
     assert_eq!(server.get(fresh, &token, &[]).await.bytes().await.unwrap(), good);
     assert_eq!(server.get("/pypi/acme/fresh/simple/other/", &token, &[]).await.status(), StatusCode::BAD_GATEWAY);
     fake.down(false);
+}
+
+/// `document_within` refuses an upstream document past its limit, by
+/// `Content-Length` or while it streams, and keeps nothing.
+#[tokio::test]
+async fn documents_within_a_limit() {
+    let server = start().await;
+    let fake = Fake::start(None).await;
+    fake.put("/small", "text/plain", b"0123456789".to_vec());
+    fake.put("/large", "text/plain", b"0123456789A".to_vec());
+    server.proxy("docs", "pypi", json!({ "url": fake.base, "ttl": "1h" })).await;
+    let org = server.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
+    let registry = server.carrack.meta.registry(&org.id, "docs").await.unwrap().unwrap();
+    let fetch = |path: &'static str| {
+        let url = format!("{}{path}", fake.base);
+        carrack_core::upstream::document_within(&server.carrack, &registry, path, 10, move |http| {
+            http.get(&url).map_err(carrack_core::Error::upstream)
+        })
+    };
+    let small = fetch("/small").await.unwrap().unwrap();
+    assert_eq!(small.body.as_ref(), b"0123456789");
+    let large = fetch("/large").await;
+    assert!(
+        matches!(large, Err(carrack_core::Error::Upstream(ref m)) if m.contains("larger than 10 bytes")),
+        "{:?}",
+        large.err()
+    );
+    assert!(server.carrack.meta.upstream_entry(&registry.id, "/large").await.unwrap().is_none());
 }

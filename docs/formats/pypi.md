@@ -78,21 +78,24 @@ poetry publish -r acme -u __token__ -p "$CARRACK_TOKEN"
 
 For twine, a `~/.pypirc` section works as well (`repository`, `username = __token__`, `password`).
 
-Each upload is one file: a wheel (`.whl`) or an sdist (`.tar.gz`, or a legacy `.zip`). Carrack checks it before
-recording anything:
+Each upload is one file: a wheel (`.whl`) or an sdist named as PEP 625 requires (`my_pkg-1.0.tar.gz`: the
+normalized name with underscores, the normalized version, and `.tar.gz`), which current build backends produce.
+Carrack checks it before recording anything:
 
 - the project name follows the core metadata rules, and the version is valid PEP 440;
 - the filename's name normalizes to the project's and its version equals the upload's (`1.0` equals `1.0.0`), and
   `filetype` matches the extension;
-- the file's SHA-256 matches `sha256_digest` when the client sends it (`md5_digest` and `blake2_256_digest` are
-  not checked);
+- the file's SHA-256 matches `sha256_digest` when the client sends it, wherever it is in the form (`md5_digest`
+  and `blake2_256_digest` are not checked);
 - a wheel holds `{name}-{version}.dist-info/METADATA` whose `Name` and `Version` match; it is stored for PEP 658,
   and its `Requires-Python` is used when the upload sends none;
 - the filename is new to the project and was never deleted from it. A second upload of a filename fails with
   `400 File already exists` (so `uv publish --check-url <index>` skips files already uploaded), and a deleted
   filename with `400 ... this filename has already been used`, as on PyPI.
 
-Files are limited to 1 GiB (PyPI's default is 100 MB) and stream to storage as they arrive.
+Files are limited to 1 GiB (PyPI's default is 100 MB) and stream to storage as they arrive. The other form fields
+are limited to 256, 1 MiB each and 2 MiB in all. Anonymous uploads are refused before the form is read, and the
+token's grant is checked as soon as the `name` field arrives.
 
 ### From CI without a stored token
 
@@ -150,7 +153,10 @@ pip install --index-url "https://__token__:$CARRACK_TOKEN@registry.example.com/p
 The upstream is a PEP 691 JSON index's simple URL. Project pages are fetched as JSON, kept for the registry's
 `ttl`, and served in either form with file URLs pointing at Carrack. A file is fetched from the URL the page names
 (`files.pythonhosted.org`) the first time it is downloaded, checked against the page's SHA-256, and kept as an
-ordinary version; METADATA files are cached the same way and checked against the page's `core-metadata` hash.
+ordinary version; a file that is larger than the page's `size` (or 1 GiB) is cut off and not kept. METADATA files
+are served only when the page lists their SHA-256: they are fetched once (at most 16 MiB), checked against it
+before they are stored, and kept; a page that lists metadata without a hash shows none. Project pages are read up to
+64 MiB, and project names in request paths must be normalized names, so nothing else reaches the upstream URL.
 With a `username` and `password`, requests to the upstream's own origin send them as basic auth (`__token__` when
 there is no username); files on other hosts get none. `/simple/` lists only the projects cached so far.
 
