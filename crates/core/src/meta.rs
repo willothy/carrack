@@ -94,7 +94,7 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn publish(&self, publish: &Publish, audit: &AuditRecord) -> Result<Published>;
     async fn version(&self, package_id: &str, version: &str) -> Result<Option<Version>>;
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
-    /// Deletes a version. In a hosted npm or cargo registry, whose version
+    /// Deletes a version. In a hosted npm, cargo, or Go registry, whose version
     /// numbers may never be reused, it also records a tombstone for the number
     /// in the same transaction, as `delete_package` does for each of its
     /// versions and `delete_version_if_unreferenced` for the version it
@@ -103,7 +103,7 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()>;
     /// The tombstones of a package name in a registry, ordered by version: the
-    /// numbers of its deleted versions, for hosted npm and cargo registries
+    /// numbers of its deleted versions, for hosted npm, cargo, and Go registries
     /// (see `delete_version`). They outlive the package; deleting the registry
     /// deletes them.
     async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>>;

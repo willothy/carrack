@@ -282,6 +282,13 @@ pub async fn deleted_versions_leave_tombstones(meta: &dyn MetaStore) {
     assert_eq!(numbers(&meta.version_tombstones(&cargo.id, "serde").await.unwrap()), ["1.0.0"]);
     assert!(matches!(meta.publish(&release(&cargo, "serde", "1.0.0"), &a()).await, Err(Error::Conflict(_))));
 
+    let go = registry_of(meta, &org, "mods", RegistryFormat::Go, false).await;
+    let published = meta.publish(&release(&go, "example.com/m/v2", "v2.0.0"), &a()).await.unwrap();
+    meta.delete_package(&published.package.id, &a()).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&go.id, "example.com/m/v2").await.unwrap()), ["v2.0.0"]);
+    let republished = meta.publish(&release(&go, "example.com/m/v2", "v2.0.0"), &a()).await;
+    assert!(matches!(republished, Err(Error::Conflict(_))), "go module versions are immutable");
+
     // OCI versions are digests, and caches follow their upstream: neither
     // keeps tombstones.
     let cache = registry_of(meta, &org, "npmjs", RegistryFormat::Npm, true).await;
