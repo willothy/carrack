@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use gantry_core::{
     Gantry,
     blob::{BlobStore, Bucket},
+    outbound::Policy,
     service::GantryConfig,
 };
 use object_store::memory::InMemory;
@@ -58,7 +59,13 @@ async fn start() -> Server {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    let gantry = Arc::new(
+        Gantry::new(meta, blobs, config)
+            .await
+            .unwrap()
+            .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()]))
+            .with_encryption_key(B64.encode([9u8; 32]).parse().unwrap()),
+    );
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
     let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
@@ -66,8 +73,8 @@ async fn start() -> Server {
     let mut server = Server { base, admin, reader: String::new(), http: Client::new(), _meta: guard };
     let (status, _) = server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme", "name": "Acme" }))).await;
     assert_eq!(status, StatusCode::CREATED);
-    for slug in ["apps", "other"] {
-        let body = json!({ "slug": slug, "format": "oci" });
+    for (slug, visibility) in [("apps", "private"), ("public", "public")] {
+        let body = json!({ "slug": slug, "format": "oci", "visibility": visibility });
         let (status, _) = server.api(Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
         assert_eq!(status, StatusCode::CREATED);
     }
@@ -233,8 +240,9 @@ impl Server {
     }
 
     async fn version_signature(&self, repo: &str, digest: &str) -> Value {
-        let path =
-            format!("/api/v1/orgs/acme/registries/apps/packages/{}/versions", repo.trim_start_matches("acme/apps/"));
+        let (registry, package) = repo.trim_start_matches("acme/").split_once('/').unwrap();
+        let package = package.replace('/', "%2F");
+        let path = format!("/api/v1/orgs/acme/registries/{registry}/packages/{package}/versions");
         let (_, versions) = self.api(Method::GET, &path, None).await;
         versions.as_array().unwrap().iter().find(|v| v["version"] == digest).unwrap()["signature"].clone()
     }
@@ -432,4 +440,45 @@ async fn policies_are_validated_and_admin_only() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+/// A pull-through cache fetches the upstream's signatures (the referrers it
+/// lists and the legacy `.sig` tag) and applies its own registry's policy.
+#[tokio::test]
+async fn pull_through_caches_apply_their_policy_to_upstream_signatures() {
+    let server = start().await;
+    let ci = key(1);
+    let upstream = "acme/public/tool";
+    let (legacy, _) = server.image(upstream, "legacy").await;
+    server.sign_legacy(upstream, &legacy, &ci).await;
+    let (bundled, size) = server.image(upstream, "bundled").await;
+    server.sign_bundle(upstream, &bundled, size, IMAGE, &ci).await;
+    let (unsigned, unsigned_size) = server.image(upstream, "unsigned").await;
+
+    let cache = json!({ "slug": "mirror", "format": "oci", "upstream": { "url": server.base, "ttl": "0s" } });
+    let (status, body) = server.api(Method::POST, "/api/v1/orgs/acme/registries", Some(cache)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    server.policy("mirror", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&ci) }] })).await;
+
+    let mirrored = "acme/mirror/acme/public/tool";
+    assert_eq!(server.pull(mirrored, "legacy").await.0, StatusCode::OK, "via the upstream's .sig tag");
+    assert_eq!(server.pull(mirrored, "bundled").await.0, StatusCode::OK, "via the upstream's referrers");
+    let (status, message) = server.pull(mirrored, "unsigned").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{message}");
+    assert!(message.contains("signature policy of acme/mirror"), "{message}");
+    let signature = server.version_signature(mirrored, &bundled).await;
+    assert_eq!(signature["details"]["source"]["via"], "referrer");
+
+    // The cached signatures are served to clients that verify for themselves.
+    let path = format!("{}/v2/{mirrored}/referrers/{bundled}", server.base);
+    let response = server.http.get(path).basic_auth("ci", Some(&server.reader)).send().await.unwrap();
+    let referrers: Value = response.json().await.unwrap();
+    assert_eq!(referrers["manifests"].as_array().unwrap().len(), 1);
+    let tag = format!("{}.sig", legacy.replace(':', "-"));
+    assert_eq!(server.pull(mirrored, &tag).await.0, StatusCode::OK);
+
+    // A verdict short of signed is checked again once the cache's TTL passes,
+    // so signing upstream takes effect.
+    server.sign_bundle(upstream, &unsigned, unsigned_size, IMAGE, &ci).await;
+    assert_eq!(server.pull(mirrored, "unsigned").await.0, StatusCode::OK);
 }
