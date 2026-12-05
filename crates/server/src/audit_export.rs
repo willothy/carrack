@@ -69,11 +69,17 @@ pub enum Sink {
 }
 
 impl Sink {
-    /// The name its cursors are stored under.
-    fn name(&self) -> &'static str {
+    /// The name its cursors are stored under: `bucket`, or `http:` and the
+    /// endpoint without credentials or query, so a new endpoint receives every
+    /// chain from its first event.
+    pub fn name(&self) -> String {
         match self {
-            Self::Bucket(_) => "bucket",
-            Self::Http(_) => "http",
+            Self::Bucket(_) => "bucket".to_owned(),
+            Self::Http(http) => {
+                let url = &http.url;
+                let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+                format!("http:{}://{}{port}{}", url.scheme(), url.host_str().unwrap_or_default(), url.path())
+            }
         }
     }
 }
@@ -130,7 +136,7 @@ impl Exporter {
             let cursors: BTreeMap<String, AuditExportCursor> = self
                 .gantry
                 .meta
-                .audit_export_cursors(sink.name())
+                .audit_export_cursors(&sink.name())
                 .await?
                 .into_iter()
                 .map(|c| (c.chain.clone(), c))
@@ -139,7 +145,7 @@ impl Exporter {
                 match self.export_chain(sink, chain, cursors.get(chain).cloned()).await {
                     Ok(n) => exported += n,
                     Err(err) => {
-                        tracing::warn!(sink = sink.name(), chain = chain_key(chain), error = %err, "exporting an audit chain");
+                        tracing::warn!(sink = %sink.name(), chain = chain_key(chain), error = %err, "exporting an audit chain");
                         failed = Some(err);
                     }
                 }
@@ -195,13 +201,8 @@ impl Exporter {
                 }
             };
             let (seq, hash, count) = delivered;
-            let next = AuditExportCursor {
-                sink: sink.name().to_owned(),
-                chain: chain.to_owned(),
-                seq,
-                hash,
-                updated_at: Utc::now(),
-            };
+            let next =
+                AuditExportCursor { sink: sink.name(), chain: chain.to_owned(), seq, hash, updated_at: Utc::now() };
             if !self.gantry.meta.advance_audit_export_cursor(cursor.as_ref().map(|c| c.seq), &next).await? {
                 bail!("another exporter moved the {} cursor of chain {}", sink.name(), chain_key(chain));
             }

@@ -483,7 +483,7 @@ async fn replicas_deliver_each_event_once() {
         let body = json!({ "name": format!("t{i}"), "grants": [{ "registry": "*", "actions": ["read"] }], "user_bound": false });
         replicas[i % 3].api(Method::POST, "/api/v1/orgs/acme/tokens", Some(body)).await;
     }
-    let received = receiver.wait_for(60).await;
+    receiver.wait_for(60).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let received = receiver.received();
     let mut ids: Vec<&str> = received.iter().map(|r| r.event_id.as_str()).collect();
