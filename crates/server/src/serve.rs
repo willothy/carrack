@@ -17,7 +17,9 @@ use gantry_core::{
 };
 use gantry_server::{
     Settings,
+    audit_export::{self, BucketSink, Exporter, HttpSink, Sink},
     cloud::{CloudConfig, CloudMode},
+    webhooks::Deliverer,
 };
 
 use crate::{
@@ -82,6 +84,7 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     init_logs(args.log_json, false);
     let gc = settings::gc(&args)?;
+    let webhooks = settings::webhooks(&args)?;
     let Opened { secrets, metadata, bucket, storage_location, presigner, encryption_key } = open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let mut blobs = BlobStore::new(bucket);
@@ -132,7 +135,18 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     if let (Some(cloud), Some(key)) = (&cloud, &encryption_key) {
         cloud.start(gantry.clone(), key.clone()).await?;
     }
-    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key, gc, cloud };
+    tokio::spawn(Arc::new(Deliverer::new(gantry.clone(), encryption_key.clone(), webhooks.clone())).run());
+    let sinks = audit_sinks(&args, &secrets, &gantry)?;
+    if !sinks.is_empty() {
+        tracing::info!(
+            bucket = args.audit_export_bucket,
+            url = args.audit_export_url.as_ref().map(|u| u.as_str()),
+            "exporting the audit log"
+        );
+        let interval = audit_export::interval(args.audit_export_roll_after.0);
+        tokio::spawn(Exporter::new(gantry.clone(), sinks).run(interval));
+    }
+    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key, gc, cloud, webhooks };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
     // with an error, for the orchestrator to restart (it then refuses to
@@ -178,6 +192,32 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where the audit log goes, from the GANTRY_AUDIT_EXPORT_* settings. The
+/// endpoint is the operator's, so it is reached whatever its address.
+fn audit_sinks(args: &ServeArgs, secrets: &Secrets, gantry: &Gantry) -> anyhow::Result<Vec<Sink>> {
+    let mut sinks = Vec::new();
+    if args.audit_export_bucket {
+        sinks.push(Sink::Bucket(BucketSink {
+            bucket: gantry.blobs.bucket().clone(),
+            roll_events: args.audit_export_roll_events,
+            roll_after: args.audit_export_roll_after.0,
+        }));
+    }
+    if let Some(url) = &args.audit_export_url {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent(concat!("Gantry/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        sinks.push(Sink::Http(HttpSink {
+            url: url.clone(),
+            format: args.audit_export_format,
+            token: secrets.audit_export_token.clone(),
+            client,
+        }));
+    }
+    Ok(sinks)
 }
 
 /// Cloud mode from the GANTRY_CLOUD_* settings, which `settings::check`

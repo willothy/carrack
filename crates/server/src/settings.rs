@@ -5,6 +5,7 @@ use anyhow::{Context, bail};
 use chrono::TimeDelta;
 use gantry_config::{Secret, SecretRef, keyring::KeyringConfig};
 use gantry_core::gc::GcConfig;
+use gantry_server::webhooks::WebhookConfig;
 
 use crate::cli::{Redirects, ServeArgs};
 
@@ -16,6 +17,7 @@ pub struct Secrets {
     pub bootstrap_token: Option<Secret>,
     pub cloud_registration_token: Option<Secret>,
     pub cloud_client_secret: Option<Secret>,
+    pub audit_export_token: Option<Secret>,
     pub keyring: KeyringConfig,
 }
 
@@ -60,9 +62,45 @@ pub fn redirect_ttl(args: &ServeArgs) -> anyhow::Result<Option<std::time::Durati
     Ok(Some(ttl))
 }
 
+pub fn webhooks(args: &ServeArgs) -> anyhow::Result<WebhookConfig> {
+    let config = WebhookConfig {
+        retry_for: args.webhook_retry_for.0,
+        first_retry: args.webhook_first_retry.0,
+        timeout: args
+            .webhook_timeout
+            .0
+            .to_std()
+            .ok()
+            .filter(|t| (1..=60).contains(&t.as_secs()))
+            .context("GANTRY_WEBHOOK_TIMEOUT must be between 1s and 60s")?,
+        disable_after_failures: args.webhook_disable_after_failures,
+        disable_after: args.webhook_disable_after.0,
+        ..WebhookConfig::default()
+    };
+    if config.first_retry < TimeDelta::seconds(1) || config.retry_for < config.first_retry {
+        bail!("GANTRY_WEBHOOK_FIRST_RETRY must be at least 1s and GANTRY_WEBHOOK_RETRY_FOR at least as long");
+    }
+    if config.disable_after_failures < 1 || config.disable_after < TimeDelta::zero() {
+        bail!("GANTRY_WEBHOOK_DISABLE_AFTER_FAILURES must be at least 1 and GANTRY_WEBHOOK_DISABLE_AFTER not negative");
+    }
+    Ok(config)
+}
+
 /// Refuses combinations that cannot work, then reads every secret.
 pub fn check(args: &ServeArgs) -> anyhow::Result<Secrets> {
     gc(args)?;
+    webhooks(args)?;
+    if args.audit_export_roll_events == 0 || args.audit_export_roll_after.0 < TimeDelta::seconds(1) {
+        bail!("GANTRY_AUDIT_EXPORT_ROLL_EVENTS must be at least 1 and GANTRY_AUDIT_EXPORT_ROLL_AFTER at least 1s");
+    }
+    if args.audit_export_token.is_some() && args.audit_export_url.is_none() {
+        bail!("GANTRY_AUDIT_EXPORT_TOKEN needs GANTRY_AUDIT_EXPORT_URL");
+    }
+    if let Some(url) = &args.audit_export_url
+        && !matches!(url.scheme(), "http" | "https")
+    {
+        bail!("GANTRY_AUDIT_EXPORT_URL must be an http(s) URL");
+    }
     redirect_ttl(args)?;
     if args.session_key_rotation.0 < TimeDelta::minutes(5) {
         bail!("GANTRY_SESSION_KEY_ROTATION must be at least 5m");
@@ -100,6 +138,7 @@ pub fn check(args: &ServeArgs) -> anyhow::Result<Secrets> {
         bootstrap_token: load(&args.bootstrap_token, "GANTRY_BOOTSTRAP_TOKEN")?,
         cloud_registration_token: load(&args.cloud_registration_token, "GANTRY_CLOUD_REGISTRATION_TOKEN")?,
         cloud_client_secret: load(&args.cloud_client_secret, "GANTRY_CLOUD_CLIENT_SECRET")?,
+        audit_export_token: load(&args.audit_export_token, "GANTRY_AUDIT_EXPORT_TOKEN")?,
         keyring,
     };
     check_cloud(args, &secrets)?;

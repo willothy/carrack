@@ -19,6 +19,8 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "encryption", heading: "Encryption", prefixes: &["encryption_"] },
         Section { name: "cloud", heading: "Gantry Cloud", prefixes: &["cloud_"] },
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
+        Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
+        Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
     ],
 };
 
@@ -52,6 +54,25 @@ pub enum Command {
     /// Work with this server's Gantry Cloud registration.
     #[command(subcommand)]
     Cloud(CloudCommand),
+    /// Work with the audit log offline.
+    #[command(subcommand)]
+    Audit(AuditCommand),
+}
+
+#[derive(Subcommand)]
+pub enum AuditCommand {
+    /// Verify exported audit objects (GANTRY_AUDIT_EXPORT_BUCKET) copied from
+    /// the bucket: each chain's hashes are recomputed and linked from its
+    /// first event on, across objects, with nothing missing in between.
+    /// Exits nonzero if any chain does not verify.
+    VerifyExport {
+        /// A directory holding the objects: a copy of the bucket, its audit/
+        /// directory, or one chain's directory.
+        path: PathBuf,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -232,6 +253,54 @@ pub struct ServeArgs {
     /// Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none.
     #[arg(help_heading = "Outbound requests", long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
     pub outbound_allow_cidrs: Vec<IpNet>,
+
+    /// How long a webhook delivery is retried after it is enqueued (or
+    /// redelivered) before it is given up as failed.
+    #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_RETRY_FOR", default_value = "24h")]
+    pub webhook_retry_for: Period,
+    /// The wait after a delivery's first failed attempt. It doubles with each
+    /// further failure, up to an hour.
+    #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_FIRST_RETRY", default_value = "10s")]
+    pub webhook_first_retry: Period,
+    /// How long one delivery request may take before it counts as failed.
+    #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_TIMEOUT", default_value = "10s")]
+    pub webhook_timeout: Period,
+    /// Disable a webhook, with an audit event, once this many consecutive
+    /// attempts (across its deliveries) failed over at least
+    /// GANTRY_WEBHOOK_DISABLE_AFTER. An administrator enables it again.
+    #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_DISABLE_AFTER_FAILURES", default_value_t = 30)]
+    pub webhook_disable_after_failures: i64,
+    /// How long a webhook's failures must have lasted before it is disabled.
+    #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_DISABLE_AFTER", default_value = "24h")]
+    pub webhook_disable_after: Period,
+
+    /// Stream every audit chain (each org's and the instance's) as JSON lines
+    /// to the storage bucket, under audit/<chain>/<date>/<first seq>-<last
+    /// seq>.jsonl. Objects are written once and never changed.
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_BUCKET", default_value_t = false, action = clap::ArgAction::Set)]
+    pub audit_export_bucket: bool,
+    /// Start a new bucket object after this many events of a chain.
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_ROLL_EVENTS", default_value_t = 1000)]
+    pub audit_export_roll_events: usize,
+    /// Write a bucket object once its oldest event has waited this long,
+    /// however few events it holds.
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_ROLL_AFTER", default_value = "5m")]
+    pub audit_export_roll_after: Period,
+    /// Also send every audit event to this HTTP endpoint, in order, as
+    /// GANTRY_AUDIT_EXPORT_FORMAT says: a Splunk HTTP Event Collector
+    /// (https://splunk:8088/services/collector/event), Datadog's log intake
+    /// (https://http-intake.logs.datadoghq.com/api/v2/logs), or any endpoint
+    /// taking JSON lines.
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_URL")]
+    pub audit_export_url: Option<Url>,
+    /// What the endpoint expects: `jsonl` (one event per line), `splunk`
+    /// (HEC events), or `datadog` (a JSON array of logs).
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_FORMAT", default_value = "jsonl")]
+    pub audit_export_format: ExportFormat,
+    /// The endpoint's credential: sent as `Authorization: Splunk <token>`,
+    /// `DD-API-KEY`, or `Authorization: Bearer <token>`. Reloads.
+    #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_TOKEN", hide_env_values = true)]
+    pub audit_export_token: Option<SecretRef>,
 }
 
 /// An absolute expiry, or one relative to when something is created.
@@ -260,6 +329,8 @@ impl Expiry {
         }
     }
 }
+
+pub use gantry_server::audit_export::ExportFormat;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Redirects {
