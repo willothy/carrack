@@ -64,3 +64,9 @@ Gantry Cloud must agree: its `GANTRY_CLOUD_PRIMARY_HOST` and `GANTRY_CLOUD_TENAN
 `vercel build` (CLI 68.6) ran against `dashboard/vercel.json` with a local project link: it ran the install and
 build commands above and produced `.vercel/output` with `config.json` (Build Output API v3, assets cached as
 immutable, everything else routed to `__server`) and the `__server.func` Node function. Nothing has been deployed.
+
+## The homepage
+
+The public homepage (`site/`, [gantry.willothy.dev](https://gantry.willothy.dev)) is a separate, fully static Vercel
+project, `gantry-site`, with Root Directory `site` and the Astro preset; [site/vercel.json](../../site/vercel.json)
+holds its settings and headers, and it needs no environment variables. See [site/README.md](../../site/README.md).
