@@ -21,6 +21,7 @@ gantry-npm = { path = "crates/npm" }
 gantry-oci = { path = "crates/oci" }
 gantry-oidc = { path = "crates/oidc" }
 gantry-outbound = { path = "crates/outbound" }
+gantry-saml = { path = "crates/saml" }
 gantry-server = { path = "crates/server" }
 
 aes-gcm = "0.10"
@@ -41,6 +42,7 @@ http-body = "1"
 ipnet = { version = "2", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 metrics = "0.25"
+miniz_oxide = "0.9"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
@@ -53,6 +55,7 @@ pin-project-lite = "0.2"
 rand = "0.9"
 rand_core = "0.10"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+roxmltree = "0.21"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rsa = "0.10"
 semver = "1"
@@ -73,3 +76,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 turso = "0.8.4"
 ulid = "1"
 url = "2"
+x509-cert = "0.3"
