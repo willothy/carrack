@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react'
-import { ApiError } from './api'
+import { ApiError, type SamlCertificate } from './api'
 import { cloudClientId, cloudRedirectUri } from './pkce'
 
 /**
- * Gantry Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area. The browser calls
+ * Gantry Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area and company SSO setup. The browser calls
  * the cloud directly with a `gtc_` token from the cloud's own code flow; like server credentials, the token lives in
  * this tab's sessionStorage only.
  */
@@ -14,6 +14,36 @@ export type CloudTenant = { slug: string; role: string; display_name?: string | 
 export type CloudMe = { user: CloudUser; tenants: CloudTenant[] }
 export type TenantStatus = { state: TenantState; server_url?: string | null; registered_at?: string | null }
 export type CreatedTenant = { tenant: CloudTenant & { display_name: string }; registration_token: string }
+
+/** A domain a company proves with a DNS TXT record; its SSO signs in and enforcement covers verified ones. */
+export type CompanyDomain = { domain: string; verified: boolean; verified_at: string | null; txt_record: { name: string; value: string } }
+export type CompanySaml = {
+  protocol: 'saml'
+  idp_entity_id: string
+  sso_url: string
+  metadata_url: string | null
+  certificates: SamlCertificate[]
+  email_attribute: string | null
+  name_attribute: string | null
+  idp_initiated: boolean
+  sp_entity_id: string
+  sp_metadata_url: string
+  acs_url: string
+}
+export type CompanyOidc = { protocol: 'oidc'; issuer: string; client_id: string; redirect_uri: string }
+/** A company at Gantry Cloud, as its owner sees it. */
+export type Company = { id: string; name: string; created_at: string; sso: CompanySaml | CompanyOidc | null; enforce_sso: boolean; domains: CompanyDomain[] }
+export type CompanySsoBody =
+  | { protocol: 'oidc'; issuer: string; client_id: string; client_secret?: string; domains: string[] }
+  | {
+      protocol: 'saml'
+      metadata_url?: string
+      metadata_xml?: string
+      email_attribute: string | null
+      name_attribute: string | null
+      idp_initiated: boolean
+      domains: string[]
+    }
 
 async function call<T>(cloudUrl: string, method: string, path: string, init: { token?: string; json?: unknown; form?: URLSearchParams } = {}): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' }
@@ -74,6 +104,14 @@ export function createCloudClient(cloudUrl: string, token: string) {
     status: (slug: string) => authed<TenantStatus>('GET', `/v1/tenants/${seg(slug)}/status`),
     rotateToken: (slug: string) => authed<{ registration_token: string }>('POST', `/v1/tenants/${seg(slug)}/registration-token`),
     deleteTenant: (slug: string) => authed<void>('DELETE', `/v1/tenants/${seg(slug)}`),
+    companies: () => authed<Company[]>('GET', '/v1/companies'),
+    createCompany: (name: string) => authed<Company>('POST', '/v1/companies', { name }),
+    saveCompanySso: (id: string, body: CompanySsoBody) => authed<Company>('PUT', `/v1/companies/${seg(id)}/sso`, body),
+    testCompanySso: (id: string, redirectUri: string) => authed<{ url: string }>('POST', `/v1/companies/${seg(id)}/sso/test`, { redirect_uri: redirectUri }),
+    addCompanyDomain: (id: string, domain: string) => authed<Company>('PUT', `/v1/companies/${seg(id)}/domains/${seg(domain)}`),
+    verifyCompanyDomain: (id: string, domain: string) => authed<Company>('POST', `/v1/companies/${seg(id)}/domains/${seg(domain)}/verify`),
+    removeCompanyDomain: (id: string, domain: string) => authed<Company>('DELETE', `/v1/companies/${seg(id)}/domains/${seg(domain)}`),
+    setCompanyEnforcement: (id: string, enforced: boolean) => authed<Company>('PUT', `/v1/companies/${seg(id)}/enforcement`, { enforced }),
   }
 }
 

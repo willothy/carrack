@@ -4,9 +4,10 @@ import { ShieldCheckIcon } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { Choice } from '@/components/choice'
+import { CompanySso } from '@/components/company-sso'
 import { ConfirmDialog } from '@/components/confirm'
 import { CopyButton, Mono } from '@/components/copy'
-import { EnforcementCard, SamlForm, ServiceProviderCard, type TestResult, TestResultCard, VerifiedDomainsCard } from '@/components/sso'
+import { OrgEnforcementCard, OrgSamlForm, OrgServiceProviderCard, OrgVerifiedDomainsCard, type TestResult, TestResultCard } from '@/components/sso'
 import { InlineError, PageHeader, QueryFailure, SkeletonRows } from '@/components/states'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -64,11 +65,23 @@ function SsoPage() {
       <>
         <PageHeader
           title="Single sign-on"
-          description="Everyone signs in to this server through Gantry Cloud, where companies connect their OIDC or SAML identity provider. Here you can require that people at your verified domains signed in through it."
+          description="Everyone signs in to this server through Gantry Cloud, where companies connect their OIDC or SAML identity provider. Set up your company's here, then require that people at your verified domains signed in through it to reach this org."
         />
-        <div className="flex flex-col gap-6">
-          <VerifiedDomainsCard />
-          <EnforcementCard />
+        <div className="flex flex-col gap-10">
+          {testResult && <TestResultCard result={testResult} onDismiss={dismiss} />}
+          <CompanySso />
+          <section className="flex flex-col gap-4" aria-labelledby="org-sso">
+            <div className="flex max-w-2xl flex-col gap-0.5">
+              <h2 id="org-sso" className="text-sm font-medium">
+                Require it for {scope.org.slug}
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                Verify your domains for this org too, then require that people at them reached {scope.org.slug} through their company's single sign-on.
+              </p>
+            </div>
+            <OrgVerifiedDomainsCard />
+            <OrgEnforcementCard />
+          </section>
         </div>
       </>
     )
@@ -89,8 +102,8 @@ function SsoPage() {
         ) : (
           <Connection key={sso.dataUpdatedAt} config={sso.data ?? null} />
         )}
-        <VerifiedDomainsCard />
-        <EnforcementCard />
+        <OrgVerifiedDomainsCard />
+        <OrgEnforcementCard />
       </div>
     </>
   )
@@ -123,8 +136,8 @@ function Connection({ config }: { config: SsoConnection | null }) {
       </div>
       {protocol === 'saml' ? (
         <div className="flex flex-col gap-6">
-          <ServiceProviderCard />
-          <SamlForm config={config?.protocol === 'saml' ? (config as SamlConfig) : null} onDisable={saved === 'saml' ? <DisableButton /> : null} />
+          <OrgServiceProviderCard />
+          <OrgSamlForm config={config?.protocol === 'saml' ? (config as SamlConfig) : null} onDisable={saved === 'saml' ? <DisableButton /> : null} />
         </div>
       ) : (
         <SsoForm config={saved === 'oidc' ? (config as SsoConfig) : null} />

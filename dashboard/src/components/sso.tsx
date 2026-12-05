@@ -40,11 +40,8 @@ export function CopyRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-/** What to configure at the IdP: Gantry's entity ID, ACS URL, and SP metadata. */
-export function ServiceProviderCard() {
-  const scope = useOrg()
-  const { apiUrl } = useTarget()
-  const base = `${apiUrl.replace(/\/$/, '')}/auth/${encodeURIComponent(scope.org.slug)}/saml`
+/** What to configure at the IdP: the service provider's entity ID, ACS URL, and metadata URL. */
+export function ServiceProviderCard({ acsUrl, entityId, metadataUrl }: { acsUrl: string; entityId: string; metadataUrl: string }) {
   return (
     <Card size="sm">
       <CardHeader>
@@ -55,22 +52,83 @@ export function ServiceProviderCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
-        <CopyRow label="ACS URL" value={`${base}/acs`} />
-        <CopyRow label="Entity ID" value={`${base}/metadata`} />
-        <CopyRow label="SP metadata URL" value={`${base}/metadata`} />
+        <CopyRow label="ACS URL" value={acsUrl} />
+        <CopyRow label="Entity ID" value={entityId} />
+        <CopyRow label="SP metadata URL" value={metadataUrl} />
       </CardContent>
     </Card>
   )
+}
+
+/** The org's service provider values. */
+export function OrgServiceProviderCard() {
+  const scope = useOrg()
+  const { apiUrl } = useTarget()
+  const base = `${apiUrl.replace(/\/$/, '')}/auth/${encodeURIComponent(scope.org.slug)}/saml`
+  return <ServiceProviderCard acsUrl={`${base}/acs`} entityId={`${base}/metadata`} metadataUrl={`${base}/metadata`} />
 }
 
 function attribute(value: string): string | null {
   return value.trim() || null
 }
 
-/** The SAML connection: the IdP's metadata, attribute mapping, and options. */
-export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onDisable?: React.ReactNode }) {
+/** What the SAML form saves. Org connections use every field; company connections at Gantry Cloud the shared ones. */
+export type SamlFields = {
+  metadata_url?: string
+  metadata_xml?: string
+  email_attribute: string | null
+  name_attribute: string | null
+  groups_attribute: string | null
+  allowed_domains: string[]
+  default_role: Role
+  idp_initiated: boolean
+}
+
+export type SamlFormConfig = Pick<
+  SamlConfig,
+  'idp_entity_id' | 'sso_url' | 'metadata_url' | 'certificates' | 'email_attribute' | 'name_attribute' | 'idp_initiated'
+> &
+  Partial<Pick<SamlConfig, 'groups_attribute' | 'allowed_domains' | 'default_role'>>
+
+/** The org's SAML connection. */
+export function OrgSamlForm({ config, onDisable }: { config: SamlConfig | null; onDisable?: React.ReactNode }) {
   const scope = useOrg()
   const queryClient = useQueryClient()
+  return (
+    <SamlForm
+      config={config}
+      onDisable={onDisable}
+      onSave={async (fields) => {
+        await scope.client.saveSso(scope.org.slug, {
+          protocol: 'saml',
+          ...fields,
+          idp_initiated_redirect_uri: fields.idp_initiated ? `${window.location.origin}/sso/callback` : null,
+        })
+        await queryClient.invalidateQueries({ queryKey: queries.sso(scope).queryKey })
+        await queryClient.invalidateQueries({ queryKey: queries.ssoEnforcement(scope).queryKey })
+      }}
+      onTest={() => scope.client.testSso(scope.org.slug, `${window.location.origin}/${encodeURIComponent(scope.org.slug)}/sso`)}
+    />
+  )
+}
+
+/**
+ * A SAML connection: the IdP's metadata, attribute mapping, and options. `orgOptions` adds the fields only org
+ * connections have: groups, allowed domains, and the default role.
+ */
+export function SamlForm({
+  config,
+  onDisable,
+  onSave,
+  onTest,
+  orgOptions = true,
+}: {
+  config: SamlFormConfig | null
+  onDisable?: React.ReactNode
+  onSave: (fields: SamlFields) => Promise<unknown>
+  onTest: () => Promise<{ url: string }>
+  orgOptions?: boolean
+}) {
   const ids = {
     url: useId(),
     xml: useId(),
@@ -96,8 +154,7 @@ export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onD
 
   const save = useMutation({
     mutationFn: () =>
-      scope.client.saveSso(scope.org.slug, {
-        protocol: 'saml',
+      onSave({
         ...(source === 'url' && metadataUrl.trim() ? { metadata_url: metadataUrl.trim() } : {}),
         ...(source === 'xml' && metadataXml.trim() ? { metadata_xml: metadataXml } : {}),
         email_attribute: attribute(email),
@@ -106,17 +163,14 @@ export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onD
         allowed_domains: domains.split(/[\s,]+/).filter(Boolean),
         default_role: role,
         idp_initiated: idpInitiated,
-        idp_initiated_redirect_uri: idpInitiated ? `${window.location.origin}/sso/callback` : null,
       }),
-    onSuccess: async () => {
+    onSuccess: () => {
       setMetadataXml('')
-      await queryClient.invalidateQueries({ queryKey: queries.sso(scope).queryKey })
-      await queryClient.invalidateQueries({ queryKey: queries.ssoEnforcement(scope).queryKey })
       toast.success(config ? 'Saved single sign-on' : 'Enabled single sign-on')
     },
   })
   const test = useMutation({
-    mutationFn: () => scope.client.testSso(scope.org.slug, `${window.location.origin}/${encodeURIComponent(scope.org.slug)}/sso`),
+    mutationFn: onTest,
     onSuccess: ({ url }) => window.location.assign(url),
   })
 
@@ -210,7 +264,7 @@ export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onD
           </>
         )}
       </Field>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className={orgOptions ? 'grid gap-4 sm:grid-cols-3' : 'grid gap-4 sm:grid-cols-2'}>
         <Field>
           <FieldLabel htmlFor={ids.email}>Email attribute</FieldLabel>
           <Input id={ids.email} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email" className="font-mono" spellCheck={false} />
@@ -220,12 +274,15 @@ export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onD
           <FieldLabel htmlFor={ids.name}>Name attribute</FieldLabel>
           <Input id={ids.name} value={name} onChange={(e) => setName(e.target.value)} placeholder="displayName" className="font-mono" spellCheck={false} />
         </Field>
-        <Field>
-          <FieldLabel htmlFor={ids.groups}>Groups attribute</FieldLabel>
-          <Input id={ids.groups} value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="groups" className="font-mono" spellCheck={false} />
-          <FieldDescription>Optional, for teams that follow IdP groups.</FieldDescription>
-        </Field>
+        {orgOptions && (
+          <Field>
+            <FieldLabel htmlFor={ids.groups}>Groups attribute</FieldLabel>
+            <Input id={ids.groups} value={groups} onChange={(e) => setGroups(e.target.value)} placeholder="groups" className="font-mono" spellCheck={false} />
+            <FieldDescription>Optional, for teams that follow IdP groups.</FieldDescription>
+          </Field>
+        )}
       </div>
+      {orgOptions && (
       <div className="grid gap-4 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor={ids.domains}>Allowed email domains</FieldLabel>
@@ -249,6 +306,7 @@ export function SamlForm({ config, onDisable }: { config: SamlConfig | null; onD
           <FieldDescription>The role new members get on their first sign-in.</FieldDescription>
         </Field>
       </div>
+      )}
       <Field orientation="horizontal" className="items-start gap-3">
         <Checkbox id={ids.idpInitiated} checked={idpInitiated} onCheckedChange={setIdpInitiated} className="mt-0.5" />
         <div className="flex flex-col gap-0.5">
@@ -323,28 +381,25 @@ export function TestResultCard({ result, onDismiss }: { result: TestResult; onDi
   )
 }
 
-function DomainRow({ domain }: { domain: VerifiedDomain }) {
-  const scope = useOrg()
-  const queryClient = useQueryClient()
+/** A domain to verify, as the server or Gantry Cloud reports it. */
+export type DomainRecord = Pick<VerifiedDomain, 'domain' | 'verified' | 'txt_record'>
+
+/** What a domains card does: add, verify (check the TXT record), and remove. */
+export type DomainActions = {
+  add: (domain: string) => Promise<unknown>
+  verify: (domain: string) => Promise<unknown>
+  remove: (domain: string) => Promise<unknown>
+}
+
+function DomainRow({ domain, actions }: { domain: DomainRecord; actions: DomainActions }) {
   const [confirm, setConfirm] = useState(false)
-  const refresh = () =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: queries.ssoDomains(scope).queryKey }),
-      queryClient.invalidateQueries({ queryKey: queries.ssoEnforcement(scope).queryKey }),
-    ])
   const verify = useMutation({
-    mutationFn: () => scope.client.verifySsoDomain(scope.org.slug, domain.domain),
-    onSuccess: async () => {
-      await refresh()
-      toast.success(`Verified ${domain.domain}`)
-    },
+    mutationFn: () => actions.verify(domain.domain),
+    onSuccess: () => toast.success(`Verified ${domain.domain}`),
   })
   const remove = useMutation({
-    mutationFn: () => scope.client.deleteSsoDomain(scope.org.slug, domain.domain),
-    onSuccess: async () => {
-      setConfirm(false)
-      await refresh()
-    },
+    mutationFn: () => actions.remove(domain.domain),
+    onSuccess: () => setConfirm(false),
   })
   return (
     <li className="flex flex-col gap-3 border-b px-4 py-3 last:border-b-0">
@@ -386,39 +441,42 @@ function DomainRow({ domain }: { domain: VerifiedDomain }) {
   )
 }
 
-/** Email domains the org proves it controls with a DNS record, which enforcement applies to. */
-export function VerifiedDomainsCard() {
-  const scope = useOrg()
-  const queryClient = useQueryClient()
-  const domains = useQuery(queries.ssoDomains(scope))
+/** Email domains proven with a DNS TXT record, which enforcement applies to. */
+export function VerifiedDomainsCard({
+  domains,
+  error,
+  actions,
+  description,
+}: {
+  /** `undefined` while loading. */
+  domains: DomainRecord[] | undefined
+  error: unknown
+  actions: DomainActions
+  description: React.ReactNode
+}) {
   const id = useId()
   const [domain, setDomain] = useState('')
   const add = useMutation({
-    mutationFn: () => scope.client.addSsoDomain(scope.org.slug, domain.trim()),
-    onSuccess: async () => {
-      setDomain('')
-      await queryClient.invalidateQueries({ queryKey: queries.ssoDomains(scope).queryKey })
-    },
+    mutationFn: () => actions.add(domain.trim()),
+    onSuccess: () => setDomain(''),
   })
   return (
     <Card size="sm">
       <CardHeader>
         <CardTitle>Verified domains</CardTitle>
-        <CardDescription>
-          Prove your organization controls an email domain by publishing a DNS TXT record. SSO enforcement applies to people at verified domains.
-        </CardDescription>
+        <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {domains.isPending ? (
+        {domains === undefined && !error ? (
           <SkeletonRows rows={1} columns={2} />
-        ) : domains.data && domains.data.domains.length > 0 ? (
+        ) : domains && domains.length > 0 ? (
           <ul className="overflow-hidden rounded-lg border bg-card">
-            {domains.data.domains.map((d) => (
-              <DomainRow key={d.domain} domain={d} />
+            {domains.map((d) => (
+              <DomainRow key={d.domain} domain={d} actions={actions} />
             ))}
           </ul>
         ) : (
-          <InlineError error={domains.error} />
+          <InlineError error={error} />
         )}
         <form
           className="flex items-end gap-2"
@@ -442,75 +500,112 @@ export function VerifiedDomainsCard() {
   )
 }
 
-/** The enforcement switch, with what it does and what it needs. */
-export function EnforcementCard() {
+/** The org's verified domains. */
+export function OrgVerifiedDomainsCard() {
   const scope = useOrg()
-  const cloud = useTarget().mode !== 'self-hosted'
   const queryClient = useQueryClient()
-  const enforcement = useQuery(queries.ssoEnforcement(scope))
+  const domains = useQuery(queries.ssoDomains(scope))
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queries.ssoDomains(scope).queryKey }),
+      queryClient.invalidateQueries({ queryKey: queries.ssoEnforcement(scope).queryKey }),
+    ])
+  return (
+    <VerifiedDomainsCard
+      domains={domains.data?.domains}
+      error={domains.error}
+      description="Prove your organization controls an email domain by publishing a DNS TXT record. SSO enforcement applies to people at verified domains."
+      actions={{
+        add: async (domain) => {
+          await scope.client.addSsoDomain(scope.org.slug, domain)
+          await refresh()
+        },
+        verify: async (domain) => {
+          await scope.client.verifySsoDomain(scope.org.slug, domain)
+          await refresh()
+        },
+        remove: async (domain) => {
+          await scope.client.deleteSsoDomain(scope.org.slug, domain)
+          await refresh()
+        },
+      }}
+    />
+  )
+}
+
+/** The enforcement switch, with what it does (`description`) and what it still needs (`blocker`). */
+export function EnforcementCard({
+  enforced,
+  domains,
+  blocker,
+  updatedAt,
+  updatedBy,
+  description,
+  confirmDescription,
+  error,
+  onSet,
+}: {
+  /** `undefined` while loading. */
+  enforced: boolean | undefined
+  domains: string[]
+  blocker: string | null
+  updatedAt?: string | null
+  updatedBy?: string | null
+  description: React.ReactNode
+  confirmDescription: string
+  error?: unknown
+  onSet: (enforced: boolean) => Promise<unknown>
+}) {
   const [confirm, setConfirm] = useState(false)
   const set = useMutation({
-    mutationFn: (enforced: boolean) => scope.client.setSsoEnforcement(scope.org.slug, enforced),
-    onSuccess: async (result) => {
+    mutationFn: onSet,
+    onSuccess: (_, on) => {
       setConfirm(false)
-      queryClient.setQueryData(queries.ssoEnforcement(scope).queryKey, result)
-      toast.success(result.enforced ? 'SSO is now required' : 'SSO is no longer required')
+      toast.success(on ? 'SSO is now required' : 'SSO is no longer required')
     },
   })
-  const data = enforcement.data
-  const how = cloud ? "their company's single sign-on at Gantry Cloud" : "this organization's single sign-on"
-  const blocker = !data
-    ? null
-    : data.domains.length === 0
-      ? 'Verify a domain first.'
-      : data.provider === null
-        ? 'Set up single sign-on first.'
-        : null
+  const loaded = enforced !== undefined
   return (
     <Card size="sm">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <LockIcon className="size-4 text-muted-foreground" />
           Require single sign-on
-          {data && (data.enforced ? <Badge variant="success">On</Badge> : <Badge variant="secondary">Off</Badge>)}
+          {loaded && (enforced ? <Badge variant="success">On</Badge> : <Badge variant="secondary">Off</Badge>)}
         </CardTitle>
-        <CardDescription>
-          When on, people whose email is at a verified domain can reach {scope.org.slug} only through {how}. Their sessions from any other sign-in
-          {cloud ? ' (an email link, GitHub, or Google)' : ''} stop working here at once and they are asked to sign in again. API tokens keep
-          working, and people at other domains are not affected. Every change is recorded in the audit log.
-        </CardDescription>
+        <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        {data && data.domains.length > 0 && (
+        {domains.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
             Applies to
-            {data.domains.map((d) => (
+            {domains.map((d) => (
               <Badge key={d} variant="outline">
                 {d}
               </Badge>
             ))}
           </div>
         )}
-        {data?.updated_at && (
+        {updatedAt && (
           <p className="text-xs text-muted-foreground">
-            Last changed <RelativeTime iso={data.updated_at} />
-            {data.updated_by ? ` by ${data.updated_by}` : ''}
+            Last changed <RelativeTime iso={updatedAt} />
+            {updatedBy ? ` by ${updatedBy}` : ''}
           </p>
         )}
-        <InlineError error={enforcement.error ?? (data?.enforced ? set.error : null)} />
+        <InlineError error={error ?? (enforced ? set.error : null)} />
         <div className="flex items-center gap-3">
-          {data?.enforced ? (
+          {enforced ? (
             <Button variant="outline" disabled={set.isPending} onClick={() => set.mutate(false)}>
               {set.isPending && <Spinner />}
               Stop requiring SSO
             </Button>
           ) : (
             <ConfirmDialog
-              trigger={<Button disabled={!data || blocker !== null}>Require SSO</Button>}
+              trigger={<Button disabled={!loaded || blocker !== null}>Require SSO</Button>}
               open={confirm}
               onOpenChange={setConfirm}
               title="Require single sign-on?"
-              description={`People at ${data?.domains.join(', ')} will be signed out of ${scope.org.slug} unless they signed in through ${how}. You must have signed in that way yourself.`}
+              description={confirmDescription}
               confirm="Require SSO"
               pending={set.isPending}
               error={set.error}
@@ -521,5 +616,39 @@ export function EnforcementCard() {
         </div>
       </CardContent>
     </Card>
+  )
+}
+
+/** The org's enforcement. */
+export function OrgEnforcementCard() {
+  const scope = useOrg()
+  const cloud = useTarget().mode !== 'self-hosted'
+  const queryClient = useQueryClient()
+  const enforcement = useQuery(queries.ssoEnforcement(scope))
+  const data = enforcement.data
+  const how = cloud ? "their company's single sign-on at Gantry Cloud" : "this organization's single sign-on"
+  const blocker = !data ? null : data.domains.length === 0 ? 'Verify a domain first.' : data.provider === null ? 'Set up single sign-on first.' : null
+  return (
+    <EnforcementCard
+      enforced={data?.enforced}
+      domains={data?.domains ?? []}
+      blocker={blocker}
+      updatedAt={data?.updated_at}
+      updatedBy={data?.updated_by}
+      error={enforcement.error}
+      description={
+        <>
+          When on, people whose email is at a verified domain can reach {scope.org.slug} only through {how}. Their sessions from any other sign-in
+          {cloud ? ' (an email link, GitHub, or Google)' : ''} stop working here at once and they are asked to sign in again. Their personal API
+          tokens stop too until they authorize them on the Tokens page while signed in through SSO; tokens owned by the org and trusted publishing
+          keep working. People at other domains are not affected. Every change is recorded in the audit log.
+        </>
+      }
+      confirmDescription={`People at ${data?.domains.join(', ')} will be signed out of ${scope.org.slug} unless they signed in through ${how}. You must have signed in that way yourself.`}
+      onSet={async (enforced) => {
+        const result = await scope.client.setSsoEnforcement(scope.org.slug, enforced)
+        queryClient.setQueryData(queries.ssoEnforcement(scope).queryKey, result)
+      }}
+    />
   )
 }
