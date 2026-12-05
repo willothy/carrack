@@ -32,35 +32,47 @@ Gantry Cloud keeps everything in Postgres and may run any number of replicas. Th
 
 ## Docker Compose
 
-Each file is standalone; run them from anywhere with `-f`. Put the variables in your shell or in a `.env` file next
-to the compose file.
+Each file is standalone; run them from anywhere with `-f`. Secrets are files in `deploy/compose/secrets/`
+(ignored by git), mounted into the containers under `/run/secrets` and read through `_FILE` variables, so they
+never appear in `docker inspect`; other settings come from your shell or a `.env` file next to the compose file.
 
 ```sh
-export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm ghcr.io/willothy/gantry token generate)
-export GANTRY_PUBLIC_URL=https://registry.example.com      # default http://localhost:8080
+cd deploy/compose
+mkdir -p secrets
+openssl rand -base64 32 > secrets/encryption-key       # every variant
+openssl rand -hex 24 > secrets/postgres-password       # postgres-minio.yml
+export GANTRY_PUBLIC_URL=https://registry.example.com  # default http://localhost:8080
 
-docker compose -f deploy/compose/docker-compose.yml up -d                       # one Gantry, one volume
-docker compose -f deploy/compose/postgres-minio.yml up -d --scale gantry=3      # Postgres, MinIO, replicas behind Caddy
-docker compose -f deploy/compose/bucket-log.yml up -d                           # one Gantry, metadata logged to MinIO
+docker compose -f docker-compose.yml up -d                       # one Gantry, one volume
+docker compose -f postgres-minio.yml up -d --scale gantry=3      # Postgres, MinIO, replicas behind Caddy
+docker compose -f bucket-log.yml up -d                           # one Gantry, metadata logged to MinIO
+docker compose -f docker-compose.yml --profile dashboard up -d   # any of them, with the dashboard
 
-docker compose -f deploy/compose/docker-compose.yml --profile dashboard up -d   # any of them, with the dashboard
+docker compose -f docker-compose.yml logs gantry | grep setup_token
 ```
+
+On its first start Gantry logs a one-time setup token: open `$GANTRY_PUBLIC_URL/setup`, enter it, and keep the
+instance administrator token it shows. For unattended installs, add a `bootstrap-token` secret (from
+`docker run --rm ghcr.io/willothy/gantry token generate`) and `GANTRY_BOOTSTRAP_TOKEN_FILE` the same way as the
+encryption key.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token (required to create orgs and tokens) |
 | `GANTRY_PUBLIC_URL` | `http://localhost:8080` | Where clients and browsers reach Gantry; also the dashboard's `GANTRY_API_URL` |
 | `GANTRY_DASHBOARD_URL` | `http://localhost:3000` | Where browsers reach the dashboard; Gantry allows it in `GANTRY_DASHBOARD_ORIGINS` |
 | `GANTRY_PORT`, `GANTRY_DASHBOARD_PORT` | `8080`, `3000` | Host ports |
-| `GANTRY_ENCRYPTION_KEY`, `GANTRY_DEFAULT_ORG` | | Passed through when set |
+| `GANTRY_DEFAULT_ORG` | | Passed through when set |
+| `GANTRY_SECRETS_DIR` | `./secrets` | Where the secret files are, relative to the compose file |
 | `GANTRY_IMAGE`, `GANTRY_DASHBOARD_IMAGE`, `GANTRY_TAG` | ghcr.io images, `latest` | Which images to run |
-| `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | `gantry`, `gantry`, `gantrygantry` | Change these outside a laptop |
+| `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | `gantry`, `gantrygantry` | MinIO's keys, which Gantry's S3 client reads from its environment (it takes no files); change them outside a laptop |
 
 - **`docker-compose.yml`**: everything (metadata and blobs) is on the `gantry-data` volume, so back it up. Point
   `GANTRY_STORAGE_URL` at a bucket to keep blobs out of it.
-- **`postgres-minio.yml`**: replicas hold nothing locally. Caddy re-resolves the `gantry` service every few seconds
-  and round-robins across the replicas, so `--scale` takes effect without a restart. Replace `minio.yml` with your
-  own bucket by setting `GANTRY_STORAGE_URL` and the `AWS_*` variables.
+- **`postgres-minio.yml`**: replicas hold nothing locally. Postgres and Gantry read the same
+  `secrets/postgres-password`; Gantry reloads it when the file changes (see
+  [docs/secrets.md](../docs/secrets.md#database-credentials)). Caddy re-resolves the `gantry` service every few
+  seconds and round-robins across the replicas, so `--scale` takes effect without a restart. Replace `minio.yml`
+  with your own bucket by setting `GANTRY_STORAGE_URL` and the `AWS_*` variables.
 - **`bucket-log.yml`**: the bucket is the only state; delete the `gantry-cache` volume and the next start restores
   from it. Never scale this service.
 
@@ -69,18 +81,20 @@ Put TLS in front for anything but a local trial (Docker clients refuse plain HTT
 ## Kubernetes (Helm)
 
 ```sh
-kubectl create secret generic gantry \
-  --from-literal=bootstrap-token="$(docker run --rm ghcr.io/willothy/gantry token generate)" \
-  --from-literal=encryption-key="$(openssl rand -base64 32)"
+kubectl create secret generic gantry --from-literal=encryption-key="$(openssl rand -base64 32)"
 
 # Embedded metadata on a PersistentVolume: a StatefulSet with one replica.
 helm install gantry oci://ghcr.io/willothy/charts/gantry --version 0.1.0 \
   --set secret.name=gantry --set ingress.enabled=true --set 'ingress.hosts[0]=registry.example.com'
+kubectl logs statefulset/gantry | grep setup_token     # then open https://registry.example.com/setup
 
-# Postgres metadata and S3 blobs: a Deployment with three replicas (add database-url to the Secret).
+# Postgres metadata, S3 blobs, and AWS KMS, all through IRSA: a Deployment with three replicas and no stored keys.
+kubectl create secret generic gantry --from-literal=database-password='...'
 helm install gantry oci://ghcr.io/willothy/charts/gantry --version 0.1.0 \
-  --set secret.name=gantry --set metadata.backend=postgres --set replicaCount=3 \
-  --set storage.url=s3://my-bucket/gantry \
+  --set metadata.backend=postgres --set replicaCount=3 \
+  --set metadata.databaseUrl=postgres://gantry@db.internal:5432/gantry \
+  --set secret.name=gantry --set secret.keys.encryptionKey= \
+  --set storage.url=s3://my-bucket/gantry --set 'encryption.kmsKeys[0]=awskms:alias/gantry' \
   --set serviceAccount.create=true \
   --set serviceAccount.annotations."eks\.amazonaws\.com/role-arn"=arn:aws:iam::123456789012:role/gantry
 ```
@@ -93,12 +107,27 @@ documents every setting; the main ones:
 | `metadata.backend` | `embedded` | `embedded` (StatefulSet + PVC), `bucketLog` or `tursoCloud` (Deployment, one replica, `Recreate`, emptyDir), `postgres` (Deployment, rolling) |
 | `replicaCount` | `1` | More than one is refused unless the backend is `postgres` |
 | `storage.url` | | Blob bucket; required for every backend but `embedded` |
-| `secret.name` | | An existing Secret; keys `bootstrap-token`, `encryption-key`, `database-url` (postgres), `turso-auth-token` (tursoCloud), renamed with `secret.keys.*` |
+| `secret.name` | | An existing Secret, mounted as files under `/run/secrets/gantry` and passed with `_FILE` variables |
+| `secret.keys.*` | `encryption-key`; postgres `database-url` or `database-password`; tursoCloud `turso-auth-token`; no `bootstrapToken` | Which keys of the Secret to use; `""` leaves one out |
+| `encryption.kmsKeys` | | `awskms:…` or `vault:…`: envelope encryption through the pod's identity, instead of an encryption key in the Secret |
+| `encryption.vault.*` | | `address`, `kubernetesRole` (Vault's Kubernetes auth with the pod's service account token), `kubernetesMount` |
+| `serviceAccount.*` | default account | `create` and `annotations` for IRSA or GKE workload identity, so bucket and KMS access need no keys |
 | `publicUrl` | the first ingress host | `GANTRY_PUBLIC_URL` |
 | `ingress.*` | disabled | Hosts, TLS, class, annotations; raise the controller's body size limit for pushes (`nginx.ingress.kubernetes.io/proxy-body-size: "0"`) |
-| `extraEnv`, `extraEnvFrom` | | Anything else, such as `AWS_*` credentials or `GANTRY_OUTBOUND_ALLOW_CIDRS` |
+| `extraEnv`, `extraEnvFrom` | | Anything else, such as `AWS_*` keys where there is no workload identity, or `GANTRY_OUTBOUND_ALLOW_CIDRS` |
 | `resources` | 100m / 256Mi requested, 1Gi limit | Per replica |
 | `dashboard.enabled` | `false` | Adds the dashboard's Deployment and Service (below) |
+
+There is no bootstrap token by default: Gantry logs a one-time setup token on its first start (the install's notes
+print the command to find it). Set `secret.keys.bootstrapToken` (and `bootstrapTokenExpires`) for unattended
+installs. Because the Secret is mounted rather than copied into the environment, rotating the encryption keyring,
+the database password, or the Turso token is a Secret update; Gantry picks it up within seconds
+([docs/secrets.md](../docs/secrets.md#rotation-runbooks)).
+
+For KMS, give the pod an identity the KMS trusts: on EKS, IRSA (`serviceAccount.annotations` with
+`eks.amazonaws.com/role-arn`, a role allowed `kms:Encrypt` and `kms:Decrypt`) or Pod Identity; with Vault, enable its
+Kubernetes auth method and set `encryption.vault.kubernetesRole` to a role bound to the chart's service account with
+`update` on `transit/encrypt/<key>` and `transit/decrypt/<key>`. The same identity serves the bucket.
 
 Probes hit `/healthz`; a startup probe allows ten minutes for a bucket-log or Turso Cloud restore. Pods run as
 UID 65532 with a read-only root filesystem and no capabilities.
@@ -111,8 +140,8 @@ and Gantry's `GANTRY_DASHBOARD_ORIGINS` includes the dashboard's URL. Pick where
 - **Its own host**: `--set dashboard.ingress.host=dashboard.example.com` (with `dashboard.ingress.tls` for HTTPS)
   adds a rule for that host.
 - **The registry's host**: with no `dashboard.ingress.host`, the Ingress sends `/v2`, `/api`, `/auth`, `/npm`,
-  `/cargo`, `/cloud`, and `/healthz` to Gantry and everything else to the dashboard, so one host serves both. An org
-  named like one of those prefixes cannot be opened in the dashboard this way.
+  `/cargo`, `/cloud`, `/setup`, and `/healthz` to Gantry and everything else to the dashboard, so one host serves
+  both. An org named like one of those prefixes cannot be opened in the dashboard this way.
 - **No ingress**: set `dashboard.publicUrl` to wherever you expose the `<release>-gantry-dashboard` Service.
 
 ## Fly.io and Vercel
