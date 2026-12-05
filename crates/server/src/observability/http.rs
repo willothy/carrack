@@ -18,7 +18,9 @@ use axum::{
 use bytes::Bytes;
 use gantry_core::{format::MatchedRoute, upstream::CACHE_HEADER};
 use http_body::{Frame, SizeHint};
+use opentelemetry::trace::TraceContextExt;
 use pin_project_lite::pin_project;
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::surface::Surface;
 
@@ -62,6 +64,8 @@ pub async fn track(request: Request, next: Next) -> Response {
     let span = tracing::Span::current();
     span.record("http.route", route.as_str());
     span.record("otel.name", format!("{method} {route}"));
+    // The exported span started before the route was known; rename it.
+    span.context().span().update_name(format!("{method} {route}"));
     span.record("http.response.status_code", response.status().as_u16());
     metrics::counter!(
         "gantry_http_requests_total",

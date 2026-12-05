@@ -1,5 +1,6 @@
-//! Graceful shutdown: fail /readyz, keep serving for GANTRY_SHUTDOWN_DELAY,
-//! close the listener, and give what is in flight GANTRY_SHUTDOWN_TIMEOUT.
+//! Graceful shutdown: fail /readyz, keep serving for GANTRY_SHUTDOWN_DELAY
+//! (or until a second signal), close the listener, and give what is in flight
+//! GANTRY_SHUTDOWN_TIMEOUT.
 
 use std::{
     net::SocketAddr,
@@ -37,7 +38,10 @@ pub async fn serve(
                     draining.start();
                     if !delay.is_zero() {
                         tracing::info!(delay = ?delay, "failing /readyz; still serving until the delay ends");
-                        tokio::time::sleep(delay).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(delay) => {}
+                            () = shutdown_signal() => tracing::info!("a second signal cut the delay short"),
+                        }
                     }
                 }
                 fenced = fenced => {
