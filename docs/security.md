@@ -181,6 +181,9 @@ Findings from the review that wrote this document. Each is open unless marked.
 - **Images**: every pull request builds the three images and scans them with Trivy; the build fails on critical
   or high findings that have a fix. An accepted finding goes into `.trivyignore` with its reason and an
   `exp:` date, after which it fails again.
+- **Scorecard exceptions**: the e2e scripts in `scripts/` install test clients (npm packages, cargo crates)
+  without pinned hashes; they run only in CI and on developer machines, never in a release. Accepted advisories
+  are repeated in `osv-scanner.toml` so Scorecard and OSV-Scanner agree with `deny.toml`.
 - **Fuzzing**: `fuzz/` holds cargo-fuzz targets for every parser that sees untrusted input (below); CI runs each
   for a short while nightly and on pull requests that touch them; `scripts/fuzz.sh` runs them locally.
 
@@ -198,3 +201,14 @@ Findings from the review that wrote this document. Each is open unless marked.
 
 Gantry never opens npm tarballs or `.crate` archives (G2), so there is no tarball reader to fuzz; the targets cover
 what is parsed from them: the base64 attachment and its hashes, and the publish metadata.
+
+## Repository settings
+
+Some controls are GitHub settings rather than files, and an administrator turns them on:
+
+| Setting | Where | Why |
+| --- | --- | --- |
+| Private vulnerability reporting | Settings → Code security | The reporting channel SECURITY.md points to |
+| Dependabot alerts and security updates | Settings → Code security | Security pull requests as soon as an advisory is published |
+| Require actions pinned to a full-length commit SHA | Settings → Actions → General | Keeps new workflows pinned, as zizmor checks |
+| Branch protection (or a ruleset) on `main` with required checks | Settings → Rules | Scorecard's Branch-Protection and Code-Review checks; changes reach `main` only through reviewed, green pull requests |
