@@ -18,6 +18,7 @@ pub mod identity;
 pub mod limits;
 pub mod meta;
 pub mod model;
+pub mod scim;
 pub mod search;
 pub mod service;
 pub mod session_keys;

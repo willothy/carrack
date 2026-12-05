@@ -18,6 +18,7 @@ use gantry_core::{
     model::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
     },
+    scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -174,6 +175,17 @@ instrumented! {
     org_domains(org_id: &str) -> Vec<AutoJoinDomain>;
     put_org_domains(org_id: &str, domains: &[AutoJoinDomain], audit: &AuditRecord) -> ();
     domain_orgs(domain: &str) -> Vec<(String, Role)>;
+    list_users() -> Vec<User>;
+    users_by_email(email: &str) -> Vec<(User, Vec<String>)>;
+    add_user_identity(identity: &UserIdentity, audit: &AuditRecord) -> ();
+    set_user_suspended(user_id: &str, suspended: bool, audit: &AuditRecord) -> bool;
+    delete_user(user_id: &str, audit: &AuditRecord) -> bool;
+    set_member_suspended(org_id: &str, user_id: &str, suspended: bool, audit: &AuditRecord) -> bool;
+    scim_members(org_id: &str, filter: &ScimMemberFilter) -> Vec<ScimMember>;
+    create_scim_member(member: &NewScimMember, audit: &AuditRecord) -> ();
+    put_scim_user(scim: &ScimUser, audit: &AuditRecord) -> ();
+    scim_groups(org_id: &str) -> Vec<ScimGroup>;
+    put_scim_group(group: &ScimGroup, audit: &AuditRecord) -> ();
     cloud_link() -> Option<CloudLink>;
     put_cloud_link(link: &CloudLink, audit: &AuditRecord) -> ();
     sealed_secrets() -> Vec<SealedSecret>;

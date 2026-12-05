@@ -8,6 +8,7 @@ use gantry_core::{
         CloudLink, Invitation, Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User,
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
+    scim::{ScimGroup, ScimMember, ScimUser},
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -59,7 +60,7 @@ pub fn opt_ts(row: &Row, idx: usize) -> Result<Option<DateTime<Utc>>> {
         .transpose()
 }
 
-fn json<T: serde::de::DeserializeOwned>(row: &Row, idx: usize) -> Result<T> {
+pub fn json<T: serde::de::DeserializeOwned>(row: &Row, idx: usize) -> Result<T> {
     serde_json::from_str(&text(row, idx)?).map_err(|e| Error::Database(format!("column {idx}: {e}")))
 }
 
@@ -211,16 +212,17 @@ pub fn audit_event(row: &Row) -> Result<AuditEvent> {
     })
 }
 
-pub const USER_COLS: &str = "u.id, u.email, u.name, u.created_at, u.last_login_at";
+pub const USER_COLS: &str = "u.id, u.email, u.name, u.created_at, u.last_login_at, u.suspended_at";
 
-/// A user from the five `USER_COLS` starting at column `at`.
-fn user_at(row: &Row, at: usize) -> Result<User> {
+/// A user from the six `USER_COLS` starting at column `at`.
+pub fn user_at(row: &Row, at: usize) -> Result<User> {
     Ok(User {
         id: text(row, at)?,
         email: text(row, at + 1)?,
         name: opt_text(row, at + 2)?,
         created_at: ts(row, at + 3)?,
         last_login_at: opt_ts(row, at + 4)?,
+        suspended_at: opt_ts(row, at + 5)?,
     })
 }
 
@@ -228,7 +230,7 @@ pub fn user(row: &Row) -> Result<User> {
     user_at(row, 0)
 }
 
-pub const MEMBERSHIP_COLS: &str = "m.org_id, m.user_id, m.role, m.created_at";
+pub const MEMBERSHIP_COLS: &str = "m.org_id, m.user_id, m.role, m.created_at, m.suspended_at";
 
 pub fn membership(row: &Row) -> Result<Membership> {
     Ok(Membership {
@@ -236,12 +238,45 @@ pub fn membership(row: &Row) -> Result<Membership> {
         user_id: text(row, 1)?,
         role: text(row, 2)?.parse()?,
         created_at: ts(row, 3)?,
+        suspended_at: opt_ts(row, 4)?,
     })
 }
 
 /// `MEMBERSHIP_COLS` followed by `USER_COLS`.
 pub fn member(row: &Row) -> Result<(Membership, User)> {
-    Ok((membership(row)?, user_at(row, 4)?))
+    Ok((membership(row)?, user_at(row, 5)?))
+}
+
+pub const SCIM_USER_COLS: &str =
+    "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at";
+
+/// `MEMBERSHIP_COLS`, `USER_COLS`, `SCIM_USER_COLS` (null without a
+/// record), then whether the user has an identity.
+pub fn scim_member(row: &Row) -> Result<ScimMember> {
+    let (membership, user) = member(row)?;
+    let scim = match opt_text(row, 11)? {
+        None => None,
+        Some(org_id) => Some(ScimUser {
+            org_id,
+            user_id: text(row, 12)?,
+            user_name: text(row, 13)?,
+            external_id: opt_text(row, 14)?,
+            attributes: json(row, 15)?,
+            created_at: ts(row, 16)?,
+            updated_at: ts(row, 17)?,
+        }),
+    };
+    Ok(ScimMember { membership, user, scim, linked: int(row, 18)? != 0 })
+}
+
+pub fn scim_group(row: &Row) -> Result<ScimGroup> {
+    Ok(ScimGroup {
+        team_id: text(row, 0)?,
+        org_id: text(row, 1)?,
+        external_id: opt_text(row, 2)?,
+        created_at: ts(row, 3)?,
+        updated_at: ts(row, 4)?,
+    })
 }
 
 pub const TEAM_COLS: &str = "t.id, t.org_id, t.slug, t.name, t.idp_group, t.grants, t.created_at, t.updated_at";

@@ -64,7 +64,14 @@ pub fn publish(registry: &Registry, package: &str, version: &str, digest: &Diges
 
 pub async fn user(meta: &dyn MetaStore, org: &Org, email: &str) -> User {
     let now = Utc::now();
-    let user = User { id: new_id(), email: email.into(), name: None, created_at: now, last_login_at: Some(now) };
+    let user = User {
+        id: new_id(),
+        email: email.into(),
+        name: None,
+        created_at: now,
+        last_login_at: Some(now),
+        suspended_at: None,
+    };
     let identity =
         UserIdentity { issuer: "https://idp".into(), subject: email.into(), user_id: user.id.clone(), created_at: now };
     meta.create_user(&user, &identity, &audit(Some(&org.id), "user.create")).await.unwrap();

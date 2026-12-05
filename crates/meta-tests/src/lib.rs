@@ -15,6 +15,7 @@ pub mod fixtures;
 mod gc;
 mod identity;
 mod keys;
+mod lifecycle;
 mod orgs;
 mod packages;
 mod search;
@@ -25,8 +26,8 @@ mod upstream;
 mod webhooks;
 
 pub use self::{
-    audit::*, cloud::*, gc::*, identity::*, keys::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
-    webhooks::*,
+    audit::*, cloud::*, gc::*, identity::*, keys::*, lifecycle::*, orgs::*, packages::*, search::*, sso::*, tokens::*,
+    upstream::*, webhooks::*,
 };
 
 /// Expands to one test per case. `$open` names an async function returning
@@ -86,6 +87,11 @@ macro_rules! suite {
             claims_race_upstream_entries,
             invitations_accept_once,
             org_domains_replace,
+            member_suspension_revokes_their_tokens,
+            removing_a_member_revokes_their_tokens,
+            user_suspension_and_deletion,
+            scim_members_provision_and_link,
+            scim_groups_follow_their_teams,
             cloud_link_replaces,
             orgs_are_created_with_their_admin,
             sealed_secrets_reseal_once,

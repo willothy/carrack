@@ -53,6 +53,7 @@ async fn user(gantry: &Gantry, ctx: &Ctx, org_id: Option<&str>, issuer: &str, pr
                 name: profile.name.clone(),
                 created_at: now,
                 last_login_at: Some(now),
+                suspended_at: None,
             };
             let identity = UserIdentity {
                 issuer: issuer.to_owned(),

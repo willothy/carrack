@@ -33,6 +33,7 @@ pub async fn users_memberships_and_teams(meta: &dyn MetaStore) {
         name: Some("Ada".into()),
         created_at: now,
         last_login_at: Some(now),
+        suspended_at: None,
     };
     let identity = UserIdentity {
         issuer: "https://idp".into(),
