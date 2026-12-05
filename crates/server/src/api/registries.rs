@@ -7,7 +7,7 @@ use axum::{
 use chrono::{TimeDelta, Utc};
 use gantry_core::{
     Error,
-    auth::Action,
+    auth::{Action, Grant},
     gc::Period,
     model::{Registry, RegistryFormat, Upstream, Visibility, new_id, validate_slug},
 };
@@ -122,6 +122,15 @@ async fn show(
     Ok(Json(readable_registry(&state, &ctx, &org, &registry).await?.1))
 }
 
+/// Deletes a registry: its packages, versions, tags, cache entries, and
+/// policies go with it, and garbage collection frees the blobs no other
+/// registry uses. Grants name registries by glob, so a new registry with the
+/// same name would inherit every grant that names this one exactly; those
+/// are cleaned up first: tokens with such a grant are revoked, teams lose
+/// the grant, trust policies with one are deleted, and webhooks filtered to
+/// the registry are disabled. A crash midway leaves the registry and less
+/// access, never the other way round. Wildcard grants (`*`, `js-*`) are
+/// left alone: they are meant to cover registries that do not exist yet.
 async fn delete(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
@@ -131,7 +140,55 @@ async fn delete(
     if !ctx.principal.is_org_admin(&org.id) {
         return Err(Error::forbidden("deleting a registry needs an org administrator token").into());
     }
-    let audit = ctx.audit(Some(&org.id), "registry.delete", format!("{}/{}", org.slug, registry.slug), json!({}));
-    state.gantry.meta.delete_registry(&registry.id, &audit).await?;
+    let meta = &state.gantry.meta;
+    let target = format!("{}/{}", org.slug, registry.slug);
+    let names = |grants: &[Grant]| grants.iter().any(|g| g.registries == registry.slug);
+    let why = json!({ "reason": "registry.delete", "registry": target });
+    let mut revoked_tokens = 0;
+    for token in meta.list_tokens(Some(&org.id)).await? {
+        if token.revoked_at.is_none() && names(&token.grants) {
+            let details = json!({ "name": token.name, "reason": "registry.delete", "registry": target });
+            revoked_tokens += u32::from(
+                meta.revoke_token(&token.id, &ctx.audit(Some(&org.id), "token.revoke", &token.id, details)).await?,
+            );
+        }
+    }
+    let mut teams = 0;
+    for mut team in meta.list_teams(&org.id).await? {
+        if names(&team.grants) {
+            team.grants.retain(|g| g.registries != registry.slug);
+            team.updated_at = Utc::now();
+            let audit = ctx.audit(Some(&org.id), "team.update", format!("{}/{}", org.slug, team.slug), why.clone());
+            meta.update_team(&team, &audit).await?;
+            teams += 1;
+        }
+    }
+    let mut trust_policies = 0;
+    for policy in meta.list_trust_policies(&org.id).await? {
+        if names(&policy.grants) {
+            let details = json!({ "id": policy.id, "reason": "registry.delete", "registry": target });
+            meta.delete_trust_policy(
+                &policy.id,
+                &ctx.audit(Some(&org.id), "trust_policy.delete", &policy.name, details),
+            )
+            .await?;
+            trust_policies += 1;
+        }
+    }
+    let mut webhooks = 0;
+    for mut webhook in meta.list_webhooks(&org.id).await? {
+        let filtered = webhook.filter.as_deref().and_then(|f| f.split('/').next()) == Some(registry.slug.as_str());
+        if filtered && webhook.enabled {
+            webhook.enabled = false;
+            webhook.disabled_reason = Some("registry_deleted".to_owned());
+            meta.update_webhook(&webhook, &ctx.audit(Some(&org.id), "webhook.disable", &webhook.id, why.clone()))
+                .await?;
+            webhooks += 1;
+        }
+    }
+    let details = json!({
+        "revoked_tokens": revoked_tokens, "teams": teams, "trust_policies": trust_policies, "disabled_webhooks": webhooks,
+    });
+    meta.delete_registry(&registry.id, &ctx.audit(Some(&org.id), "registry.delete", target, details)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
