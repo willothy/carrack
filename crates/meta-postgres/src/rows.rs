@@ -300,7 +300,7 @@ pub fn member(
 
 macro_rules! scim_user_cols {
     () => {
-        "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at"
+        "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at, s.id"
     };
 }
 
@@ -326,6 +326,7 @@ pub fn scim_member(row: PgRow) -> Result<ScimMember> {
     let scim = match row.try_get::<Option<String>, _>(11).map_err(get)? {
         None => None,
         Some(org_id) => Some(ScimUser {
+            id: row.try_get(18).map_err(get)?,
             org_id,
             user_id: row.try_get(12).map_err(get)?,
             user_name: row.try_get(13).map_err(get)?,
@@ -335,7 +336,7 @@ pub fn scim_member(row: PgRow) -> Result<ScimMember> {
             updated_at: row.try_get(17).map_err(get)?,
         }),
     };
-    Ok(ScimMember { membership, user, scim, linked: row.try_get(18).map_err(get)? })
+    Ok(ScimMember { membership, user, scim, linked: row.try_get(19).map_err(get)? })
 }
 
 pub type ScimGroupRow = (String, String, Option<String>, Ts, Ts);

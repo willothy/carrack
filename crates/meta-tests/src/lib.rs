@@ -91,6 +91,7 @@ macro_rules! suite {
             removing_a_member_revokes_their_tokens,
             user_suspension_and_deletion,
             scim_members_provision_and_link,
+            pending_users_merge_into_the_person,
             scim_groups_follow_their_teams,
             cloud_link_replaces,
             orgs_are_created_with_their_admin,

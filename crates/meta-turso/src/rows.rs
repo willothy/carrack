@@ -248,7 +248,7 @@ pub fn member(row: &Row) -> Result<(Membership, User)> {
 }
 
 pub const SCIM_USER_COLS: &str =
-    "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at";
+    "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at, s.id";
 
 /// `MEMBERSHIP_COLS`, `USER_COLS`, `SCIM_USER_COLS` (null without a
 /// record), then whether the user has an identity.
@@ -257,6 +257,7 @@ pub fn scim_member(row: &Row) -> Result<ScimMember> {
     let scim = match opt_text(row, 11)? {
         None => None,
         Some(org_id) => Some(ScimUser {
+            id: text(row, 18)?,
             org_id,
             user_id: text(row, 12)?,
             user_name: text(row, 13)?,
@@ -266,7 +267,7 @@ pub fn scim_member(row: &Row) -> Result<ScimMember> {
             updated_at: ts(row, 17)?,
         }),
     };
-    Ok(ScimMember { membership, user, scim, linked: int(row, 18)? != 0 })
+    Ok(ScimMember { membership, user, scim, linked: int(row, 19)? != 0 })
 }
 
 pub fn scim_group(row: &Row) -> Result<ScimGroup> {

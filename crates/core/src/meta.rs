@@ -326,6 +326,16 @@ pub trait MetaStore: Send + Sync + 'static {
     /// sign-in). Fails with `Error::Conflict` when the identity belongs to
     /// someone.
     async fn add_user_identity(&self, identity: &UserIdentity, audit: &AuditRecord) -> Result<()>;
+    /// In one transaction, folds a pending user (one with no identity, which
+    /// SCIM provisioned for one org) into `into`, then deletes it: each of
+    /// its memberships moves to `into` with its role, creation time, and
+    /// suspension, or, where `into` is already a member, leaves `into`'s
+    /// role and suspends it too if the pending membership was suspended. Its
+    /// SCIM records and team memberships move the same way. Records `audit`
+    /// once in the chain of each org the pending user belonged to. Returns
+    /// false for a missing pending user; fails with `Error::Conflict` for one
+    /// that has an identity.
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool>;
     /// Suspends or reactivates a user everywhere; suspending revokes their
     /// tokens and sessions. Returns false for a missing user; a user already
     /// in that state is left alone, unaudited.

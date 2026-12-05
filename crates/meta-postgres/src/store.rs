@@ -90,7 +90,7 @@ async fn revoke_user_tokens(
 async fn insert_scim_user(conn: &mut PgConnection, scim: &ScimUser) -> Result<()> {
     sqlx::query(
         "INSERT INTO scim_users (org_id, user_id, user_name, user_name_key, external_id, attributes, created_at, \
-         updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (org_id, user_id) DO UPDATE SET \
+         updated_at, id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org_id, user_id) DO UPDATE SET \
          user_name = excluded.user_name, user_name_key = excluded.user_name_key, external_id = excluded.external_id, \
          attributes = excluded.attributes, updated_at = excluded.updated_at",
     )
@@ -102,6 +102,7 @@ async fn insert_scim_user(conn: &mut PgConnection, scim: &ScimUser) -> Result<()
     .bind(Json(&scim.attributes))
     .bind(scim.created_at)
     .bind(scim.updated_at)
+    .bind(&scim.id)
     .execute(&mut *conn)
     .await
     .map_err(|e| match db_err(e) {
@@ -2051,6 +2052,98 @@ impl MetaStore for PostgresMeta {
         Ok(())
     }
 
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(pending_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let linked: Option<i32> = sqlx::query_scalar("SELECT 1 FROM user_identities WHERE user_id = $1 LIMIT 1")
+            .bind(pending_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if linked.is_some() {
+            return Err(Error::conflict(format!("user {pending_id} has signed in; it is not pending")));
+        }
+        let memberships: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT org_id, suspended_at FROM org_members WHERE user_id = $1 ORDER BY org_id COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(pending_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for (org_id, suspended_at) in memberships {
+            let target: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+                "SELECT suspended_at FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE",
+            )
+            .bind(&org_id)
+            .bind(into)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            match target {
+                None => {
+                    sqlx::query("UPDATE org_members SET user_id = $1 WHERE org_id = $2 AND user_id = $3")
+                        .bind(into)
+                        .bind(&org_id)
+                        .bind(pending_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                }
+                Some(current) => {
+                    if suspended_at.is_some() && current.is_none() {
+                        sqlx::query("UPDATE org_members SET suspended_at = $1 WHERE org_id = $2 AND user_id = $3")
+                            .bind(suspended_at)
+                            .bind(&org_id)
+                            .bind(into)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(db_err)?;
+                    }
+                    sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2")
+                        .bind(&org_id)
+                        .bind(pending_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                }
+            }
+            let scim: Option<i32> = sqlx::query_scalar("SELECT 1 FROM scim_users WHERE org_id = $1 AND user_id = $2")
+                .bind(&org_id)
+                .bind(into)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let query = if scim.is_none() {
+                sqlx::query("UPDATE scim_users SET user_id = $1 WHERE org_id = $2 AND user_id = $3").bind(into)
+            } else {
+                sqlx::query("DELETE FROM scim_users WHERE org_id = $1 AND user_id = $2")
+            };
+            query.bind(&org_id).bind(pending_id).execute(&mut *tx).await.map_err(db_err)?;
+            insert_audit(&mut tx, &AuditRecord { org_id: Some(org_id), ..audit.clone() }).await?;
+        }
+        sqlx::query(
+            "INSERT INTO team_members (team_id, user_id, source, created_at) \
+             SELECT team_id, $1, source, created_at FROM team_members WHERE user_id = $2 ON CONFLICT DO NOTHING",
+        )
+        .bind(into)
+        .bind(pending_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for sql in ["DELETE FROM team_members WHERE user_id = $1", "DELETE FROM users WHERE id = $1"] {
+            sqlx::query(sql).bind(pending_id).execute(&mut *tx).await.map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
     async fn set_user_suspended(&self, user_id: &str, suspended: bool, audit: &AuditRecord) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         let current: Option<Option<DateTime<Utc>>> =
@@ -2153,6 +2246,7 @@ impl MetaStore for PostgresMeta {
         let (condition, value) = match filter {
             ScimMemberFilter::All => ("", None),
             ScimMemberFilter::UserId(id) => (" AND m.user_id = $2", Some(id.clone())),
+            ScimMemberFilter::ResourceId(id) => (" AND coalesce(s.id, m.user_id) = $2", Some(id.clone())),
             ScimMemberFilter::UserName(name) => {
                 (" AND coalesce(s.user_name_key, u.email) = $2", Some(name.to_ascii_lowercase()))
             }

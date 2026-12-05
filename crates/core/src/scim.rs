@@ -12,6 +12,11 @@ use crate::identity::{Membership, Role, User};
 /// A member as the org's SCIM client described them.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ScimUser {
+    /// The resource id the org's SCIM client knows the member by: the
+    /// user's id when SCIM first wrote the record. It stays when a pending
+    /// user is merged into the person at their first sign-in, so each org's
+    /// client keeps addressing the member by the id it was given.
+    pub id: String,
     pub org_id: String,
     pub user_id: String,
     /// Unique in the org, compared ignoring ASCII case.
@@ -43,6 +48,9 @@ pub struct ScimMember {
 pub enum ScimMemberFilter {
     All,
     UserId(String),
+    /// The SCIM resource id: the record's `id`, or the user id of a member
+    /// without a record.
+    ResourceId(String),
     /// The SCIM `userName`, ignoring ASCII case; for members without a SCIM
     /// record, their email.
     UserName(String),

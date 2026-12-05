@@ -54,6 +54,7 @@ fn revocations(events: &[AuditEvent]) -> Vec<(String, String)> {
 fn scim_user(org_id: &str, user_id: &str, user_name: &str, external_id: Option<&str>) -> ScimUser {
     let now = Utc::now();
     ScimUser {
+        id: user_id.into(),
         org_id: org_id.into(),
         user_id: user_id.into(),
         user_name: user_name.into(),
@@ -313,4 +314,70 @@ pub async fn scim_groups_follow_their_teams(meta: &dyn MetaStore) {
     assert_eq!(meta.team_members(&team.id).await.unwrap()[0].source, TeamSource::Scim);
     meta.delete_team(&team.id, &audit(Some(&acme.id), "team.delete")).await.unwrap();
     assert!(meta.scim_groups(&acme.id).await.unwrap().is_empty());
+}
+
+pub async fn pending_users_merge_into_the_person(meta: &dyn MetaStore) {
+    let a = org(meta, "a").await;
+    let b = org(meta, "b").await;
+    let person = user(meta, &a, "ada@acme.dev").await;
+    meta.set_membership(&b.id, &person.id, Role::Admin, &audit(Some(&b.id), "member.add")).await.unwrap();
+    let now = Utc::now();
+    let team = Team {
+        id: new_id(),
+        org_id: b.id.clone(),
+        slug: "eng".into(),
+        name: "Eng".into(),
+        idp_group: None,
+        grants: vec![],
+        created_at: now,
+        updated_at: now,
+    };
+    meta.create_team(&team, &audit(Some(&b.id), "team.create")).await.unwrap();
+    let mut pending_ids = Vec::new();
+    for (org, role) in [(&a, Role::Admin), (&b, Role::Member)] {
+        let pending = pending("ada@acme.dev");
+        let member = NewScimMember {
+            user: pending.clone(),
+            create_user: true,
+            role,
+            suspended: true,
+            scim: scim_user(&org.id, &pending.id, "ada@acme.dev", Some(org.slug.as_str())),
+        };
+        meta.create_scim_member(&member, &audit(Some(&org.id), "member.add")).await.unwrap();
+        pending_ids.push(pending.id);
+    }
+    let source = TeamSource::Scim;
+    meta.add_team_member(&team.id, &pending_ids[1], source, &audit(Some(&b.id), "team.member.add")).await.unwrap();
+
+    assert!(meta.merge_pending_user(&pending_ids[0], &person.id, &audit(None, "user.claim")).await.unwrap());
+    let joined = meta.membership(&a.id, &person.id).await.unwrap().unwrap();
+    assert_eq!((joined.role, joined.suspended_at.is_some()), (Role::Admin, true), "the org's role and suspension move");
+    let found = meta.scim_members(&a.id, &ScimMemberFilter::ExternalId("a".into())).await.unwrap();
+    assert_eq!(found[0].user.id, person.id, "the SCIM record moves");
+    assert!(meta.user(&pending_ids[0]).await.unwrap().is_none());
+    assert_eq!(actions(&events(meta, Some(&a.id)).await).last(), Some(&"user.claim"));
+
+    assert!(meta.merge_pending_user(&pending_ids[1], &person.id, &audit(None, "user.claim")).await.unwrap());
+    let kept = meta.membership(&b.id, &person.id).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.role, kept.suspended_at.is_some()),
+        (Role::Admin, true),
+        "an existing role stays; suspension wins"
+    );
+    assert_eq!(
+        meta.scim_members(&b.id, &ScimMemberFilter::UserId(person.id.clone())).await.unwrap()[0]
+            .scim
+            .as_ref()
+            .unwrap()
+            .external_id
+            .as_deref(),
+        Some("b")
+    );
+    assert_eq!(meta.team_members(&team.id).await.unwrap()[0].user.id, person.id);
+    assert_eq!(meta.users_by_email("ada@acme.dev").await.unwrap().len(), 1);
+    assert_eq!(actions(&events(meta, Some(&b.id)).await).last(), Some(&"user.claim"));
+
+    assert!(!meta.merge_pending_user(&pending_ids[0], &person.id, &audit(None, "user.claim")).await.unwrap());
+    let result = meta.merge_pending_user(&person.id, &pending_ids[1], &audit(None, "user.claim")).await;
+    assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
 }

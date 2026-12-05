@@ -326,7 +326,7 @@ async fn revoke_user_tokens(conn: &Connection, user_id: &str, org_id: Option<&st
 async fn insert_scim_user(conn: &Connection, scim: &ScimUser) -> Result<()> {
     conn.execute(
         "INSERT INTO scim_users (org_id, user_id, user_name, user_name_key, external_id, attributes, created_at, \
-         updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO UPDATE SET \
+         updated_at, id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO UPDATE SET \
          user_name = excluded.user_name, user_name_key = excluded.user_name_key, external_id = excluded.external_id, \
          attributes = excluded.attributes, updated_at = excluded.updated_at",
         params![
@@ -338,6 +338,7 @@ async fn insert_scim_user(conn: &Connection, scim: &ScimUser) -> Result<()> {
             scim.attributes.to_string(),
             scim.created_at.timestamp_millis(),
             scim.updated_at.timestamp_millis(),
+            scim.id.clone(),
         ],
     )
     .await
@@ -2097,6 +2098,89 @@ impl MetaStore for TursoMeta {
         Ok(())
     }
 
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        if query(&tx, "SELECT 1 FROM users WHERE id = ?", params![pending_id]).await?.is_empty() {
+            return Ok(false);
+        }
+        if !query(&tx, "SELECT 1 FROM user_identities WHERE user_id = ?", params![pending_id]).await?.is_empty() {
+            return Err(Error::conflict(format!("user {pending_id} has signed in; it is not pending")));
+        }
+        let memberships = query(
+            &tx,
+            "SELECT org_id, suspended_at FROM org_members WHERE user_id = ? ORDER BY org_id",
+            params![pending_id],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((rows::text(row, 0)?, rows::opt_int(row, 1)?)))
+        .collect::<Result<Vec<_>>>()?;
+        for (org_id, suspended_at) in memberships {
+            let target = query(
+                &tx,
+                "SELECT suspended_at FROM org_members WHERE org_id = ? AND user_id = ?",
+                params![org_id.clone(), into],
+            )
+            .await?;
+            match target.first() {
+                None => {
+                    tx.execute(
+                        "UPDATE org_members SET user_id = ? WHERE org_id = ? AND user_id = ?",
+                        params![into, org_id.clone(), pending_id],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+                Some(row) => {
+                    if suspended_at.is_some() && rows::opt_int(row, 0)?.is_none() {
+                        tx.execute(
+                            "UPDATE org_members SET suspended_at = ? WHERE org_id = ? AND user_id = ?",
+                            params![suspended_at, org_id.clone(), into],
+                        )
+                        .await
+                        .map_err(db_err)?;
+                    }
+                    tx.execute(
+                        "DELETE FROM org_members WHERE org_id = ? AND user_id = ?",
+                        params![org_id.clone(), pending_id],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+            }
+            let scim =
+                query(&tx, "SELECT 1 FROM scim_users WHERE org_id = ? AND user_id = ?", params![org_id.clone(), into])
+                    .await?;
+            if scim.is_empty() {
+                tx.execute(
+                    "UPDATE scim_users SET user_id = ? WHERE org_id = ? AND user_id = ?",
+                    params![into, org_id.clone(), pending_id],
+                )
+                .await
+            } else {
+                tx.execute(
+                    "DELETE FROM scim_users WHERE org_id = ? AND user_id = ?",
+                    params![org_id.clone(), pending_id],
+                )
+                .await
+            }
+            .map_err(db_err)?;
+            insert_audit(&tx, &AuditRecord { org_id: Some(org_id), ..audit.clone() }).await?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO team_members (team_id, user_id, source, created_at) \
+             SELECT team_id, ?, source, created_at FROM team_members WHERE user_id = ?",
+            params![into, pending_id],
+        )
+        .await
+        .map_err(db_err)?;
+        for sql in ["DELETE FROM team_members WHERE user_id = ?", "DELETE FROM users WHERE id = ?"] {
+            tx.execute(sql, params![pending_id]).await.map_err(db_err)?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn set_user_suspended(&self, user_id: &str, suspended: bool, audit: &AuditRecord) -> Result<bool> {
         let tx = self.begin().await?;
         let Some(row) = query(&tx, "SELECT suspended_at FROM users WHERE id = ?", params![user_id]).await?.pop() else {
@@ -2184,6 +2268,7 @@ impl MetaStore for TursoMeta {
         let (condition, value) = match filter {
             ScimMemberFilter::All => ("", None),
             ScimMemberFilter::UserId(id) => (" AND m.user_id = ?", Some(id.clone())),
+            ScimMemberFilter::ResourceId(id) => (" AND coalesce(s.id, m.user_id) = ?", Some(id.clone())),
             ScimMemberFilter::UserName(name) => {
                 (" AND coalesce(s.user_name_key, u.email) = ?", Some(name.to_ascii_lowercase()))
             }

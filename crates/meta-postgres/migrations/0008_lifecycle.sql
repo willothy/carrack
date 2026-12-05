@@ -8,6 +8,7 @@ CREATE INDEX users_by_email ON users (email);
 -- What an org's SCIM client set on a member. `user_name_key` is the user
 -- name in ASCII lowercase, unique in the org.
 CREATE TABLE scim_users (
+    id TEXT NOT NULL,
     org_id TEXT NOT NULL REFERENCES orgs (id) ON DELETE CASCADE,
     user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     user_name TEXT COLLATE "C" NOT NULL,
@@ -20,6 +21,7 @@ CREATE TABLE scim_users (
     UNIQUE (org_id, user_name_key)
 );
 
+CREATE UNIQUE INDEX scim_users_by_id ON scim_users (org_id, id);
 CREATE INDEX scim_users_by_external_id ON scim_users (org_id, external_id);
 
 CREATE TABLE scim_groups (

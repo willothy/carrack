@@ -178,6 +178,7 @@ instrumented! {
     list_users() -> Vec<User>;
     users_by_email(email: &str) -> Vec<(User, Vec<String>)>;
     add_user_identity(identity: &UserIdentity, audit: &AuditRecord) -> ();
+    merge_pending_user(pending_id: &str, into: &str, audit: &AuditRecord) -> bool;
     set_user_suspended(user_id: &str, suspended: bool, audit: &AuditRecord) -> bool;
     delete_user(user_id: &str, audit: &AuditRecord) -> bool;
     set_member_suspended(org_id: &str, user_id: &str, suspended: bool, audit: &AuditRecord) -> bool;
