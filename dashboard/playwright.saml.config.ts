@@ -1,8 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
 /**
- * The SAML screens against a fresh Gantry and Keycloak from scripts/dev-saml.sh: an administrator connects
- * Keycloak by metadata URL, tests the connection, verifies nothing breaks, and ada signs in through it.
+ * The SAML screens against a fresh Gantry and Keycloak from scripts/dev-saml.sh: an administrator signs in over the
+ * org's OpenID Connect, moves it to SAML by Keycloak's metadata URL, tests the connection, and ada signs in over SAML.
  * Run with `pnpm exec playwright test -c playwright.saml.config.ts` after `cargo build -p gantry-server`.
  */
 const port = process.env.DASHBOARD_SAML_PORT ?? '5249'

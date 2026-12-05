@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# A fresh Gantry whose org acme has no SSO yet, and Keycloak with a realm (acme) holding ada@acme.test (password
-# "password", in the group engineering) and a SAML client made from Gantry's SP metadata, for the SAML Playwright
-# tests (playwright.saml.config.ts). The bootstrap token and Keycloak's IdP metadata URL are written to
-# GANTRY_DEV_SAML_DIR (dashboard/.gantry-saml). Needs a built gantry, docker, jq, curl, and openssl.
+# A fresh Gantry and Keycloak for the SAML Playwright tests (playwright.saml.config.ts). Keycloak's realm acme holds
+# it@acme.test (username itadmin) and ada@acme.test (username ada), both with password "password" and in the group
+# engineering, an OpenID Connect client, and a SAML client made from Gantry's SP metadata. The org acme signs in over
+# OpenID Connect with Keycloak, making new people administrators, so the IT admin signs in to switch it to SAML.
+# Keycloak's IdP metadata URL is written to GANTRY_DEV_SAML_DIR (dashboard/.gantry-saml). Needs a built gantry,
+# docker, jq, curl, and openssl.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,8 +19,7 @@ base="http://localhost:$port"
 kc="http://localhost:$keycloak_port"
 
 rm -rf "$state" && mkdir -p "$state"
-"$gantry" token generate >"$state/bootstrap-token"
-token=$(cat "$state/bootstrap-token")
+token=$("$gantry" token generate)
 docker rm -f "$keycloak" >/dev/null 2>&1 || true
 docker run -d --name "$keycloak" -p "127.0.0.1:$keycloak_port:8080" -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
   -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin "${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.4}" start-dev >/dev/null
@@ -38,10 +39,17 @@ kcapi() { curl -sf -X "$1" "$kc/admin$2" -H "Authorization: Bearer $(kc_token)" 
 kcapi POST /realms '{"realm":"acme","enabled":true}'
 kcapi POST /realms/acme/groups '{"name":"engineering"}'
 kcapi POST /realms/acme/users '{"username":"ada","email":"ada@acme.test","emailVerified":true,"firstName":"Ada","lastName":"Lovelace","enabled":true,"credentials":[{"type":"password","value":"password","temporary":false}]}'
-ada=$(kcapi GET '/realms/acme/users?username=ada&exact=true' | jq -r '.[0].id')
+kcapi POST /realms/acme/users '{"username":"itadmin","email":"it@acme.test","emailVerified":true,"firstName":"IT","lastName":"Admin","enabled":true,"credentials":[{"type":"password","value":"password","temporary":false}]}'
 group=$(kcapi GET /realms/acme/groups | jq -r '.[0].id')
-kcapi PUT "/realms/acme/users/$ada/groups/$group"
+for user in ada itadmin; do
+  id=$(kcapi GET "/realms/acme/users?username=$user&exact=true" | jq -r '.[0].id')
+  kcapi PUT "/realms/acme/users/$id/groups/$group"
+done
+oidc_secret=$(openssl rand -hex 16)
+kcapi POST /realms/acme/clients "{\"clientId\":\"gantry-oidc\",\"protocol\":\"openid-connect\",\"publicClient\":false,\"secret\":\"$oidc_secret\",\"standardFlowEnabled\":true,\"redirectUris\":[\"$base/auth/callback\"]}"
 for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
+curl -sf -X PUT "$base/api/v1/orgs/acme/sso" -H "Authorization: Bearer $token" -H 'content-type: application/json' \
+  -d "{\"protocol\":\"oidc\",\"issuer\":\"$kc/realms/acme\",\"client_id\":\"gantry-oidc\",\"client_secret\":\"$oidc_secret\",\"scopes\":[\"openid\",\"email\",\"profile\"],\"allowed_domains\":[\"acme.test\"],\"default_role\":\"admin\"}" >/dev/null
 client=$(curl -sf "$base/auth/acme/saml/metadata" | curl -sf -X POST "$kc/admin/realms/acme/client-description-converter" \
   -H "Authorization: Bearer $(kc_token)" -H 'content-type: application/xml' --data-binary @-)
 kcapi POST /realms/acme/clients "$(jq -c '.attributes += {"saml.client.signature":"false","saml.assertion.signature":"true","saml_name_id_format":"username","saml.force.name.id.format":"true"} | .frontchannelLogout = false | .protocolMappers = [
@@ -50,5 +58,5 @@ kcapi POST /realms/acme/clients "$(jq -c '.attributes += {"saml.client.signature
   {"name":"groups","protocol":"saml","protocolMapper":"saml-group-membership-mapper","config":{"attribute.name":"groups","full.path":"false"}}]' <<<"$client")"
 echo "$kc/realms/acme/protocol/saml/descriptor" >"$state/idp-metadata-url"
 touch "$state/ready"
-echo "SAML dev environment ready: Gantry $base, Keycloak $kc (ada / password)"
+echo "SAML dev environment ready: Gantry $base, Keycloak $kc (itadmin or ada / password)"
 wait "$server"

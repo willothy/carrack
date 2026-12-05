@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
-import { signIn } from './support'
+import { ssoSignIn } from './support'
 
 const state = process.env.GANTRY_DEV_SAML_DIR ?? new URL('../.gantry-saml/', import.meta.url).pathname
 const read = (name: string) => readFileSync(`${state}/${name}`, 'utf8').trim()
@@ -12,10 +12,13 @@ test.beforeAll(async () => {
   await expect.poll(() => existsSync(`${state}/ready`), { timeout: 180_000 }).toBe(true)
 })
 
-test('an administrator connects Keycloak over SAML and tests it', async ({ page }) => {
-  await signIn(page, read('bootstrap-token'))
+test('an administrator moves the org from OpenID Connect to SAML and tests it', async ({ page }) => {
+  // The IT admin signs in through the org's current single sign-on, OpenID Connect at Keycloak.
+  await ssoSignIn(page, 'itadmin')
   await page.goto('/acme/sso')
+  await expect(page.getByText('Enabled', { exact: true })).toBeVisible()
   await page.getByRole('radio', { name: 'SAML 2.0' }).or(page.getByRole('button', { name: 'SAML 2.0' })).click()
+  await expect(page.getByText('Saving replaces the OpenID Connect connection.')).toBeVisible()
   // The values to give the IdP, ready to copy.
   await expect(page.getByText('http://localhost:5248/auth/acme/saml/acs')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Copy acs url' })).toBeVisible()
@@ -28,14 +31,12 @@ test('an administrator connects Keycloak over SAML and tests it', async ({ page 
   await expect(page.getByText(/Signing certificates \(1\)/)).toBeVisible()
   if (shots) await page.screenshot({ path: `${shots}/sso-saml.png`, fullPage: true })
 
-  // A test sign-in goes to Keycloak and back, showing what Gantry would sign ada in as.
+  // A test sign-in goes to Keycloak, which still has the admin's session, and back, showing what Gantry would sign
+  // them in as over SAML.
   await page.getByRole('button', { name: 'Test connection' }).click()
-  await page.getByLabel('Username or email').fill('ada')
-  await page.getByLabel('Password', { exact: true }).fill('password')
-  await page.getByRole('button', { name: 'Sign In' }).click()
   await expect(page).toHaveURL(/\/acme\/sso\?sso_test=ok/)
   await expect(page.getByText('Test sign-in succeeded')).toBeVisible()
-  await expect(page.getByText('ada@acme.test')).toBeVisible()
+  await expect(page.getByRole('status').getByText('it@acme.test')).toBeVisible()
   await expect(page.getByText('engineering')).toBeVisible()
   if (shots) await page.screenshot({ path: `${shots}/sso-test.png`, fullPage: true })
 
@@ -49,13 +50,8 @@ test('an administrator connects Keycloak over SAML and tests it', async ({ page 
   if (shots) await page.screenshot({ path: `${shots}/sso-domains.png`, fullPage: true })
 })
 
-test('ada signs in through Keycloak', async ({ page }) => {
-  await page.goto('/sign-in?org=acme')
-  await page.getByRole('button', { name: /single sign-on|SSO/i }).first().click()
-  await page.getByLabel('Username or email').fill('ada')
-  await page.getByLabel('Password', { exact: true }).fill('password')
-  await page.getByRole('button', { name: 'Sign In' }).click()
-  await expect(page).toHaveURL(/\/acme$/, { timeout: 30_000 })
+test('ada signs in through Keycloak over SAML', async ({ page }) => {
+  await ssoSignIn(page, 'ada')
   // The account menu names her and how she signed in; she joined as a member.
   await expect(page.getByRole('button', { name: 'Account' })).toContainText('Ada')
   await expect(page.getByRole('button', { name: 'Account' })).toContainText('Single sign-on')

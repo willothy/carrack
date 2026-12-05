@@ -30,6 +30,16 @@ export async function signIn(page: Page, token: string, org = 'acme') {
   await expect(page).toHaveURL(new RegExp(`/${org}$`))
 }
 
+/** Signs in through the org's single sign-on at Keycloak (scripts/dev-saml.sh) and lands on the org. */
+export async function ssoSignIn(page: Page, username: string, org = 'acme') {
+  await page.goto(`/sign-in?org=${org}`)
+  await page.getByRole('button', { name: /single sign-on|SSO/i }).first().click()
+  await page.getByLabel('Username or email').fill(username)
+  await page.getByLabel('Password', { exact: true }).fill('password')
+  await page.getByRole('button', { name: 'Sign In' }).click()
+  await expect(page).toHaveURL(new RegExp(`/${org}$`), { timeout: 30_000 })
+}
+
 const digest = (data: Buffer | string) => `sha256:${createHash('sha256').update(data).digest('hex')}`
 
 /**
