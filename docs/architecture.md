@@ -473,8 +473,13 @@ sequenceDiagram
 
 Verification (`gantry_saml::verify_response`) treats the XML as hostile and fails closed:
 
-- **Parsing.** roxmltree with DTDs refused, so no entities of any kind; at most 20,000 nodes, 64 levels deep, and
-  512 KiB of base64. Comments and processing instructions anywhere in the response are refused: they are not covered
+- **Parsing.** A linear scan runs before roxmltree and refuses nesting deeper than 64, more than 1,024 namespace
+  declarations or 8,192 attributes (256 on one element), and any start tag naming an attribute twice: roxmltree
+  resolves namespaces in time that grows with the cube of the declarations (a 245 KB response once cost minutes of
+  CPU) and accepts a repeated `xmlns`, which is not well-formed and would let canonicalization and the reader
+  disagree on an element's namespace. Then roxmltree with DTDs refused, so no entities of any kind, at most 20,000
+  nodes and 512 KiB of base64. Verification and metadata parsing run on the blocking pool behind a small semaphore
+  (`gantry_core::limits::cpu_bound`), so they never stall the runtime. Comments and processing instructions anywhere in the response are refused: they are not covered
   by exclusive canonicalization, so text split by one (`<NameID>ada@acme.com<!---->.evil.com</NameID>`) could read
   differently than it was signed.
 - **Signatures.** Checked only against the connection's certificates (keys in `KeyInfo` are ignored), RSA of 2048
@@ -493,14 +498,27 @@ Verification (`gantry_saml::verify_response`) treats the XML as hostile and fail
   refused: they name nobody across sign-ins. Encrypted assertions are not supported.
 - **Replay.** The assertion ID is recorded with `MetaStore::record_saml_assertion` until the assertion could no
   longer be accepted; the check and insert are one atomic step, so replicas sharing a database accept it once.
-- **Identity.** A user is keyed by `(IdP entity id, NameID)`, like OIDC's `(issuer, sub)`. The email comes from the
-  mapped attribute (or common attribute names, then the NameID) and must be an address; the org's IdP is trusted
-  for it as an OIDC IdP is for `email_verified`. Groups sync teams exactly as an OIDC groups claim does.
+- **Identity.** A user is keyed by `(saml:{org id}:{IdP entity id}, NameID)`, and the replay cache by the same
+  issuer: an entity ID is whatever an org's metadata claims, so another org copying it (with its own certificate)
+  reaches only users of its own. OIDC identities stay keyed by `(issuer, sub)` across orgs: the issuer's keys come
+  from its own discovery document, so no org can mint a token for someone else's `sub`, and two orgs on one issuer
+  only ever see the same person. The email comes from the mapped attribute (or common attribute names, then the
+  NameID), normalized (`identity::normalize_email`: NFKC, no invisible or control characters, no trailing dot, no
+  domain label mixing scripts, IDNA ASCII), and the org's IdP is trusted for it as an OIDC IdP is for
+  `email_verified`. Groups sync teams exactly as an OIDC groups claim does.
+
+Every sign-in Gantry starts (OIDC and SAML, and through Gantry Cloud) is bound to the browser that started it
+against login CSRF: the pending sign-in is stored under a hash of its `state` or RelayState and a secret in the
+`gantry_sign_in` cookie (`SameSite=None; Secure` over https, since the IdP posts the SAML response cross-site;
+`Lax` in development), so a response finished in another browser finds nothing. Gantry Cloud binds its GitHub,
+Google, company OIDC and SAML sign-ins the same way (`gantry_login`).
 
 IdP-initiated sign-in is off unless the connection opts in. Such a response answers no sign-in started here, so it
-cannot be tied to the browser (login CSRF), and has no dashboard PKCE: Gantry sends it to the connection's
+cannot be tied to the browser, and has no dashboard PKCE: Gantry sends it to the connection's
 `idp_initiated_redirect_uri` (an allowed dashboard origin) with `idp_initiated=true&org=…` and a code that redeems
-without a verifier. `POST /api/v1/orgs/{org}/sso/test` starts a test sign-in: the response is verified (and its
+without a verifier. Since a link could carry someone else's code, the dashboard first asks `POST
+/auth/token/inspect` whom it signs in and asks "Continue as X to Y?" before redeeming it; Gantry Cloud likewise
+shows "Continue as X?" (bound to the browser) before opening a session from an IdP-initiated response. `POST /api/v1/orgs/{org}/sso/test` starts a test sign-in: the response is verified (and its
 assertion consumed) exactly like a real one, then the browser returns to the dashboard with what the IdP asserted
 (`sso_test=ok&email&name&name_id&groups`, or `sso_test=error&error_description`), and nobody is signed in.
 
@@ -1311,7 +1329,8 @@ Org slugs the dashboard uses as top-level paths are reserved (`model::RESERVED_O
 
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /auth/login` (cloud mode),
 `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
-`GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
+`GET /auth/callback`, `POST /auth/token`, `POST /auth/token/inspect` (IdP-initiated codes only),
+`POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
 ## Dashboard
 
