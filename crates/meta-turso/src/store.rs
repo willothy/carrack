@@ -2066,7 +2066,7 @@ impl MetaStore for TursoMeta {
                     org_id: Some(org_id.clone()),
                     value: rows::blob(row, 2)?,
                 }];
-                if let Some(Value::Blob(previous)) = row.get_value(3).ok() {
+                if let Ok(Value::Blob(previous)) = row.get_value(3) {
                     sealed.push(SealedSecret {
                         kind: SealedKind::WebhookPreviousSecret,
                         id,
@@ -2245,7 +2245,7 @@ impl MetaStore for TursoMeta {
     ) -> Result<Vec<WebhookDelivery>> {
         let now_ms = now.timestamp_millis();
         let due = "d.state = 'pending' AND d.next_attempt_at <= ? AND (d.claimed_until IS NULL OR d.claimed_until <= ?) \
-                   AND d.webhook_id IN (SELECT id FROM webhooks WHERE enabled = 1)";
+                   AND (d.event_type = 'ping' OR d.webhook_id IN (SELECT id FROM webhooks WHERE enabled = 1))";
         // Look before taking the write lock, so an idle worker never takes it.
         let ids = self
             .read_all(

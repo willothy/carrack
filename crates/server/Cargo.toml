@@ -17,6 +17,7 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
+futures.workspace = true
 gantry-cargo.workspace = true
 gantry-config.workspace = true
 gantry-core.workspace = true
@@ -47,7 +48,6 @@ url.workspace = true
 [dev-dependencies]
 async-trait.workspace = true
 bytes.workspace = true
-futures.workspace = true
 gantry-meta-tests.workspace = true
 rsa.workspace = true
 sha1.workspace = true

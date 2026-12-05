@@ -2263,7 +2263,7 @@ impl MetaStore for PostgresMeta {
             "UPDATE webhook_deliveries SET claim = $1, claimed_until = $2 WHERE id IN (\
              SELECT d.id FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook_id \
              WHERE d.state = 'pending' AND d.next_attempt_at <= $3 \
-             AND (d.claimed_until IS NULL OR d.claimed_until <= $3) AND w.enabled \
+             AND (d.claimed_until IS NULL OR d.claimed_until <= $3) AND (w.enabled OR d.event_type = 'ping') \
              ORDER BY d.next_attempt_at, d.id LIMIT $4 FOR UPDATE OF d SKIP LOCKED) RETURNING ",
             delivery_cols!()
         ))

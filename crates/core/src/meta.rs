@@ -348,7 +348,8 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn enqueue_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<()>;
     async fn webhook_delivery(&self, id: &str) -> Result<Option<WebhookDelivery>>;
     /// Claims up to `limit` pending deliveries that are due at `now`, whose
-    /// webhook is enabled and that no unexpired claim holds, for `claim`
+    /// webhook is enabled (or that are pings, which test a disabled webhook
+    /// too) and that no unexpired claim holds, for `claim`
     /// until `now + lease`, oldest due first. Replicas sharing a database
     /// never claim the same delivery while a claim lasts.
     async fn claim_webhook_deliveries(
