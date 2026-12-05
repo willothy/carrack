@@ -3,7 +3,8 @@
 What Gantry gives an operator: health and readiness probes, graceful shutdown, Prometheus metrics, OpenTelemetry
 traces, and limits that keep one client from taking a replica down. Every setting here is in
 [configuration.md](configuration.md) under **Server**, **Limits**, and **Observability**. A Grafana dashboard and
-Prometheus alert rules are in [deploy/observability](../deploy/observability).
+Prometheus alert rules are in [deploy/observability](../deploy/observability). The runbook of the hosted Gantry Cloud
+platform is [operations/cloud-production.md](operations/cloud-production.md).
 
 | Listener | Serves | Setting |
 | --- | --- | --- |
@@ -34,6 +35,11 @@ public along with the registry: bind it to an address only Prometheus reaches. W
 
 Failures are logged at `warn` with the error; the response says only `failing`, since `/readyz` is public on the
 main listener.
+
+`gantry-cloud` answers `/healthz` the same way, and `/readyz` with 200 `ready` when its Postgres database answers a
+query within 5 seconds (503 `database unavailable` otherwise). The dashboard's `/readyz` answers 200
+`{"status":"ready","mode":…}` when the request's host resolves to a Gantry server (for Gantry Cloud, the cloud answered
+the lookup), and 503 with the reason otherwise.
 
 ## Graceful shutdown
 
@@ -173,8 +179,13 @@ inside a request carries the request span, `trace_id` included; with `GANTRY_LOG
   - The management API: each request costs one token from its credential's bucket (its IP's without one).
 - **Buckets are per replica**, in memory. N replicas allow up to N times each rate, and a restart refills them. Put
   a shared limit at the load balancer if you need a global one.
-- **Client IPs** come from the connection, or from `X-Forwarded-For` with `GANTRY_TRUST_PROXY_HEADERS=true`. Behind a
-  proxy without it, every client shares the proxy's IP and one client's failures limit everyone's.
+- **Client IPs** come from one place for rate limits, token CIDRs, and audit events (`GANTRY_CLIENT_IP_HEADER`): a
+  header the proxy in front sets itself (`Fly-Client-IP`, the default on Fly.io; `CF-Connecting-IP`; `X-Real-IP`),
+  the last `X-Forwarded-For` entry (the one that proxy added; also what `GANTRY_TRUST_PROXY_HEADERS=true` selects), or
+  the connection. Entries a client writes into `X-Forwarded-For` itself are never used, so they cannot reset its
+  limits or change what the audit log records. Behind a proxy with neither set, every client shares the proxy's IP
+  and one client's failures limit everyone's. Gantry Cloud takes the same settings for its audit events and sign-in
+  link limits.
 
 Refusals come in the shape each client prints, with `Retry-After` in seconds:
 

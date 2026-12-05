@@ -9,6 +9,7 @@
 pub mod audit;
 pub mod auth;
 pub mod blob;
+pub mod client_ip;
 pub mod digest;
 pub mod encryption;
 pub mod error;

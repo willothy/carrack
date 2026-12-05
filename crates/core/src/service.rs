@@ -22,6 +22,7 @@ use crate::{
         generate_token, generate_user_session, hash_secret, parse_token, parse_user_session, secret_matches,
     },
     blob::BlobStore,
+    client_ip::ClientIp,
     encryption::EncryptionKey,
     identity::{Role, User},
     limits::{BodyLimits, UploadSlots},
@@ -35,7 +36,8 @@ use gantry_outbound::Policy;
 pub struct GantryConfig {
     /// The externally reachable base URL, used in auth challenges and links.
     pub public_url: Url,
-    /// Trust `X-Forwarded-For` for client IPs; enable only behind a proxy.
+    /// Trust the last `X-Forwarded-For` entry for client IPs; enable only
+    /// behind a proxy. [`Gantry::with_client_ip`] chooses another source.
     pub trust_proxy_headers: bool,
 }
 
@@ -53,6 +55,9 @@ pub struct Gantry {
     pub body_limits: BodyLimits,
     /// How many uploads stream at once on this instance.
     pub uploads: UploadSlots,
+    /// Where client addresses come from: rate limits, token CIDRs, and audit
+    /// events all use it.
+    pub client_ip: ClientIp,
     last_touched: Mutex<HashMap<String, DateTime<Utc>>>,
     /// Names this process when it takes leases.
     pub(crate) instance_id: String,
@@ -99,6 +104,7 @@ pub struct NewToken {
 
 impl Gantry {
     pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: GantryConfig) -> Result<Self> {
+        let client_ip = if config.trust_proxy_headers { ClientIp::ForwardedFor } else { ClientIp::Peer };
         let gantry = Self {
             meta,
             blobs,
@@ -108,6 +114,7 @@ impl Gantry {
             upstream: Upstreams::new(None, &Policy::default()),
             body_limits: BodyLimits::default(),
             uploads: UploadSlots::default(),
+            client_ip,
             last_touched: Mutex::default(),
             instance_id: new_id(),
             session_keys_reloaded: Mutex::default(),
@@ -139,18 +146,16 @@ impl Gantry {
         self
     }
 
+    /// Sets where client addresses come from (`GANTRY_CLIENT_IP_HEADER`).
+    pub fn with_client_ip(mut self, client_ip: ClientIp) -> Self {
+        self.client_ip = client_ip;
+        self
+    }
+
+    /// The request's client address, for rate limits, token CIDRs, and audit
+    /// events.
     pub fn client_ip(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<IpAddr> {
-        if self.config.trust_proxy_headers {
-            let forwarded = headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-                .and_then(|v| v.trim().parse().ok());
-            if forwarded.is_some() {
-                return forwarded;
-            }
-        }
-        extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip())
+        self.client_ip.resolve(headers, extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip()))
     }
 
     /// Authenticates a request. Missing credentials yield an anonymous
