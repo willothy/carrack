@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
-use gantry_config::{Layout, SecretRef, Section};
+use gantry_config::{Layout, SecretRef, Section, keyring::KeyringArgs};
 use gantry_core::gc::Period;
 use ipnet::IpNet;
 use url::Url;
@@ -189,38 +189,8 @@ pub struct ServeArgs {
     #[arg(help_heading = "Authentication", long, env = "GANTRY_SESSION_KEY_ROTATION", default_value = "24h")]
     pub session_key_rotation: Period,
 
-    /// Base64 of a 32-byte key that encrypts stored secrets (`openssl rand
-    /// -base64 32`): IdP client secrets, upstream passwords, and Gantry Cloud
-    /// credentials. Its key id is `default`. Prefer GANTRY_ENCRYPTION_KEYS or
-    /// GANTRY_KMS_KEY. Reloads.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_KEY", hide_env_values = true)]
-    pub encryption_key: Option<SecretRef>,
-    /// The keyring: comma-separated `id=base64` keys of 32 bytes. Every key
-    /// decrypts; the active one encrypts. Reloads.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_KEYS", hide_env_values = true)]
-    pub encryption_keys: Option<SecretRef>,
-    /// The id of the key that encrypts. Default: the first KMS data key, else
-    /// the first key of GANTRY_ENCRYPTION_KEYS, else `default`.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_ACTIVE_KEY")]
-    pub encryption_active_key: Option<String>,
-    /// Envelope encryption: comma-separated KMS keys that wrap data keys,
-    /// the first wrapping new ones: `awskms:<key id, ARN, or alias/name>` or
-    /// `vault:<transit key>` (`vault:<mount>/<key>` for another mount). The
-    /// wrapped data keys are stored in the metadata database.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_KMS_KEY", value_delimiter = ',')]
-    pub kms_key: Vec<String>,
-    /// The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS
-    /// KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS).
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_KMS_ENDPOINT")]
-    pub kms_endpoint: Option<Url>,
-    /// A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at
-    /// Vault Agent's sink file with `file:`; it reloads.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_TOKEN", hide_env_values = true)]
-    pub vault_token: Option<SecretRef>,
-    /// Sign in to Vault with Kubernetes auth as this role, using the pod's
-    /// service account token, instead of a Vault token.
-    #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_KUBERNETES_ROLE")]
-    pub vault_kubernetes_role: Option<String>,
+    #[command(flatten)]
+    pub keyring: KeyringArgs,
 
     /// Sign in through Gantry Cloud (https://cloud.gantry.dev) for every org,
     /// instead of per-org SSO. Needs GANTRY_CLOUD_REGISTRATION_TOKEN, or

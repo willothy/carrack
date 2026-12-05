@@ -4,10 +4,90 @@
 
 use std::sync::Arc;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
+use clap::Args;
 use gantry_core::encryption::{DEFAULT_KEY_ID, EncryptionKey, Keyring, parse_key};
+use url::Url;
 
-use crate::{kms::Kms, secret::Secret};
+use crate::{
+    kms::{Kms, KmsKey, KmsOptions},
+    secret::{Secret, SecretRef},
+};
+
+/// The keyring's settings, shared by every binary that seals secrets.
+#[derive(Args, Clone, Debug)]
+pub struct KeyringArgs {
+    /// Base64 of a 32-byte key that encrypts stored secrets (`openssl rand
+    /// -base64 32`), with key id `default`. Prefer GANTRY_ENCRYPTION_KEYS or
+    /// GANTRY_KMS_KEY. Reloads.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_KEY", hide_env_values = true)]
+    pub encryption_key: Option<SecretRef>,
+    /// The keyring: comma-separated `id=base64` keys of 32 bytes. Every key
+    /// decrypts; the active one encrypts. Reloads.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_KEYS", hide_env_values = true)]
+    pub encryption_keys: Option<SecretRef>,
+    /// The id of the key that encrypts. Default: the first KMS data key, else
+    /// the first key of GANTRY_ENCRYPTION_KEYS, else `default`.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_ENCRYPTION_ACTIVE_KEY")]
+    pub encryption_active_key: Option<String>,
+    /// Envelope encryption: comma-separated KMS keys that wrap data keys,
+    /// the first wrapping new ones: `awskms:<key id, ARN, or alias/name>` or
+    /// `vault:<transit key>` (`vault:<mount>/<key>` for another mount). The
+    /// wrapped data keys are stored in the metadata database.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_KMS_KEY", value_delimiter = ',')]
+    pub kms_key: Vec<String>,
+    /// The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS
+    /// KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS).
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_KMS_ENDPOINT")]
+    pub kms_endpoint: Option<Url>,
+    /// A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at
+    /// Vault Agent's sink file with `file:`; it reloads.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_TOKEN", hide_env_values = true)]
+    pub vault_token: Option<SecretRef>,
+    /// Sign in to Vault with Kubernetes auth as this role, using the pod's
+    /// service account token, instead of a Vault token.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_KUBERNETES_ROLE")]
+    pub vault_kubernetes_role: Option<String>,
+}
+
+fn load(reference: &Option<SecretRef>, setting: &str) -> anyhow::Result<Option<Secret>> {
+    reference.as_ref().map(|r| r.load(setting)).transpose()
+}
+
+impl KeyringArgs {
+    /// Reads the keys and checks them, without reaching the KMS.
+    pub fn load(&self) -> anyhow::Result<KeyringConfig> {
+        let kms = match self.kms_key.as_slice() {
+            [] => None,
+            keys => {
+                let keys = keys
+                    .iter()
+                    .map(|k| k.parse::<KmsKey>().map_err(anyhow::Error::msg))
+                    .collect::<anyhow::Result<Vec<_>>>()
+                    .context("GANTRY_KMS_KEY")?;
+                let options = KmsOptions {
+                    endpoint: self.kms_endpoint.clone(),
+                    vault_token: load(&self.vault_token, "GANTRY_VAULT_TOKEN")?,
+                    vault_kubernetes_role: self.vault_kubernetes_role.clone(),
+                };
+                Some(Kms::new(keys, options)?)
+            }
+        };
+        let keyring = KeyringConfig {
+            legacy: load(&self.encryption_key, "GANTRY_ENCRYPTION_KEY")?,
+            keys: load(&self.encryption_keys, "GANTRY_ENCRYPTION_KEYS")?,
+            active: self.encryption_active_key.clone(),
+            kms,
+        };
+        if keyring.is_empty() && self.encryption_active_key.is_some() {
+            bail!("GANTRY_ENCRYPTION_ACTIVE_KEY needs keys: GANTRY_ENCRYPTION_KEYS or GANTRY_KMS_KEY");
+        }
+        if !keyring.is_empty() {
+            keyring.check()?;
+        }
+        Ok(keyring)
+    }
+}
 
 #[derive(Default)]
 pub struct KeyringConfig {

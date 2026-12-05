@@ -258,6 +258,26 @@ impl Layout {
     }
 }
 
+/// Checks that the Markdown file at `path` holds `reference` between
+/// `<!-- BEGIN {name} reference -->` and `<!-- END {name} reference -->`, or
+/// with `GANTRY_UPDATE_DOCS` set, writes it there. For a test that keeps a
+/// generated reference current.
+pub fn check_reference(path: &str, name: &str, reference: &str) {
+    let (begin, end) = (format!("<!-- BEGIN {name} reference -->\n"), format!("<!-- END {name} reference -->"));
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
+    let start = text.find(&begin).unwrap_or_else(|| panic!("{path} has no {begin:?}")) + begin.len();
+    let stop = text[start..].find(&end).unwrap_or_else(|| panic!("{path} has no {end:?}")) + start;
+    let expected = format!("\n{reference}");
+    if text[start..stop] == expected {
+        return;
+    }
+    if std::env::var_os("GANTRY_UPDATE_DOCS").is_some() {
+        std::fs::write(path, format!("{}{expected}{}", &text[..start], &text[stop..])).unwrap();
+        return;
+    }
+    panic!("{path} is out of date with the settings; run GANTRY_UPDATE_DOCS=1 cargo test to regenerate it");
+}
+
 /// The value of `--config` in `args`, read the way clap reads it.
 fn config_path(args: &[OsString]) -> Option<PathBuf> {
     let mut args = args.iter().skip(1);

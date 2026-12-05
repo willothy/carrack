@@ -140,6 +140,18 @@ impl fmt::Debug for Secret {
     }
 }
 
+impl From<&str> for Secret {
+    fn from(value: &str) -> Self {
+        Self::fixed("a literal", value)
+    }
+}
+
+impl From<String> for Secret {
+    fn from(value: String) -> Self {
+        Self::fixed("a literal", value)
+    }
+}
+
 impl Secret {
     /// A value that never changes.
     pub fn fixed(setting: &str, value: impl Into<Arc<str>>) -> Self {

@@ -3,11 +3,7 @@
 
 use anyhow::{Context, bail};
 use chrono::TimeDelta;
-use gantry_config::{
-    Secret, SecretRef,
-    keyring::KeyringConfig,
-    kms::{Kms, KmsKey, KmsOptions},
-};
+use gantry_config::{Secret, SecretRef, keyring::KeyringConfig};
 use gantry_core::gc::GcConfig;
 
 use crate::cli::ServeArgs;
@@ -71,34 +67,7 @@ pub fn check(args: &ServeArgs) -> anyhow::Result<Secrets> {
         None if std::env::var_os("TURSO_AUTH_TOKEN").is_some() => Some(SecretRef::Env("TURSO_AUTH_TOKEN".into())),
         None => None,
     };
-    let kms = match args.kms_key.as_slice() {
-        [] => None,
-        keys => {
-            let keys = keys
-                .iter()
-                .map(|k| k.parse::<KmsKey>().map_err(anyhow::Error::msg))
-                .collect::<anyhow::Result<Vec<_>>>()
-                .context("GANTRY_KMS_KEY")?;
-            let options = KmsOptions {
-                endpoint: args.kms_endpoint.clone(),
-                vault_token: load(&args.vault_token, "GANTRY_VAULT_TOKEN")?,
-                vault_kubernetes_role: args.vault_kubernetes_role.clone(),
-            };
-            Some(Kms::new(keys, options)?)
-        }
-    };
-    let keyring = KeyringConfig {
-        legacy: load(&args.encryption_key, "GANTRY_ENCRYPTION_KEY")?,
-        keys: load(&args.encryption_keys, "GANTRY_ENCRYPTION_KEYS")?,
-        active: args.encryption_active_key.clone(),
-        kms,
-    };
-    if keyring.is_empty() && args.encryption_active_key.is_some() {
-        bail!("GANTRY_ENCRYPTION_ACTIVE_KEY needs keys: GANTRY_ENCRYPTION_KEYS or GANTRY_KMS_KEY");
-    }
-    if !keyring.is_empty() {
-        keyring.check()?;
-    }
+    let keyring = args.keyring.load()?;
     let secrets = Secrets {
         database_url,
         database_password: load(&args.database_password, "GANTRY_DATABASE_PASSWORD")?,

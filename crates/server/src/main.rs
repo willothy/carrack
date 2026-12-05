@@ -65,3 +65,16 @@ async fn main() -> anyhow::Result<()> {
         None => serve::run(cli.serve).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// docs/configuration.md holds the generated reference between markers;
+    /// `GANTRY_UPDATE_DOCS=1 cargo test` rewrites it.
+    #[test]
+    fn the_configuration_reference_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/configuration.md");
+        gantry_config::file::check_reference(path, "gantry", &LAYOUT.reference(&Cli::command()));
+    }
+}
