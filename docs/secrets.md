@@ -61,7 +61,7 @@ the platform's identity, so nothing long-lived is configured.
 
 - **AWS KMS:** `CARRACK_KMS_KEY=awskms:alias/carrack` (a key id, ARN, or alias), with credentials from the same chain
   as S3 (IRSA, Pod Identity, task or instance role). The role needs `kms:Encrypt` and `kms:Decrypt` on the key.
-  Wrapping binds the encryption context `purpose=gantry-data-key`; a key policy can require it.
+  Wrapping binds the encryption context `purpose=gantry-data-key` (historical: it predates the rename to Carrack and stays, so keys wrapped under it still unwrap); a key policy can require it.
 - **HashiCorp Vault transit:** `CARRACK_KMS_KEY=vault:carrack` (a transit key; `vault:<mount>/<key>` for another
   mount), with `VAULT_ADDR` or `CARRACK_KMS_ENDPOINT`. Carrack authenticates with Kubernetes auth
   (`CARRACK_VAULT_KUBERNETES_ROLE`, using the pod's service account token, signing in again before the Vault token

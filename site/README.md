@@ -35,8 +35,8 @@ source until the first release publishes `ghcr.io/willothy/carrack`.
 ## Deploy
 
 The Vercel project `carrack-site` (team `willothy`) has Root Directory `site` and the Astro preset; it needs no
-environment variables. `carrack.dev` is a CNAME to Vercel (`5427ffe013d54420.vercel-dns-016.com`) in the
-`willothy.dev` Cloudflare zone, DNS only (not proxied), so Vercel issues the certificate.
+environment variables. `carrack.dev` is the project's apex domain, on Vercel DNS
+(scope `willothy`), so Vercel issues the certificate; `gantry.willothy.dev` redirects to it.
 
 The project is not connected to the repository yet: a connected project builds every branch, and branches without
 `site/` fail with "Root Directory does not exist" and post a failing status on their commits. Until every open

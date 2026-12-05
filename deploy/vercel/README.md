@@ -61,10 +61,9 @@ Carrack Cloud must agree: its `CARRACK_CLOUD_PRIMARY_HOST` and `CARRACK_CLOUD_TE
 
 ## Carrack Cloud's own deployment
 
-The hosted dashboard runs on the Vercel project `carrack-dashboard` (scope `willothy`), connected to the GitHub
+The hosted dashboard runs on the Vercel project `carrack-console` (scope `willothy`), connected to the GitHub
 repository with the settings above, `CARRACK_CLOUD_URL=https://auth.carrack.dev`, and
-`CARRACK_CLOUD_PRIMARY_HOST=console.carrack.dev`, on the domain `console.carrack.dev` (a DNS-only CNAME in
-Cloudflare). No tenant domain is set yet, so linked self-hosted servers get no `<slug>.` dashboards. Pushes to `main`
+`CARRACK_CLOUD_PRIMARY_HOST=console.carrack.dev`, on the domain `console.carrack.dev` (Vercel DNS). No tenant domain is set yet, so linked self-hosted servers get no `<slug>.` dashboards. Pushes to `main`
 deploy to production. `GET /readyz` answers 200 once the cloud's `/v1/primary` lookup succeeds. Operations are in
 [docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
 
