@@ -18,8 +18,7 @@ kill_timeout = 40
   GANTRY_LOG_JSON = "true"
   # Secrets are files ([[files]] below), read through Gantry Cloud's _FILE variables.
   GANTRY_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"
-  # A file: reference rather than _FILE: the database URL is a required flag, which its _FILE form does not satisfy.
-  GANTRY_CLOUD_DATABASE_URL = "file:/run/secrets/database-url"
+  GANTRY_CLOUD_DATABASE_URL_FILE = "/run/secrets/database-url"
   GANTRY_CLOUD_SMTP_URL_FILE = "/run/secrets/smtp-url"
 
 # Each file is a Fly secret, set base64-encoded (see deploy/fly/README.md).

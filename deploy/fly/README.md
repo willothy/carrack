@@ -94,10 +94,8 @@ fly deploy -c deploy/fly/gantry-cloud.toml
 fly certs add cloud.example.com --app gantry-cloud
 ```
 
-The encryption key, database URL, and SMTP URL arrive as files (`[[files]]`), as for the registry. The database URL
-is named with a `file:` reference (`GANTRY_CLOUD_DATABASE_URL = "file:/run/secrets/database-url"`) rather than
-`GANTRY_CLOUD_DATABASE_URL_FILE`, because `gantry-cloud` requires that setting as a flag or variable before it looks
-at `_FILE` forms. Every other secret setting takes a `_FILE` variable.
+The encryption key, database URL, and SMTP URL arrive as files (`[[files]]` and `_FILE` variables), as for the
+registry; every other secret setting takes a `_FILE` variable the same way.
 
 Without an SMTP URL it refuses to start unless `GANTRY_CLOUD_DEV=true`, which is for development only.
 The other settings (Google, the hosted server, the tenant domain) are in the
