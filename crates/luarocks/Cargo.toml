@@ -1,0 +1,23 @@
+[package]
+name = "carrack-luarocks"
+description = "LuaRocks rocks server for Carrack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["multipart"] }
+bytes.workspace = true
+carrack-core.workspace = true
+chrono.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+zip.workspace = true

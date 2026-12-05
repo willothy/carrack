@@ -14,6 +14,7 @@ carrack-cargo = { path = "crates/cargo" }
 carrack-cloud = { path = "crates/cloud" }
 carrack-config = { path = "crates/config" }
 carrack-core = { path = "crates/core" }
+carrack-luarocks = { path = "crates/luarocks" }
 carrack-meta-postgres = { path = "crates/meta-postgres" }
 carrack-meta-tests = { path = "crates/meta-tests" }
 carrack-meta-turso = { path = "crates/meta-turso" }
@@ -86,3 +87,4 @@ unicode-normalization = "0.1"
 url = "2"
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
 x509-cert = "0.3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
