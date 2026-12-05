@@ -3,7 +3,8 @@
 What Gantry gives an operator: health and readiness probes, graceful shutdown, Prometheus metrics, OpenTelemetry
 traces, and limits that keep one client from taking a replica down. Every setting here is in
 [configuration.md](configuration.md) under **Server**, **Limits**, and **Observability**. A Grafana dashboard and
-Prometheus alert rules are in [deploy/observability](../deploy/observability).
+Prometheus alert rules are in [deploy/observability](../deploy/observability). The runbook of the hosted Gantry Cloud
+platform is [operations/cloud-production.md](operations/cloud-production.md).
 
 | Listener | Serves | Setting |
 | --- | --- | --- |
@@ -34,6 +35,11 @@ public along with the registry: bind it to an address only Prometheus reaches. W
 
 Failures are logged at `warn` with the error; the response says only `failing`, since `/readyz` is public on the
 main listener.
+
+`gantry-cloud` answers `/healthz` the same way, and `/readyz` with 200 `ready` when its Postgres database answers a
+query within 5 seconds (503 `database unavailable` otherwise). The dashboard's `/readyz` answers 200
+`{"status":"ready","mode":…}` when the request's host resolves to a Gantry server (for Gantry Cloud, the cloud answered
+the lookup), and 503 with the reason otherwise.
 
 ## Graceful shutdown
 

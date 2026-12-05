@@ -200,6 +200,12 @@ backoff until the cloud accepts. No secret is shared: the server proves itself w
 The hosted server is the same binary with `GANTRY_CLOUD_PRIMARY=true` and static client credentials; there, any
 signed-in person may create an org. Run the cloud itself with `gantry-cloud` (Postgres, see below).
 
+To keep sign-ups closed, set `GANTRY_CLOUD_SIGNUP_ALLOWLIST` on the cloud to the emails (`ada@example.com`) and
+domains (`@example.com`) that may create accounts: every sign-in method checks the provider's verified email against
+it, existing accounts keep signing in, and sign-in links go only to listed addresses and existing accounts. The cloud
+answers `/healthz` (liveness) and `/readyz` (its database answers). The hosted platform Gantry runs is described in
+[docs/operations/cloud-production.md](docs/operations/cloud-production.md).
+
 ### Retention and garbage collection
 
 Deleted versions, unpublished packages, and abandoned uploads are cleaned up by garbage collection, which

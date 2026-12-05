@@ -59,8 +59,11 @@ Gantry Cloud must agree: its `GANTRY_CLOUD_PRIMARY_HOST` and `GANTRY_CLOUD_TENAN
   `dash.gantry.dev` delegated on its own, with `GANTRY_CLOUD_TENANT_DOMAIN=dash.gantry.dev`. Unknown tenant
   hosts get the dashboard's 404 page.
 
-## Checked without an account
+## Gantry Cloud's own deployment
 
-`vercel build` (CLI 68.6) ran against `dashboard/vercel.json` with a local project link: it ran the install and
-build commands above and produced `.vercel/output` with `config.json` (Build Output API v3, assets cached as
-immutable, everything else routed to `__server`) and the `__server.func` Node function. Nothing has been deployed.
+The hosted dashboard runs on the Vercel project `gantry-dashboard` (scope `willothy`), connected to the GitHub
+repository with the settings above, `GANTRY_CLOUD_URL=https://auth.gantry.willothy.dev`, and
+`GANTRY_CLOUD_PRIMARY_HOST=console.gantry.willothy.dev`, on the domain `console.gantry.willothy.dev` (a DNS-only CNAME in
+Cloudflare). No tenant domain is set yet, so linked self-hosted servers get no `<slug>.` dashboards. Pushes to `main`
+deploy to production. `GET /readyz` answers 200 once the cloud's `/v1/primary` lookup succeeds. Operations are in
+[docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
