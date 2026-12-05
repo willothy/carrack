@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useSignOut } from '@/components/account'
+import { useAdminClaim } from '@/hooks/use-admin-claim'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,6 +63,7 @@ import { Search } from './search'
  * in the same place everywhere; only the navigation between them changes with where you are.
  */
 export function AppShell({ nav, children }: { nav?: ReactNode; children: ReactNode }) {
+  useAdminClaim()
   return (
     <SidebarProvider>
       <Sidebar>

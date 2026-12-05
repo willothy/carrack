@@ -16,6 +16,7 @@ import { Route as AdminRouteImport } from './routes/admin'
 import { Route as OrgsRouteImport } from './routes/orgs'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as SelfHostRouteImport } from './routes/self-host'
+import { Route as SetupRouteImport } from './routes/setup'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as OrgIndexRouteImport } from './routes/$org.index'
 import { Route as OrgAuditRouteImport } from './routes/$org.audit'
@@ -73,6 +74,11 @@ const ReadyzRoute = ReadyzRouteImport.update({
 const SelfHostRoute = SelfHostRouteImport.update({
   id: '/self-host',
   path: '/self-host',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SignInRoute = SignInRouteImport.update({
@@ -201,6 +207,7 @@ export interface FileRoutesByFullPath {
   '/orgs': typeof OrgsRoute
   '/readyz': typeof ReadyzRoute
   '/self-host': typeof SelfHostRouteWithChildren
+  '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -229,6 +236,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/orgs': typeof OrgsRoute
   '/readyz': typeof ReadyzRoute
+  '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -262,6 +270,7 @@ export interface FileRoutesById {
   '/orgs': typeof OrgsRoute
   '/readyz': typeof ReadyzRoute
   '/self-host': typeof SelfHostRouteWithChildren
+  '/setup': typeof SetupRoute
   '/sign-in': typeof SignInRoute
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
@@ -296,6 +305,7 @@ export interface FileRouteTypes {
     | '/orgs'
     | '/readyz'
     | '/self-host'
+    | '/setup'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -324,6 +334,7 @@ export interface FileRouteTypes {
     | '/'
     | '/orgs'
     | '/readyz'
+    | '/setup'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -356,6 +367,7 @@ export interface FileRouteTypes {
     | '/orgs'
     | '/readyz'
     | '/self-host'
+    | '/setup'
     | '/sign-in'
     | '/$org/audit'
     | '/$org/gc'
@@ -389,6 +401,7 @@ export interface RootRouteChildren {
   OrgsRoute: typeof OrgsRoute
   ReadyzRoute: typeof ReadyzRoute
   SelfHostRoute: typeof SelfHostRouteWithChildren
+  SetupRoute: typeof SetupRoute
   SignInRoute: typeof SignInRoute
   CloudCallbackRoute: typeof CloudCallbackRoute
   SsoCallbackRoute: typeof SsoCallbackRoute
@@ -443,6 +456,13 @@ declare module '@tanstack/react-router' {
       path: '/self-host'
       fullPath: '/self-host'
       preLoaderRoute: typeof SelfHostRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sign-in': {
@@ -693,6 +713,7 @@ const rootRouteChildren: RootRouteChildren = {
   OrgsRoute: OrgsRoute,
   ReadyzRoute: ReadyzRoute,
   SelfHostRoute: SelfHostRouteWithChildren,
+  SetupRoute: SetupRoute,
   SignInRoute: SignInRoute,
   CloudCallbackRoute: CloudCallbackRoute,
   SsoCallbackRoute: SsoCallbackRoute,

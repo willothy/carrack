@@ -124,10 +124,6 @@ export async function identify(client: Client, token: string, expiresAt: string 
   }
 }
 
-export function signInWithToken(apiUrl: string, token: string): Promise<Credential> {
-  return identify(createClient(apiUrl, { token }), token)
-}
-
 /** Re-reads a credential's memberships after they change (an accepted invitation, a new org). */
 export async function refreshCredential(apiUrl: string, credential: Credential, cloud: boolean): Promise<Credential> {
   const next = await identify(createClient(apiUrl, { token: credential.token }), credential.token, credential.expiresAt, cloud)
