@@ -657,3 +657,92 @@ async fn npm_pull_through_versions_search_and_audits() {
     assert_eq!(response.json::<Value>().await.unwrap(), advisories);
     assert_eq!(fake.hits("POST /-/npm/v1/security/advisories/bulk"), 1);
 }
+
+#[tokio::test]
+async fn pypi_pull_through() {
+    let server = start().await;
+    let fake = Fake::start(None).await;
+    let good = b"a wheel".as_slice();
+    let metadata = b"Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n".as_slice();
+    let page = json!({
+        "meta": { "api-version": "1.1" },
+        "name": "demo",
+        "files": [
+            {
+                "filename": "demo-1.0-py3-none-any.whl",
+                "url": "../../files/demo-1.0-py3-none-any.whl",
+                "hashes": { "sha256": &sha256(good)[7..] },
+                "requires-python": ">=3.8",
+                "core-metadata": { "sha256": &sha256(metadata)[7..] },
+                "yanked": false,
+                "size": good.len(),
+            },
+            {
+                "filename": "demo-1.1.tar.gz",
+                "url": format!("{}/files/demo-1.1.tar.gz", fake.base),
+                "hashes": { "sha256": &sha256(b"what the index promised")[7..] },
+                "yanked": "bad release",
+            },
+        ],
+    })
+    .to_string();
+    fake.put("/simple/demo/", "application/vnd.pypi.simple.v1+json", page);
+    fake.put("/files/demo-1.0-py3-none-any.whl", "application/octet-stream", good.to_vec());
+    fake.put("/files/demo-1.0-py3-none-any.whl.metadata", "application/octet-stream", metadata.to_vec());
+    fake.put("/files/demo-1.1.tar.gz", "application/octet-stream", b"something else".to_vec());
+    server.proxy("pypi", "pypi", json!({ "url": format!("{}/simple", fake.base), "ttl": "1h" })).await;
+    let token = server.token().await;
+    let json = [("accept", "application/vnd.pypi.simple.v1+json")];
+
+    let response = server.get("/pypi/acme/pypi/simple/Demo/", &token, &json).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
+    let body: Value = response.json().await.unwrap();
+    let files = format!("{}/pypi/acme/pypi/files/demo", server.base);
+    assert_eq!(body["files"][0]["url"], format!("{files}/demo-1.0-py3-none-any.whl"));
+    assert_eq!(body["files"][0]["requires-python"], ">=3.8");
+    assert_eq!(body["files"][1]["yanked"], "bad release");
+    assert_eq!(body["versions"], json!(["1.0", "1.1"]));
+    let html = server.get("/pypi/acme/pypi/simple/demo/", &token, &[]).await;
+    assert_eq!(cache_status(&html), "hit");
+    assert!(html.text().await.unwrap().contains(r#"data-yanked="bad release">demo-1.1.tar.gz</a>"#));
+    assert_eq!(fake.hits("GET /simple/demo/"), 1);
+    assert_eq!(server.get("/pypi/acme/pypi/simple/nothing/", &token, &[]).await.status(), StatusCode::NOT_FOUND);
+
+    let metadata_path = "/pypi/acme/pypi/files/demo/demo-1.0-py3-none-any.whl.metadata";
+    assert_eq!(server.get(metadata_path, &token, &[]).await.bytes().await.unwrap(), metadata);
+    assert_eq!(server.get(metadata_path, &token, &[]).await.bytes().await.unwrap(), metadata);
+    assert_eq!(fake.hits("GET /files/demo-1.0-py3-none-any.whl.metadata"), 1);
+
+    let download = "/pypi/acme/pypi/files/demo/demo-1.0-py3-none-any.whl";
+    for (status, body) in server.shared_fetch(&fake, download, &token, 6).await {
+        assert_eq!((status, body.as_ref()), (StatusCode::OK, good));
+    }
+    assert_eq!(server.get(download, &token, &[]).await.bytes().await.unwrap(), good);
+    assert_eq!(fake.hits("GET /files/demo-1.0-py3-none-any.whl"), 1);
+    let tampered = "/pypi/acme/pypi/files/demo/demo-1.1.tar.gz";
+    assert!(!server.arrives_whole(tampered, &token).await);
+    assert!(!server.arrives_whole(tampered, &token).await);
+    assert_eq!(fake.hits("GET /files/demo-1.1.tar.gz"), 2, "refused files are not cached");
+    assert_eq!(server.cached_versions().await, ["acme/pypi/demo@demo-1.0-py3-none-any.whl"]);
+
+    let upload = server
+        .http
+        .post(format!("{}/pypi/acme/pypi/legacy/", server.base))
+        .basic_auth("__token__", Some(&token))
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::FORBIDDEN);
+
+    // With the upstream down, a fresh cache lists the files it has.
+    server.proxy("fresh", "pypi", json!({ "url": format!("{}/simple", fake.base), "ttl": "0" })).await;
+    let fresh = "/pypi/acme/fresh/files/demo/demo-1.0-py3-none-any.whl";
+    assert_eq!(server.get(fresh, &token, &[]).await.bytes().await.unwrap(), good);
+    fake.down(true);
+    let response = server.get("/pypi/acme/fresh/simple/demo/", &token, &json).await;
+    assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "stale"));
+    assert_eq!(server.get(fresh, &token, &[]).await.bytes().await.unwrap(), good);
+    assert_eq!(server.get("/pypi/acme/fresh/simple/other/", &token, &[]).await.status(), StatusCode::BAD_GATEWAY);
+    fake.down(false);
+}
