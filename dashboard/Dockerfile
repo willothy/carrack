@@ -20,7 +20,8 @@ LABEL org.opencontainers.image.source=https://github.com/willothy/gantry \
       org.opencontainers.image.description="The Gantry dashboard" \
       org.opencontainers.image.licenses=Apache-2.0
 WORKDIR /app
-ENV NODE_ENV=production PORT=3000
+# The image the Self-host area tells people to run.
+ENV NODE_ENV=production PORT=3000 GANTRY_SERVER_IMAGE=ghcr.io/willothy/gantry
 COPY --from=build /app/.output ./.output
 EXPOSE 3000
 CMD [".output/server/index.mjs"]
