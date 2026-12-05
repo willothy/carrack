@@ -36,6 +36,12 @@ impl CargoError {
             "authentication required: run `cargo login --registry <name>` with a Gantry token",
         )
     }
+
+    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
+    pub fn uploads_busy() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "too many uploads in progress on this server; retry shortly")
+    }
 }
 
 impl From<Error> for CargoError {
@@ -61,6 +67,9 @@ impl IntoResponse for CargoError {
         let mut response = (self.status, Json(json!({ "errors": [{ "detail": self.detail }] }))).into_response();
         if self.status == StatusCode::UNAUTHORIZED {
             response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Cargo"));
+        }
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
         response
     }

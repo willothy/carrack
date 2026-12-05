@@ -15,6 +15,7 @@ pub mod error;
 pub mod format;
 pub mod gc;
 pub mod identity;
+pub mod limits;
 pub mod meta;
 pub mod model;
 pub mod search;

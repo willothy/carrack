@@ -4,6 +4,7 @@ use anyhow::Context;
 use gantry_core::{blob::Bucket, meta::MetaStore};
 use gantry_meta_postgres::PostgresMeta;
 use gantry_meta_turso::{AuthToken, BucketLog, TursoMeta, TursoSync};
+use gantry_server::observability::InstrumentedMeta;
 
 use crate::{
     cli::ServeArgs,
@@ -31,6 +32,13 @@ impl Metadata {
 /// bucket, which `GANTRY_META_LOG=bucket` shares. Rotated database
 /// credentials and Turso tokens are picked up as their files change.
 pub async fn open(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &str)) -> anyhow::Result<Metadata> {
+    let mut metadata = open_backend(args, secrets, storage).await?;
+    let backend = if secrets.database_url.is_some() { "postgres" } else { "turso" };
+    metadata.store = Arc::new(InstrumentedMeta::new(metadata.store, backend));
+    Ok(metadata)
+}
+
+async fn open_backend(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &str)) -> anyhow::Result<Metadata> {
     match (&secrets.database_url, settings::turso_url(args)) {
         (Some(url), _) => {
             let password = secrets.database_password.clone();

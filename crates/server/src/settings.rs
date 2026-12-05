@@ -4,8 +4,11 @@
 use anyhow::{Context, bail};
 use chrono::TimeDelta;
 use gantry_config::{Secret, SecretRef, keyring::KeyringConfig};
-use gantry_core::gc::GcConfig;
-use gantry_server::webhooks::WebhookConfig;
+use gantry_core::{
+    gc::{GcConfig, Period},
+    limits::BodyLimits,
+};
+use gantry_server::{limits::Limits, webhooks::WebhookConfig};
 
 use crate::cli::{Redirects, ServeArgs};
 
@@ -36,6 +39,19 @@ pub fn gc(args: &ServeArgs) -> anyhow::Result<GcConfig> {
         bail!("GANTRY_GC_GRACE and GANTRY_UPLOAD_TTL must be at least 1h unless GANTRY_GC_TEST_MODE is set");
     }
     Ok(gc)
+}
+
+/// The request limits, and the body limits the formats apply.
+pub fn limits(args: &ServeArgs) -> (Limits, BodyLimits) {
+    let enabled = |period: &Period| period.0.to_std().ok().filter(|duration| !duration.is_zero());
+    let limits = Limits {
+        api_body: args.api_body_limit.0,
+        request_timeout: enabled(&args.request_timeout),
+        body_idle_timeout: enabled(&args.body_idle_timeout),
+        api_rate: args.api_rate_limit.0,
+        auth_failure_rate: args.auth_failure_rate_limit.0,
+    };
+    (limits, BodyLimits { manifest: args.manifest_body_limit.0, npm_document: args.npm_document_body_limit.0 })
 }
 
 /// How long presigned download URLs live, when GANTRY_STORAGE_REDIRECTS is

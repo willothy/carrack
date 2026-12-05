@@ -31,6 +31,8 @@ use serde::Serialize;
 use serde_json::json;
 use url::Url;
 
+use crate::health::Draining;
+
 /// The key under which bucket objects live, and the instance chain's name
 /// in it (org chains use the org id).
 const PREFIX: &str = "audit";
@@ -69,12 +71,19 @@ pub enum Sink {
 }
 
 impl Sink {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Bucket(_) => "bucket",
+            Self::Http(_) => "http",
+        }
+    }
+
     /// The name its cursors are stored under: `bucket`, or `http:` and the
     /// endpoint without credentials or query, so a new endpoint receives every
     /// chain from its first event.
     pub fn name(&self) -> String {
         match self {
-            Self::Bucket(_) => "bucket".to_owned(),
+            Self::Bucket(_) => self.kind().to_owned(),
             Self::Http(http) => {
                 let url = &http.url;
                 let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
@@ -108,11 +117,12 @@ impl Exporter {
         Self { gantry, sinks, holder: new_id() }
     }
 
-    /// Exports every `interval`, while holding the lease. The lease outlives
-    /// a pass by far, and a replica that dies without releasing it holds
-    /// exports up for at most its 30 seconds.
-    pub async fn run(self: Arc<Self>, interval: Duration) {
-        loop {
+    /// Exports every `interval` while holding the lease, until `draining` is
+    /// set; then gives the lease up, so a replacement exports at once. The
+    /// lease outlives a pass by far, and a replica that dies without
+    /// releasing it holds exports up for at most its 30 seconds.
+    pub async fn run(self, interval: Duration, draining: Draining) {
+        while !draining.is_draining() {
             match self.gantry.meta.acquire_lease(LEASE, &self.holder, TimeDelta::seconds(30)).await {
                 Ok(true) => {
                     if let Err(err) = self.export().await {
@@ -124,12 +134,9 @@ impl Exporter {
             }
             tokio::time::sleep(interval).await;
         }
-    }
-
-    /// Gives up the lease, so a replacement (or the next start) exports at
-    /// once. Stop `run` first.
-    pub async fn release(&self) -> anyhow::Result<()> {
-        Ok(self.gantry.meta.release_lease(LEASE, &self.holder).await?)
+        if let Err(err) = self.gantry.meta.release_lease(LEASE, &self.holder).await {
+            tracing::warn!(error = %err, "releasing the audit export lease");
+        }
     }
 
     /// Exports what each sink has not yet received, chain by chain; returns
@@ -215,6 +222,7 @@ impl Exporter {
                 bail!("another exporter moved the {} cursor of chain {}", sink.name(), chain_key(chain));
             }
             exported += count;
+            metrics::counter!("gantry_audit_exported_events_total", "sink" => sink.kind()).increment(count as u64);
             cursor = Some(next);
         }
     }
@@ -330,7 +338,25 @@ async fn send(sink: &HttpSink, events: &[AuditEvent]) -> anyhow::Result<()> {
             }
         }
     };
-    let response = request.send().await.context("sending audit events")?;
+    let started = std::time::Instant::now();
+    let sent = request.send().await;
+    let outcome = match &sent {
+        Ok(response) if response.status().is_success() => "2xx",
+        Ok(response) if response.status().is_client_error() => "4xx",
+        Ok(_) => "5xx",
+        Err(_) => "error",
+    };
+    metrics::histogram!(
+        "gantry_audit_export_request_duration_seconds",
+        "format" => match sink.format {
+            ExportFormat::Jsonl => "jsonl",
+            ExportFormat::Splunk => "splunk",
+            ExportFormat::Datadog => "datadog",
+        },
+        "outcome" => outcome
+    )
+    .record(started.elapsed().as_secs_f64());
+    let response = sent.context("sending audit events")?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();

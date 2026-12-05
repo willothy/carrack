@@ -344,3 +344,20 @@ async fn a_cursor_that_does_not_link_stops_the_export() {
     assert!(err.to_string().contains("does not follow"), "{err}");
     assert!(fx.objects(&fx.orgs[0].id).is_empty());
 }
+
+/// The exporter stops when the drain starts and gives up its lease, so the
+/// next replica (or start) exports at once.
+#[tokio::test]
+async fn the_exporter_releases_its_lease_when_draining() {
+    let fx = fixture().await;
+    fx.events(0, 2).await;
+    let draining = gantry_server::health::Draining::default();
+    let run =
+        tokio::spawn(fx.exporter(1, TimeDelta::zero()).run(std::time::Duration::from_millis(50), draining.clone()));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!fx.gantry.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
+    draining.start();
+    tokio::time::timeout(std::time::Duration::from_secs(3), run).await.expect("the exporter stopped").unwrap();
+    assert!(fx.gantry.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
+    assert_eq!(fx.exported(&fx.orgs[0].id).len(), 2);
+}

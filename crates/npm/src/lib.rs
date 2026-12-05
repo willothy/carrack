@@ -33,7 +33,7 @@ use gantry_core::{
     Ctx, Gantry,
     audit::AuditRecord,
     auth::{Action, Principal},
-    format::Format,
+    format::{Format, MatchedRoute},
     model::{Package, Registry, RegistryFormat},
 };
 use serde_json::{Value, json};
@@ -65,8 +65,10 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         (path.next().unwrap_or_default(), path.next().unwrap_or_default(), path.next().unwrap_or_default());
     let query: HashMap<String, String> =
         parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default();
+    let route = names::route(rest);
+    let template = route.as_ref().ok().map(Route::template);
     let result = async {
-        let route = names::route(rest)?;
+        let route = route?;
         let ctx = gantry.context(&parts.headers, &parts.extensions).await?;
         let registry = auth::registry(&gantry, &ctx, org, registry).await?;
         let h =
@@ -103,7 +105,10 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
             (&Method::GET, Route::Version(name, spec)) if proxy => h.proxy_version(&name, &spec).await,
             (&Method::GET, Route::DistTags(name, None)) if proxy => h.proxy_dist_tags(&name).await,
             (&Method::GET, Route::Packument(name, _)) => h.get_packument(&name).await,
-            (&Method::PUT, Route::Packument(name, rev)) => h.put_packument(&name, rev.as_deref(), body).await,
+            (&Method::PUT, Route::Packument(name, rev)) => {
+                let _slot = gantry.uploads.try_acquire(RegistryFormat::Npm).ok_or_else(NpmError::uploads_busy)?;
+                h.put_packument(&name, rev.as_deref(), body).await
+            }
             (&Method::DELETE, Route::Packument(name, rev)) => h.delete_package(&name, rev.as_deref()).await,
             (&Method::GET, Route::Version(name, spec)) => h.get_version(&name, &spec).await,
             (&Method::GET, Route::Tarball(name, file, _)) => h.get_tarball(&name, &file).await,
@@ -115,7 +120,11 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         }
     }
     .await;
-    result.unwrap_or_else(IntoResponse::into_response)
+    let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    if let Some(template) = template {
+        response.extensions_mut().insert(MatchedRoute(template));
+    }
+    response
 }
 
 /// A request against one npm registry. Each route module adds its handlers

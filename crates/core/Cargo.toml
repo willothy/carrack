@@ -19,6 +19,7 @@ gantry-outbound.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ipnet.workspace = true
+metrics.workspace = true
 object_store.workspace = true
 rand.workspace = true
 reqwest.workspace = true

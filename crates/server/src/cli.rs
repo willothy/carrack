@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use gantry_config::{Layout, SecretRef, Section, keyring::KeyringArgs};
 use gantry_core::gc::Period;
+use gantry_server::limits::RateLimit;
 use ipnet::IpNet;
 use url::Url;
 
@@ -21,6 +22,8 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
         Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
         Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
+        Section { name: "limits", heading: "Limits", prefixes: &[] },
+        Section { name: "observability", heading: "Observability", prefixes: &[] },
     ],
 };
 
@@ -134,6 +137,15 @@ pub struct ServeArgs {
     /// Log as JSON lines instead of human-readable text.
     #[arg(help_heading = "Server", long, env = "GANTRY_LOG_JSON", default_value_t = false, action = clap::ArgAction::Set)]
     pub log_json: bool,
+    /// On SIGTERM, how long to keep accepting requests while /readyz fails,
+    /// so load balancers stop routing here first. Match it to the load
+    /// balancer's health check interval times its failure threshold.
+    #[arg(help_heading = "Server", long, env = "GANTRY_SHUTDOWN_DELAY", default_value = "0")]
+    pub shutdown_delay: Period,
+    /// Once the listener closes, how long in-flight requests (uploads and
+    /// downloads included) may run before the server stops anyway.
+    #[arg(help_heading = "Server", long, env = "GANTRY_SHUTDOWN_TIMEOUT", default_value = "30s")]
+    pub shutdown_timeout: Period,
 
     /// Where blobs live: s3://bucket/prefix, gs://bucket/prefix,
     /// az://container/prefix, file:///path, or memory://. Defaults to
@@ -301,6 +313,59 @@ pub struct ServeArgs {
     /// `DD-API-KEY`, or `Authorization: Bearer <token>`. Reloads.
     #[arg(help_heading = "Audit export", long, env = "GANTRY_AUDIT_EXPORT_TOKEN", hide_env_values = true)]
     pub audit_export_token: Option<SecretRef>,
+    /// The largest request body the management API, /auth, and /setup read,
+    /// like 1MiB.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_API_BODY_LIMIT", default_value = "1MiB")]
+    pub api_body_limit: ByteSize,
+    /// The largest OCI manifest or index a push may send.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_MANIFEST_BODY_LIMIT", default_value = "4MiB")]
+    pub manifest_body_limit: ByteSize,
+    /// The largest npm package document: what `npm publish` sends, with its
+    /// tarball inlined as base64, and deprecate and unpublish edits.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_NPM_DOCUMENT_BODY_LIMIT", default_value = "256MiB")]
+    pub npm_document_body_limit: ByteSize,
+    /// How many uploads (OCI blob uploads, npm and cargo publishes) this
+    /// replica streams at once; more are refused with 503 and retried by the
+    /// clients. 0 is unlimited.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_UPLOAD_CONCURRENCY", default_value_t = 64)]
+    pub upload_concurrency: usize,
+    /// How long a request may take to produce its response headers before it
+    /// fails with 503. Uploads, publishes, and the API's garbage collection,
+    /// retention, and key rotation runs are exempt, and a response that has
+    /// started (a blob download) is never cut off. 0 disables it.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_REQUEST_TIMEOUT", default_value = "2m")]
+    pub request_timeout: Period,
+    /// How long a request body may send nothing before the request fails, so
+    /// a stalled upload gives back its slot. 0 disables it.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_BODY_IDLE_TIMEOUT", default_value = "1m")]
+    pub body_idle_timeout: Period,
+    /// Management API requests allowed per token (or per client IP without
+    /// one), as a token bucket: 1200/1m allows bursts of 1200 and 20 a second
+    /// after. Counted per replica. off disables it.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_API_RATE_LIMIT", default_value = "1200/1m")]
+    pub api_rate_limit: RateLimit,
+    /// Failed authentications allowed per client IP and per credential. Once
+    /// either is used up, requests with credentials from that IP or with that
+    /// credential get 429 until it refills. Counted per replica. off disables
+    /// it.
+    #[arg(help_heading = "Limits", long, env = "GANTRY_AUTH_FAILURE_RATE_LIMIT", default_value = "20/1m")]
+    pub auth_failure_rate_limit: RateLimit,
+
+    /// Serve Prometheus metrics at /metrics (and /healthz and /readyz) on
+    /// this address, like 0.0.0.0:9090: a listener of its own, so metrics are
+    /// not public with the registry. Unset, no metrics are recorded.
+    #[arg(help_heading = "Observability", long, env = "GANTRY_METRICS_LISTEN")]
+    pub metrics_listen: Option<SocketAddr>,
+    /// Export traces over OTLP to this collector, like http://otel:4317 (gRPC)
+    /// or http://otel:4318 (HTTP). The standard OTEL_SERVICE_NAME,
+    /// OTEL_RESOURCE_ATTRIBUTES, OTEL_TRACES_SAMPLER(_ARG), and
+    /// OTEL_EXPORTER_OTLP_HEADERS variables apply. Unset, tracing is off.
+    #[arg(help_heading = "Observability", long, env = "GANTRY_OTEL_ENDPOINT")]
+    pub otel_endpoint: Option<Url>,
+    /// The OTLP protocol: grpc, or http/protobuf. Defaults to
+    /// OTEL_EXPORTER_OTLP_PROTOCOL, then grpc.
+    #[arg(help_heading = "Observability", long, env = "GANTRY_OTEL_PROTOCOL")]
+    pub otel_protocol: Option<OtlpProtocol>,
 }
 
 /// An absolute expiry, or one relative to when something is created.
@@ -336,4 +401,55 @@ pub use gantry_server::audit_export::ExportFormat;
 pub enum Redirects {
     Off,
     On,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum OtlpProtocol {
+    Grpc,
+    #[value(name = "http/protobuf")]
+    HttpProtobuf,
+}
+
+/// A size in bytes, written with a binary unit: 512KiB, 4MiB, 1GiB, or a
+/// bare number of bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteSize(pub usize);
+
+impl std::str::FromStr for ByteSize {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let (number, unit) = s.split_at(split);
+        let shift = match unit.trim() {
+            "" | "B" => 0,
+            "KiB" => 10,
+            "MiB" => 20,
+            "GiB" => 30,
+            _ => return Err(format!("invalid size {s:?}: use a number and B, KiB, MiB, or GiB, like 4MiB")),
+        };
+        number
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_mul(1 << shift))
+            .filter(|&n| n > 0)
+            .map(Self)
+            .ok_or_else(|| format!("invalid size {s:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ByteSize;
+
+    #[test]
+    fn sizes() {
+        for (text, bytes) in [("512", 512), ("1KiB", 1024), ("4MiB", 4 << 20), ("2 GiB", 2 << 30), ("7B", 7)] {
+            assert_eq!(text.parse::<ByteSize>(), Ok(ByteSize(bytes)), "{text}");
+        }
+        for bad in ["", "0", "4MB", "MiB", "-1KiB"] {
+            assert!(bad.parse::<ByteSize>().is_err(), "{bad}");
+        }
+    }
 }

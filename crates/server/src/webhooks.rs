@@ -18,6 +18,9 @@ use gantry_core::{
     },
 };
 use rand::Rng;
+use tracing::Instrument;
+
+use crate::health::Draining;
 use serde_json::json;
 
 /// How deliveries are retried, and when a failing webhook is disabled.
@@ -80,9 +83,10 @@ impl Deliverer {
         &self.config
     }
 
-    /// Delivers whatever is due, forever.
-    pub async fn run(self: Arc<Self>) {
-        loop {
+    /// Delivers whatever is due until `draining` is set; a batch in flight
+    /// then finishes and is recorded.
+    pub async fn run(self: Arc<Self>, draining: Draining) {
+        while !draining.is_draining() {
             match self.deliver_due().await {
                 Ok(0) => tokio::time::sleep(self.config.poll).await,
                 Ok(_) => {}
@@ -207,7 +211,30 @@ impl Deliverer {
             .header("Gantry-Delivery", &delivery.id)
             .header("Gantry-Signature", signature(&secrets, at.timestamp(), &body))
             .body(body);
-        let mut response = request.send().await.map_err(outbound::describe)?;
+        let span = tracing::debug_span!(
+            "webhook",
+            webhook = webhook.id,
+            event = delivery.event_type,
+            delivery = delivery.id,
+            status = tracing::field::Empty,
+        );
+        let started = std::time::Instant::now();
+        let sent = request.send().instrument(span.clone()).await;
+        let outcome = match &sent {
+            Ok(response) => {
+                span.record("status", response.status().as_u16());
+                match response.status().as_u16() / 100 {
+                    1 | 2 => "2xx",
+                    3 => "3xx",
+                    4 => "4xx",
+                    _ => "5xx",
+                }
+            }
+            Err(_) => "error",
+        };
+        metrics::histogram!("gantry_webhook_request_duration_seconds", "outcome" => outcome)
+            .record(started.elapsed().as_secs_f64());
+        let mut response = sent.map_err(outbound::describe)?;
         let status = response.status();
         let mut snippet = Vec::new();
         while snippet.len() < RESPONSE_SNIPPET {

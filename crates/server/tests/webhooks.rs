@@ -30,6 +30,7 @@ use gantry_core::{
 };
 use gantry_server::{
     Settings,
+    health::Draining,
     webhooks::{Deliverer, WebhookConfig},
 };
 use object_store::memory::InMemory;
@@ -156,7 +157,7 @@ async fn start_on(
     let first = admin.is_none();
     let admin = admin.unwrap_or_else(|| gantry_core::auth::generate_token().2);
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    tokio::spawn(Arc::new(Deliverer::new(gantry.clone(), Some(key()), config.clone())).run());
+    tokio::spawn(Arc::new(Deliverer::new(gantry.clone(), Some(key()), config.clone())).run(Draining::default()));
     let settings = Settings { encryption_key: Some(key()), webhooks: config, ..Settings::default() };
     let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -490,4 +491,22 @@ async fn replicas_deliver_each_event_once() {
     ids.sort();
     ids.dedup();
     assert_eq!((received.len(), ids.len()), (60, 60), "every event once");
+}
+
+/// The worker stops claiming once the drain starts, finishing the batch it
+/// holds, so shutdown can wait for it.
+#[tokio::test]
+async fn the_worker_stops_when_the_drain_starts() {
+    let server = start(config()).await;
+    let receiver = Receiver { delay: Duration::from_millis(300), ..Receiver::default() };
+    let (url, receiver) = receiver.start().await;
+    server.webhook(&url, &["token.create"], None).await;
+    let draining = Draining::default();
+    let worker =
+        tokio::spawn(Arc::new(Deliverer::new(server.gantry.clone(), Some(key()), config())).run(draining.clone()));
+    let body = json!({ "name": "ci", "grants": [{ "registry": "*", "actions": ["read"] }], "user_bound": false });
+    server.api(Method::POST, "/api/v1/orgs/acme/tokens", Some(body)).await;
+    receiver.wait_for(1).await;
+    draining.start();
+    tokio::time::timeout(Duration::from_secs(3), worker).await.expect("the worker stopped").unwrap();
 }

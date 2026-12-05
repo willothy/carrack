@@ -8,3 +8,9 @@ pub trait Format: Send + Sync + 'static {
     fn format(&self) -> RegistryFormat;
     fn router(&self, gantry: Arc<Gantry>) -> axum::Router;
 }
+
+/// The route a format matched below a catch-all path, set as a response
+/// extension so metrics and traces name the route rather than the path:
+/// `/v2/{name}/manifests/{reference}`.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchedRoute(pub &'static str);

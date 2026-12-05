@@ -20,7 +20,7 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     auth::Action,
     digest::Algorithm,
-    model::{BlobLink, Publish, RefKind, VersionRef},
+    model::{BlobLink, Publish, RefKind, RegistryFormat, VersionRef},
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Credentials, Document, Fetched, Source},
 };
@@ -140,7 +140,7 @@ impl Handler<'_> {
     pub(crate) async fn proxy_search(&self) -> Result<Response> {
         let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(self.query.iter()).finish();
         let request = self.ask_upstream(Method::GET, &format!("-/v1/search?{query}"))?;
-        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let response = upstream::send(RegistryFormat::Npm, request).await?;
         if !response.status().is_success() {
             return Err(Error::upstream(format!("the upstream answered the search with {}", response.status())).into());
         }
@@ -166,7 +166,7 @@ impl Handler<'_> {
                 request = request.header(name, value.clone());
             }
         }
-        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let response = upstream::send(RegistryFormat::Npm, request).await?;
         let mut answer = Response::builder().status(response.status());
         for name in [header::CONTENT_TYPE, header::CONTENT_ENCODING] {
             if let Some(value) = response.headers().get(&name) {
@@ -227,7 +227,7 @@ impl Handler<'_> {
                 Some(credentials) => authorize(request, credentials),
                 None => request,
             };
-            let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+            let response = upstream::send(RegistryFormat::Npm, request).await?;
             match response.status() {
                 StatusCode::NOT_FOUND => Err(Error::not_found(format!("tarball {tarball}"))),
                 status if status.is_success() => Ok(Source {

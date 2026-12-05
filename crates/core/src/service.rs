@@ -24,6 +24,7 @@ use crate::{
     blob::BlobStore,
     encryption::EncryptionKey,
     identity::{Role, User},
+    limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
     upstream::Upstreams,
@@ -48,6 +49,10 @@ pub struct Gantry {
     pub outbound: Policy,
     /// What pull-through cache registries share: see [`crate::upstream`].
     pub upstream: Upstreams,
+    /// Largest documents the formats read whole.
+    pub body_limits: BodyLimits,
+    /// How many uploads stream at once on this instance.
+    pub uploads: UploadSlots,
     last_touched: Mutex<HashMap<String, DateTime<Utc>>>,
     /// Names this process when it takes leases.
     pub(crate) instance_id: String,
@@ -101,6 +106,8 @@ impl Gantry {
             config,
             outbound: Policy::default(),
             upstream: Upstreams::new(None, &Policy::default()),
+            body_limits: BodyLimits::default(),
+            uploads: UploadSlots::default(),
             last_touched: Mutex::default(),
             instance_id: new_id(),
             session_keys_reloaded: Mutex::default(),
@@ -120,6 +127,15 @@ impl Gantry {
     pub fn with_outbound(mut self, policy: Policy) -> Self {
         self.upstream = Upstreams::new(self.upstream.key.take(), &policy);
         self.outbound = policy;
+        self
+    }
+
+    /// Sets the body limits (`GANTRY_MANIFEST_BODY_LIMIT`,
+    /// `GANTRY_NPM_DOCUMENT_BODY_LIMIT`) and upload slots
+    /// (`GANTRY_UPLOAD_CONCURRENCY`).
+    pub fn with_limits(mut self, body_limits: BodyLimits, uploads: UploadSlots) -> Self {
+        self.body_limits = body_limits;
+        self.uploads = uploads;
         self
     }
 
