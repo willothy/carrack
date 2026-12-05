@@ -27,23 +27,28 @@ impl Handler<'_> {
     /// `DENIED`; in audit mode it is served. Either way the violation is
     /// audited (once a minute per caller, manifest, and policy revision).
     ///
-    /// Callers that may push to the repository are not held to the policy:
-    /// signing fetches the manifest it signs, so they must read what they
-    /// pushed before it is signed.
-    pub(crate) async fn check_signature(&self, package: &Package, version: &Version) -> Result<()> {
+    /// One exception: under enforce, a caller that may push to the repository
+    /// gets a manifest it asks for by digest (`by_digest`), because
+    /// `cosign sign` fetches the manifest it signs that way. Each such pull
+    /// is audited as `signature.bypass`. Pulls by tag are held to the policy
+    /// whoever makes them.
+    pub(crate) async fn check_signature(&self, package: &Package, version: &Version, by_digest: bool) -> Result<()> {
         let Some(policy) = self.gantry.meta.signature_policy(&self.repo.registry.id).await? else {
             return Ok(());
         };
-        let pusher = self.repo.registry.upstream.is_none()
-            && self.ctx.principal.can(&self.repo.registry, Some(self.repo.name.package), Action::Write);
-        if !policy.covers(self.repo.name.package) || pusher {
+        if !policy.covers(self.repo.name.package) {
             return Ok(());
         }
         let verdict = self.signatures.verdict(self.gantry, &self.repo.registry, &policy, package, version).await?;
         if verdict.status.allowed() {
             return Ok(());
         }
+        let bypass = policy.mode == SignatureMode::Enforce
+            && by_digest
+            && self.repo.registry.upstream.is_none()
+            && self.ctx.principal.can(&self.repo.registry, Some(self.repo.name.package), Action::Write);
         let action = match policy.mode {
+            _ if bypass => "signature.bypass",
             SignatureMode::Enforce => "signature.deny",
             SignatureMode::Audit => "signature.violation",
         };
@@ -61,7 +66,7 @@ impl Handler<'_> {
                 tracing::warn!(error = %err, "could not audit a signature policy violation");
             }
         }
-        if policy.mode == SignatureMode::Audit {
+        if policy.mode == SignatureMode::Audit || bypass {
             return Ok(());
         }
         let registry = format!("{}/{}", self.repo.name.org, self.repo.name.registry);

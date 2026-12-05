@@ -75,6 +75,7 @@ impl Handler<'_> {
             return self.proxy_manifest(reference, head).await;
         }
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
+        let by_digest = matches!(reference, Reference::Digest(_));
         let version = match reference {
             Reference::Digest(digest) => self.gantry.meta.version(&package.id, digest.as_str()).await?,
             Reference::Tag(tag) => match self.gantry.meta.tag(&package.id, tag).await? {
@@ -84,7 +85,7 @@ impl Handler<'_> {
         };
         let version = version.ok_or_else(OciError::manifest_unknown)?;
         if !head {
-            self.check_signature(&package, &version).await?;
+            self.check_signature(&package, &version, by_digest).await?;
         }
         self.manifest_response(&version, head).await
     }
