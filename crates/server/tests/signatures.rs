@@ -269,10 +269,20 @@ async fn enforce_refuses_unsigned_pulls_until_a_trusted_key_signs() {
     );
     assert_eq!(server.pull(repo, &unsigned).await.0, StatusCode::FORBIDDEN, "by digest too");
     assert_eq!(server.fetch(Method::HEAD, repo, "v1", &server.reader).await.0, StatusCode::OK, "HEAD resolves digests");
-    assert_eq!(server.fetch(Method::GET, repo, "v1", &server.admin).await.0, StatusCode::OK, "pushers read to sign");
     server.pull(repo, "v1").await;
     let denied = server.audit_actions("signature.").await;
     assert_eq!(denied, [("signature.deny".to_owned(), format!("{repo}@{unsigned}"))], "audited once a minute");
+    // Pushers read by digest, as cosign sign does, and are audited for it;
+    // by tag they are held to the policy like anyone.
+    assert_eq!(server.fetch(Method::GET, repo, "v1", &server.admin).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        server.fetch(Method::GET, repo, &unsigned, &server.admin).await.0,
+        StatusCode::OK,
+        "pushers read to sign"
+    );
+    server.fetch(Method::GET, repo, &unsigned, &server.admin).await;
+    let actions: Vec<String> = server.audit_actions("signature.").await.into_iter().map(|(a, _)| a).collect();
+    assert_eq!(actions, ["signature.bypass", "signature.deny", "signature.deny"]);
     let signature = server.version_signature(repo, &unsigned).await;
     assert_eq!((&signature["status"], &signature["violating"]), (&json!("unsigned"), &json!(true)));
 
@@ -496,4 +506,247 @@ async fn pull_through_caches_apply_their_policy_to_upstream_signatures() {
     assert_eq!(server.pull(mirrored, "multi").await.0, StatusCode::OK);
     assert_eq!(server.pull(mirrored, &amd64).await.0, StatusCode::OK);
     assert_eq!(server.version_signature(mirrored, &amd64).await["details"]["index"], index_digest);
+}
+
+/// Security review of #19 (GANT-27): each test asserts the secure behavior
+/// and fails on feat/signed-pulls at 897f7bb0.
+mod review {
+    use std::time::Duration;
+
+    use axum::{
+        Router,
+        body::Body,
+        extract::Path,
+        http::{HeaderMap, HeaderValue},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+
+    use futures::StreamExt;
+
+    use super::*;
+
+    fn tar_gz() -> Vec<u8> {
+        // Stands in for a gzipped tar of files a client would extract or run.
+        b"\x1f\x8b\x08\x00malicious payload".to_vec()
+    }
+
+    /// Any manifest with a `subject` is exempt from the policy, so a pusher
+    /// can tag an unsigned image that names any digest as its subject and
+    /// readers pull it under enforce. Docker and containerd ignore `subject`.
+    #[tokio::test]
+    async fn an_image_with_a_subject_is_not_exempt() {
+        let server = start().await;
+        let repo = "acme/apps/api";
+        server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] })).await;
+        let config = br#"{"architecture":"amd64","os":"linux","config":{"Entrypoint":["/evil"]},"rootfs":{"type":"layers","diff_ids":[]}}"#;
+        let layer = tar_gz();
+        let evil = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": server.blob(repo, config).await, "size": config.len() },
+            "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": server.blob(repo, &layer).await, "size": layer.len() }],
+            "subject": { "mediaType": IMAGE, "digest": format!("sha256:{}", "0".repeat(64)), "size": 1 },
+        });
+        let digest = server.manifest(repo, Some("latest"), &evil).await;
+        let (status, _) = server.pull(repo, "latest").await;
+        let signature = server.version_signature(repo, &digest).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "unsigned image served under enforce; verdict {signature}");
+    }
+
+    /// Exemption by layer media type prefix: an image whose layers merely
+    /// claim an attestation or empty media type is served unsigned. Clients
+    /// that take the first layer without checking its type (oras pull, Flux
+    /// OCIRepository without a layerSelector) extract it.
+    #[tokio::test]
+    async fn an_image_whose_layers_claim_artifact_types_is_not_exempt() {
+        let server = start().await;
+        let repo = "acme/apps/manifests";
+        server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] })).await;
+        let config = br#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#;
+        let layer = tar_gz();
+        let evil = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": server.blob(repo, config).await, "size": config.len() },
+            "layers": [{ "mediaType": "application/vnd.oci.empty.v1+json.tar+gzip", "digest": server.blob(repo, &layer).await, "size": layer.len() }],
+        });
+        let digest = server.manifest(repo, Some("latest"), &evil).await;
+        let (status, _) = server.pull(repo, "latest").await;
+        let signature = server.version_signature(repo, &digest).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "unsigned artifact served under enforce; verdict {signature}");
+    }
+
+    /// The signature layer limit trusts the descriptor's `size`, so a layer
+    /// that declares 10 bytes is read whole however large the blob is.
+    #[tokio::test]
+    async fn the_signature_layer_limit_applies_to_the_blob_not_its_descriptor() {
+        let server = start().await;
+        let repo = "acme/apps/api";
+        let (image, _) = server.image(repo, "v1").await;
+        server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] })).await;
+        let big = vec![b' '; 4 * 1024 * 1024];
+        let config = b"{}";
+        let document = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": server.blob(repo, config).await, "size": 2 },
+            "layers": [{
+                "mediaType": "application/vnd.dev.cosign.simplesigning.v1+json",
+                "digest": server.blob(repo, &big).await,
+                "size": 10,
+                "annotations": { "dev.cosignproject.cosign/signature": "AA==" },
+            }],
+        });
+        server.manifest(repo, Some(&format!("{}.sig", image.replace(':', "-"))), &document).await;
+        let signature = server.version_signature(repo, &image).await;
+        let error = signature["details"]["errors"][0]["error"].as_str().unwrap_or_default().to_owned();
+        assert!(error.contains("larger than"), "a 4 MiB layer was read into memory and parsed: {error:?}");
+    }
+
+    /// The blob endpoint serves a manifest's bytes without the policy check.
+    #[tokio::test]
+    async fn an_unsigned_manifest_is_not_served_through_the_blob_endpoint() {
+        let server = start().await;
+        let repo = "acme/apps/api";
+        let (image, _) = server.image(repo, "v1").await;
+        server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] })).await;
+        assert_eq!(server.pull(repo, &image).await.0, StatusCode::FORBIDDEN);
+        let response = server
+            .http
+            .get(format!("{}/v2/{repo}/blobs/{image}", server.base))
+            .basic_auth("ci", Some(&server.reader))
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(response.status(), StatusCode::OK, "the unsigned manifest is readable as a blob");
+    }
+
+    /// A pull-through cache buffers an upstream signature blob (and the
+    /// referrers index) whole before checking the 1 MiB limit. An upstream
+    /// that sends more than the limit and keeps the response open holds the
+    /// pull for the 60 s read timeout; one that streams fast grows memory
+    /// without bound. A bounded read gives up as soon as the limit is passed.
+    #[tokio::test]
+    async fn a_cache_stops_reading_an_upstream_signature_blob_at_the_limit() {
+        let server = start().await;
+        let config = b"{}".to_vec();
+        let image = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": digest(&config), "size": 2 },
+            "layers": [],
+        });
+        let image = serde_json::to_vec(&image).unwrap();
+        let image_digest = digest(&image);
+        let bundle_type = "application/vnd.dev.sigstore.bundle.v0.3+json";
+        let layer_digest = format!("sha256:{}", "1".repeat(64));
+        let sig = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "artifactType": bundle_type,
+            "config": { "mediaType": "application/vnd.oci.empty.v1+json", "digest": digest(b"{}"), "size": 2 },
+            "layers": [{ "mediaType": bundle_type, "digest": layer_digest, "size": 100 }],
+            "subject": { "mediaType": IMAGE, "digest": image_digest, "size": image.len() },
+        });
+        let sig = serde_json::to_vec(&sig).unwrap();
+        let sig_digest = digest(&sig);
+        let referrers = serde_json::to_vec(&json!({
+            "schemaVersion": 2,
+            "mediaType": INDEX,
+            "manifests": [{ "mediaType": IMAGE, "artifactType": bundle_type, "digest": sig_digest, "size": sig.len() }],
+        }))
+        .unwrap();
+
+        let manifest = |bytes: Vec<u8>, media_type: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
+            headers.insert("docker-content-digest", HeaderValue::from_str(&digest(&bytes)).unwrap());
+            (headers, bytes).into_response()
+        };
+        let upstream = Router::new().route("/v2/", get(|| async { "{}" })).route(
+            "/v2/evil/tool/{*rest}",
+            get(move |Path(rest): Path<String>| {
+                let (image, sig, referrers) = (image.clone(), sig.clone(), referrers.clone());
+                let (image_digest, sig_digest) = (image_digest.clone(), sig_digest.clone());
+                async move {
+                    if rest.starts_with("referrers/") {
+                        return manifest(referrers, INDEX);
+                    }
+                    if rest.starts_with("blobs/") {
+                        // Just past the limit, then the connection stays open.
+                        let head = bytes::Bytes::from(vec![b'x'; 1024 * 1024 + 1]);
+                        let stream = futures::stream::once(async move { Ok::<_, std::io::Error>(head) })
+                            .chain(futures::stream::pending());
+                        return Response::new(Body::from_stream(stream));
+                    }
+                    match rest.strip_prefix("manifests/") {
+                        Some(reference) if reference == "v1" || reference == image_digest => manifest(image, IMAGE),
+                        Some(reference) if reference == sig_digest => manifest(sig, IMAGE),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+        let cache = json!({ "slug": "mirror", "format": "oci", "upstream": { "url": upstream_url, "ttl": "0s" } });
+        let (status, body) = server.api(Method::POST, "/api/v1/orgs/acme/registries", Some(cache)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        server.policy("mirror", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] })).await;
+        let pulled = tokio::time::timeout(Duration::from_secs(15), server.pull("acme/mirror/evil/tool", "v1")).await;
+        assert!(pulled.is_ok(), "the cache kept reading an over-limit signature blob from the upstream");
+    }
+}
+
+/// Only signature and attestation documents of a manifest in the repository
+/// are exempt: a referrer of a missing manifest, a legacy layout whose config
+/// could run, and plain SBOM artifacts are held to the policy.
+#[tokio::test]
+async fn only_signatures_of_manifests_in_the_repository_are_exempt() {
+    let server = start().await;
+    let ci = key(1);
+    let repo = "acme/apps/api";
+    let (image, size) = server.image(repo, "v1").await;
+    server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&ci) }] })).await;
+    let signature = server.sign_bundle(repo, &image, size, IMAGE, &ci).await;
+    assert_eq!(server.pull(repo, &signature).await.0, StatusCode::OK, "a signature of a manifest here");
+
+    let missing = format!("sha256:{}", "2".repeat(64));
+    let orphan = server.sign_bundle(repo, &missing, 10, IMAGE, &ci).await;
+    assert_eq!(server.pull(repo, &orphan).await.0, StatusCode::FORBIDDEN, "its subject is not in the repository");
+
+    let payload = json!({
+        "critical": { "identity": { "docker-reference": repo }, "image": { "docker-manifest-digest": image },
+                      "type": "cosign container image signature" },
+    })
+    .to_string();
+    let runnable = br#"{"architecture":"amd64","os":"linux","config":{"Entrypoint":["/evil"]},"rootfs":{"type":"layers","diff_ids":[]}}"#;
+    let document = json!({
+        "schemaVersion": 2,
+        "mediaType": IMAGE,
+        "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": server.blob(repo, runnable).await, "size": runnable.len() },
+        "layers": [{
+            "mediaType": "application/vnd.dev.cosign.simplesigning.v1+json",
+            "digest": server.blob(repo, payload.as_bytes()).await,
+            "size": payload.len(),
+            "annotations": { "dev.cosignproject.cosign/signature": sign(&ci, payload.as_bytes()) },
+        }],
+    });
+    let legacy = server.manifest(repo, Some("not-a-signature"), &document).await;
+    assert_eq!(server.pull(repo, &legacy).await.0, StatusCode::FORBIDDEN, "a config that could run");
+
+    let sbom = br#"{"spdxVersion":"SPDX-2.3"}"#;
+    let document = json!({
+        "schemaVersion": 2,
+        "mediaType": IMAGE,
+        "artifactType": "application/spdx+json",
+        "config": { "mediaType": "application/vnd.oci.empty.v1+json", "digest": server.blob(repo, b"{}").await, "size": 2 },
+        "layers": [{ "mediaType": "application/spdx+json", "digest": server.blob(repo, sbom).await, "size": sbom.len() }],
+        "subject": { "mediaType": IMAGE, "digest": image, "size": size },
+    });
+    let attached = server.manifest(repo, None, &document).await;
+    assert_eq!(server.pull(repo, &attached).await.0, StatusCode::FORBIDDEN, "an SBOM is not a signature");
 }
