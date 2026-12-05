@@ -77,7 +77,8 @@ async fn put(
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     state.settings.signatures.validate(&policy)?;
     policy.revision = new_id();
-    policy.updated_at = Some(Utc::now());
+    // Stored to the millisecond, so the answer matches what reads return.
+    policy.updated_at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis());
     let target = format!("{}/{}", org.slug, registry.slug);
     let audit = ctx.audit(Some(&org.id), "signature_policy.update", target, summary(&policy));
     state.gantry.meta.put_signature_policy(&registry.id, &policy, &audit).await?;

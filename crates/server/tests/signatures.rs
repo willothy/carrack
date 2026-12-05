@@ -1,0 +1,435 @@
+//! Signature policies over HTTP: pulls refused or recorded by verdict, both
+//! cosign layouts (bundles as referrers, simple signing under the legacy
+//! `.sig` tag), key rotation, indexes covering their manifests, and the
+//! management API. Signatures are made here in cosign's formats with P-256
+//! keys; tests/e2e and gantry-oci's unit tests check real cosign output.
+
+use std::{net::SocketAddr, sync::Arc};
+
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use gantry_core::{
+    Gantry,
+    blob::{BlobStore, Bucket},
+    service::GantryConfig,
+};
+use object_store::memory::InMemory;
+use p256::{
+    ecdsa::{DerSignature, SigningKey, signature::Signer},
+    pkcs8::EncodePublicKey,
+};
+use reqwest::{Client, Method, StatusCode, header};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+const IMAGE: &str = "application/vnd.oci.image.manifest.v1+json";
+const INDEX: &str = "application/vnd.oci.image.index.v1+json";
+
+struct Server {
+    base: String,
+    admin: String,
+    reader: String,
+    http: Client,
+    _meta: Box<dyn std::any::Any + Send + Sync>,
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(data)))
+}
+
+fn key(seed: u8) -> SigningKey {
+    SigningKey::from_slice(&[seed; 32]).unwrap()
+}
+
+fn pem(key: &SigningKey) -> String {
+    let der = key.verifying_key().to_public_key_der().unwrap();
+    let body = B64.encode(der.as_bytes());
+    let lines: Vec<&str> = body.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap()).collect();
+    format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n", lines.join("\n"))
+}
+
+fn sign(key: &SigningKey, message: &[u8]) -> String {
+    let signature: DerSignature = key.sign(message);
+    B64.encode(signature.as_bytes())
+}
+
+async fn start() -> Server {
+    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
+    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    let admin = gantry_core::auth::generate_token().2;
+    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut server = Server { base, admin, reader: String::new(), http: Client::new(), _meta: guard };
+    let (status, _) = server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme", "name": "Acme" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    for slug in ["apps", "other"] {
+        let body = json!({ "slug": slug, "format": "oci" });
+        let (status, _) = server.api(Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let grants = json!({ "name": "reader", "grants": [{ "registries": "*", "actions": ["read"] }] });
+    let (_, token) = server.api(Method::POST, "/api/v1/orgs/acme/tokens", Some(grants)).await;
+    server.reader = token["secret"].as_str().unwrap().to_owned();
+    server
+}
+
+impl Server {
+    async fn api(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut request = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.admin);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn policy(&self, registry: &str, policy: Value) -> Value {
+        let path = format!("/api/v1/orgs/acme/registries/{registry}/signature-policy");
+        let (status, body) = self.api(Method::PUT, &path, Some(policy)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn blob(&self, repo: &str, data: &[u8]) -> String {
+        let digest = digest(data);
+        let response = self
+            .http
+            .post(format!("{}/v2/{repo}/blobs/uploads/?digest={digest}", self.base))
+            .basic_auth("ci", Some(&self.admin))
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(data.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        digest
+    }
+
+    async fn manifest(&self, repo: &str, reference: Option<&str>, document: &Value) -> String {
+        let bytes = serde_json::to_vec(document).unwrap();
+        let digest = digest(&bytes);
+        let response = self
+            .http
+            .put(format!("{}/v2/{repo}/manifests/{}", self.base, reference.unwrap_or(&digest)))
+            .basic_auth("ci", Some(&self.admin))
+            .header(header::CONTENT_TYPE, document["mediaType"].as_str().unwrap())
+            .body(bytes)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED, "{}", response.text().await.unwrap());
+        digest
+    }
+
+    /// Pushes a one-layer image and returns its manifest's digest and size.
+    async fn image(&self, repo: &str, tag: &str) -> (String, usize) {
+        let config = format!(r#"{{"architecture":"arm64","os":"linux","tag":"{repo}:{tag}"}}"#);
+        let layer = format!("layer of {repo}:{tag}");
+        let document = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": self.blob(repo, config.as_bytes()).await, "size": config.len() },
+            "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": self.blob(repo, layer.as_bytes()).await, "size": layer.len() }],
+        });
+        (self.manifest(repo, Some(tag), &document).await, serde_json::to_vec(&document).unwrap().len())
+    }
+
+    /// Signs like `cosign sign --new-bundle-format=false`: a simple-signing
+    /// layer under the `sha256-<hex>.sig` tag.
+    async fn sign_legacy(&self, repo: &str, subject: &str, key: &SigningKey) {
+        let payload = json!({
+            "critical": {
+                "identity": { "docker-reference": repo },
+                "image": { "docker-manifest-digest": subject },
+                "type": "cosign container image signature",
+            },
+            "optional": null,
+        })
+        .to_string();
+        let config = br#"{"architecture":"","os":"","config":{},"rootfs":{"type":"layers","diff_ids":[]}}"#;
+        let document = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "config": { "mediaType": "application/vnd.oci.image.config.v1+json", "digest": self.blob(repo, config).await, "size": config.len() },
+            "layers": [{
+                "mediaType": "application/vnd.dev.cosign.simplesigning.v1+json",
+                "digest": self.blob(repo, payload.as_bytes()).await,
+                "size": payload.len(),
+                "annotations": { "dev.cosignproject.cosign/signature": sign(key, payload.as_bytes()) },
+            }],
+        });
+        let tag = format!("{}.sig", subject.replace(':', "-"));
+        self.manifest(repo, Some(&tag), &document).await;
+    }
+
+    /// Signs like cosign v3: a Sigstore bundle holding a DSSE in-toto
+    /// statement, pushed as a referrer of the subject.
+    async fn sign_bundle(&self, repo: &str, subject: &str, size: usize, media_type: &str, key: &SigningKey) -> String {
+        let statement = json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [{ "digest": { "sha256": subject.strip_prefix("sha256:").unwrap() } }],
+            "predicateType": "https://sigstore.dev/cosign/sign/v1",
+            "predicate": {},
+        })
+        .to_string();
+        let payload_type = "application/vnd.in-toto+json";
+        let pae = format!("DSSEv1 {} {payload_type} {} {statement}", payload_type.len(), statement.len());
+        let bundle = json!({
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "verificationMaterial": { "publicKey": { "hint": "" } },
+            "dsseEnvelope": {
+                "payload": B64.encode(&statement),
+                "payloadType": payload_type,
+                "signatures": [{ "sig": sign(key, pae.as_bytes()) }],
+            },
+        })
+        .to_string();
+        let bundle_type = "application/vnd.dev.sigstore.bundle.v0.3+json";
+        let document = json!({
+            "schemaVersion": 2,
+            "mediaType": IMAGE,
+            "artifactType": bundle_type,
+            "config": { "mediaType": "application/vnd.oci.empty.v1+json", "digest": self.blob(repo, b"{}").await, "size": 2 },
+            "layers": [{ "mediaType": bundle_type, "digest": self.blob(repo, bundle.as_bytes()).await, "size": bundle.len() }],
+            "subject": { "mediaType": media_type, "digest": subject, "size": size },
+            "annotations": { "dev.sigstore.bundle.predicateType": "https://sigstore.dev/cosign/sign/v1" },
+        });
+        self.manifest(repo, None, &document).await
+    }
+
+    /// Pulls a manifest as the read-only token, returning the status and
+    /// the error message, if any.
+    async fn pull(&self, repo: &str, reference: &str) -> (StatusCode, String) {
+        self.fetch(Method::GET, repo, reference, &self.reader).await
+    }
+
+    async fn fetch(&self, method: Method, repo: &str, reference: &str, credential: &str) -> (StatusCode, String) {
+        let response = self
+            .http
+            .request(method, format!("{}/v2/{repo}/manifests/{reference}", self.base))
+            .basic_auth("ci", Some(credential))
+            .header(header::ACCEPT, format!("{IMAGE}, {INDEX}"))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        (status, body.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or_default().to_owned())
+    }
+
+    async fn audit_actions(&self, prefix: &str) -> Vec<(String, String)> {
+        let (_, events) = self.api(Method::GET, &format!("/api/v1/orgs/acme/audit?action_prefix={prefix}"), None).await;
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["action"].as_str().unwrap().to_owned(), e["target"].as_str().unwrap().to_owned()))
+            .collect()
+    }
+
+    async fn version_signature(&self, repo: &str, digest: &str) -> Value {
+        let path =
+            format!("/api/v1/orgs/acme/registries/apps/packages/{}/versions", repo.trim_start_matches("acme/apps/"));
+        let (_, versions) = self.api(Method::GET, &path, None).await;
+        versions.as_array().unwrap().iter().find(|v| v["version"] == digest).unwrap()["signature"].clone()
+    }
+}
+
+#[tokio::test]
+async fn enforce_refuses_unsigned_pulls_until_a_trusted_key_signs() {
+    let server = start().await;
+    let (ci, rotated) = (key(1), key(2));
+    let repo = "acme/apps/api";
+    let (unsigned, _) = server.image(repo, "v1").await;
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::OK, "no policy, no checks");
+
+    let policy = server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&ci) }] })).await;
+    assert_eq!(policy["revision"].as_str().unwrap().len(), 26);
+    let (status, message) = server.pull(repo, "v1").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        message,
+        format!(
+            "{repo}@{unsigned} is not signed: the signature policy of acme/apps (enforce mode) requires a cosign \
+             signature from a trusted key or identity"
+        )
+    );
+    assert_eq!(server.pull(repo, &unsigned).await.0, StatusCode::FORBIDDEN, "by digest too");
+    assert_eq!(server.fetch(Method::HEAD, repo, "v1", &server.reader).await.0, StatusCode::OK, "HEAD resolves digests");
+    assert_eq!(server.fetch(Method::GET, repo, "v1", &server.admin).await.0, StatusCode::OK, "pushers read to sign");
+    server.pull(repo, "v1").await;
+    let denied = server.audit_actions("signature.").await;
+    assert_eq!(denied, [("signature.deny".to_owned(), format!("{repo}@{unsigned}"))], "audited once a minute");
+    let signature = server.version_signature(repo, &unsigned).await;
+    assert_eq!((&signature["status"], &signature["violating"]), (&json!("unsigned"), &json!(true)));
+
+    // A signature by an untrusted key is invalid, not missing.
+    server.sign_legacy(repo, &unsigned, &rotated).await;
+    let (status, message) = server.pull(repo, "v1").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(message.contains("trusts: not signed by a trusted key"), "{message}");
+    let (_, violations) =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/apps/signature-policy/violations", None).await;
+    assert_eq!(violations["violations"][0]["status"], "invalid");
+    assert_eq!(violations["violations"][0]["package"], "api");
+
+    // Rotation: trusting the new key next to the old re-evaluates the cached
+    // verdict, since verdicts are per policy revision.
+    let both = json!([{ "name": "ci", "pem": pem(&ci) }, { "name": "next", "pem": pem(&rotated) }]);
+    server.policy("apps", json!({ "mode": "enforce", "keys": both })).await;
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::OK, "signed by the new key");
+    let signature = server.version_signature(repo, &unsigned).await;
+    assert_eq!(signature["details"]["signer"], json!({ "key": "next" }));
+    assert_eq!(signature["details"]["source"]["via"], "tag");
+
+    let (other, size) = server.image(repo, "v2").await;
+    server.sign_bundle(repo, &other, size, IMAGE, &ci).await;
+    assert_eq!(server.pull(repo, "v2").await.0, StatusCode::OK, "a bundle referrer from the old key");
+    let signature = server.version_signature(repo, &other).await;
+    assert_eq!((&signature["status"], &signature["details"]["source"]["via"]), (&json!("signed"), &json!("referrer")));
+
+    // Retiring the old key refuses what only it signed.
+    server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "next", "pem": pem(&rotated) }] })).await;
+    assert_eq!(server.pull(repo, "v2").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::OK);
+    // A new signature takes effect at once: pushing it drops cached verdicts.
+    server.sign_bundle(repo, &other, size, IMAGE, &rotated).await;
+    assert_eq!(server.pull(repo, "v2").await.0, StatusCode::OK);
+
+    // Signatures and their manifests stay readable so clients can verify.
+    let path = format!("{}/v2/{repo}/referrers/{other}", server.base);
+    let referrers: Value =
+        server.http.get(path).basic_auth("ci", Some(&server.reader)).send().await.unwrap().json().await.unwrap();
+    let signatures = referrers["manifests"].as_array().unwrap();
+    assert_eq!(signatures.len(), 2);
+    for signature in signatures {
+        assert_eq!(server.pull(repo, signature["digest"].as_str().unwrap()).await.0, StatusCode::OK);
+    }
+    assert_eq!(server.pull(repo, &format!("{}.sig", unsigned.replace(':', "-"))).await.0, StatusCode::OK);
+    let artifact = server.version_signature(repo, signatures[0]["digest"].as_str().unwrap()).await;
+    assert_eq!((&artifact["status"], &artifact["violating"]), (&json!("exempt"), &json!(false)));
+
+    // Deleting a signature through the API drops the verdict that relied on it.
+    let delete = format!(
+        "/api/v1/orgs/acme/registries/apps/packages/api/versions/{}",
+        signatures[1]["digest"].as_str().unwrap()
+    );
+    server.api(Method::DELETE, &delete, None).await;
+    let delete = format!(
+        "/api/v1/orgs/acme/registries/apps/packages/api/versions/{}",
+        signatures[0]["digest"].as_str().unwrap()
+    );
+    server.api(Method::DELETE, &delete, None).await;
+    assert_eq!(server.pull(repo, "v2").await.0, StatusCode::FORBIDDEN);
+
+    let (status, _) = server.api(Method::DELETE, "/api/v1/orgs/acme/registries/apps/signature-policy", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(server.pull(repo, "v2").await.0, StatusCode::OK, "deleting the policy turns checks off");
+    let actions: Vec<String> = server.audit_actions("signature_policy.").await.into_iter().map(|(a, _)| a).collect();
+    assert_eq!(
+        actions,
+        ["signature_policy.delete", "signature_policy.update", "signature_policy.update", "signature_policy.update"]
+    );
+}
+
+#[tokio::test]
+async fn audit_mode_serves_and_records_violations() {
+    let server = start().await;
+    let repo = "acme/apps/web";
+    let (unsigned, _) = server.image(repo, "v1").await;
+    let keys = json!([{ "name": "ci", "pem": pem(&key(1)) }]);
+    server.policy("apps", json!({ "mode": "audit", "keys": keys, "repositories": "web*" })).await;
+    let (other, _) = server.image("acme/apps/batch", "v1").await;
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::OK);
+    assert_eq!(server.pull("acme/apps/batch", "v1").await.0, StatusCode::OK);
+    assert_eq!(
+        server.audit_actions("signature.").await,
+        [("signature.violation".to_owned(), format!("{repo}@{unsigned}"))]
+    );
+    let (_, violations) =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/apps/signature-policy/violations", None).await;
+    assert_eq!(violations["mode"], "audit");
+    let listed: Vec<&str> =
+        violations["violations"].as_array().unwrap().iter().map(|v| v["digest"].as_str().unwrap()).collect();
+    assert_eq!(listed, [unsigned.as_str()], "{other} is outside the policy's repositories");
+    let signature = server.version_signature(repo, &unsigned).await;
+    assert_eq!((&signature["mode"], &signature["violating"]), (&json!("audit"), &json!(true)));
+    let (_, batch) = server.api(Method::GET, "/api/v1/orgs/acme/registries/apps/packages/batch/versions", None).await;
+    assert!(batch[0].get("signature").is_none());
+
+    server.policy("apps", json!({ "mode": "enforce", "keys": keys, "repositories": "web*" })).await;
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::FORBIDDEN, "switching to enforce applies at once");
+}
+
+#[tokio::test]
+async fn a_signed_index_covers_its_platform_manifests() {
+    let server = start().await;
+    let ci = key(1);
+    let repo = "acme/apps/multi";
+    let (amd64, amd64_size) = server.image(repo, "amd64").await;
+    let (arm64, arm64_size) = server.image(repo, "arm64").await;
+    let index = json!({
+        "schemaVersion": 2,
+        "mediaType": INDEX,
+        "manifests": [
+            { "mediaType": IMAGE, "digest": amd64, "size": amd64_size, "platform": { "architecture": "amd64", "os": "linux" } },
+            { "mediaType": IMAGE, "digest": arm64, "size": arm64_size, "platform": { "architecture": "arm64", "os": "linux" } },
+        ],
+    });
+    let index_size = serde_json::to_vec(&index).unwrap().len();
+    let index_digest = server.manifest(repo, Some("v1"), &index).await;
+    server.policy("apps", json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": pem(&ci) }] })).await;
+    assert_eq!(server.pull(repo, &amd64).await.0, StatusCode::FORBIDDEN, "the cached verdict is unsigned");
+
+    server.sign_bundle(repo, &index_digest, index_size, INDEX, &ci).await;
+    assert_eq!(server.pull(repo, "v1").await.0, StatusCode::OK);
+    assert_eq!(server.pull(repo, &amd64).await.0, StatusCode::OK, "signing the index re-evaluates its manifests");
+    assert_eq!(server.pull(repo, &arm64).await.0, StatusCode::OK);
+    let signature = server.version_signature(repo, &arm64).await;
+    assert_eq!(signature["details"]["index"], index_digest);
+}
+
+#[tokio::test]
+async fn policies_are_validated_and_admin_only() {
+    let server = start().await;
+    let put = |body: Value| async {
+        server.api(Method::PUT, "/api/v1/orgs/acme/registries/apps/signature-policy", Some(body)).await
+    };
+    let invalid = [
+        json!({ "mode": "enforce" }),
+        json!({ "mode": "enforce", "keys": [{ "name": "ci", "pem": "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----" }] }),
+        json!({ "mode": "enforce", "identities": [{ "issuer": "https://accounts.google.com", "subject_regex": "(" }] }),
+        json!({ "mode": "enforce", "identities": [{ "issuer": "https://x", "subject": "a" }], "trusted_root": { "tlogs": [] } }),
+        json!({ "mode": "block", "keys": [{ "name": "ci", "pem": pem(&key(1)) }] }),
+    ];
+    for body in invalid {
+        let (status, error) = put(body.clone()).await;
+        assert!(status.is_client_error(), "{body} → {status} {error}");
+    }
+    let keyless = json!({
+        "mode": "enforce",
+        "identities": [{ "issuer": "https://token.actions.githubusercontent.com", "subject_regex": "https://github.com/acme/.*" }],
+    });
+    let (status, saved) = put(keyless).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, shown) = server.api(Method::GET, "/api/v1/orgs/acme/registries/apps/signature-policy", None).await;
+    assert_eq!(shown, saved);
+
+    let body = json!({ "slug": "npm", "format": "npm" });
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
+    let (status, _) = server.api(Method::GET, "/api/v1/orgs/acme/registries/npm/signature-policy", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "OCI registries only");
+    let response = server
+        .http
+        .get(format!("{}/api/v1/orgs/acme/registries/apps/signature-policy", server.base))
+        .bearer_auth(&server.reader)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
