@@ -5,6 +5,7 @@ pub(crate) mod auth;
 mod domains;
 pub(crate) mod error;
 mod gc;
+mod instance;
 mod invitations;
 mod keys;
 mod me;
@@ -13,6 +14,7 @@ mod orgs;
 mod packages;
 mod registries;
 mod retention;
+mod sessions;
 mod signatures;
 mod sso;
 mod teams;
@@ -47,6 +49,7 @@ pub(crate) struct ApiState {
 pub(crate) fn router(state: ApiState) -> Router {
     Router::new()
         .merge(me::routes())
+        .merge(sessions::routes())
         .merge(orgs::routes())
         .merge(registries::routes())
         .merge(packages::routes())
@@ -59,6 +62,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(trust_policies::routes())
         .merge(audit::routes())
         .merge(gc::routes())
+        .merge(instance::routes())
         .merge(keys::routes())
         .merge(retention::routes())
         .merge(signatures::routes())

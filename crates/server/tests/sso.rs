@@ -788,3 +788,36 @@ async fn invitations_and_domains_with_per_org_sso() {
     let events = h.audit_actions().await;
     assert!(events.iter().any(|e| e["action"] == "invitation.accept" && e["actor"]["kind"] == "user"));
 }
+
+#[tokio::test]
+async fn people_list_and_sign_out_their_sessions() {
+    let h = start().await;
+    let (laptop, _) = h.sign_in().await;
+    let (phone, _) = h.sign_in().await;
+    let (tablet, _) = h.sign_in().await;
+    let (status, sessions) = h.api(Method::GET, "/api/v1/me/sessions", &laptop, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let sessions = sessions.as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions.iter().filter(|s| s["current"] == true).count(), 1);
+    assert!(sessions.iter().all(|s| s["org"] == "acme"));
+    let (_, mine) = h.api(Method::GET, "/api/v1/me/sessions", &phone, None).await;
+    let phone_id =
+        mine.as_array().unwrap().iter().find(|s| s["current"] == true).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let (status, _) = h.api(Method::DELETE, &format!("/api/v1/me/sessions/{phone_id}"), &laptop, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &phone, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, _) = h.api(Method::DELETE, &format!("/api/v1/me/sessions/{phone_id}"), &laptop, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "only live sessions");
+    // Tokens are not sessions, and someone else's sessions are not yours.
+    let (status, _) = h.api(Method::GET, "/api/v1/me/sessions", &h.admin, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = h.api(Method::POST, "/api/v1/me/sessions/revoke-others", &laptop, None).await;
+    assert_eq!((status, body["revoked"].as_i64()), (StatusCode::OK, Some(1)));
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &tablet, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(h.api(Method::GET, "/api/v1/me", &laptop, None).await.0, StatusCode::OK);
+    let (_, left) = h.api(Method::GET, "/api/v1/me/sessions", &laptop, None).await;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+}

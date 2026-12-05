@@ -1,0 +1,131 @@
+//! `/api/v1/instance/...`: who administers the server. Instance
+//! administrators are users holding the role (their sessions act as
+//! instance administrators) or instance administrator tokens, which stay for
+//! the CLI and automation. The first person signs in through SSO and
+//! redeems the one-time claim first-run setup hands out.
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{post, put},
+};
+use chrono::Utc;
+use gantry_core::{
+    Ctx, Error,
+    auth::{TokenKind, parse_token, secret_matches},
+    identity::Role,
+    security::InstanceAdmin,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{ApiState, auth::Auth, error::ApiError};
+use crate::setup::FIRST_ADMIN_CLAIM;
+
+pub(super) fn routes() -> Router<ApiState> {
+    Router::new()
+        .route("/api/v1/instance/admins", axum::routing::get(list))
+        .route("/api/v1/instance/admins/{user}", put(grant).delete(revoke))
+        .route("/api/v1/instance/claim", post(claim))
+}
+
+fn instance_admin(ctx: &Ctx) -> Result<(), ApiError> {
+    if !ctx.principal.is_instance_admin() {
+        return Err(Error::forbidden("this needs an instance administrator").into());
+    }
+    Ok(())
+}
+
+async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<InstanceAdmin>>, ApiError> {
+    instance_admin(&ctx)?;
+    Ok(Json(state.gantry.meta.instance_admins().await?))
+}
+
+async fn find(state: &ApiState, user_id: &str) -> Result<InstanceAdmin, ApiError> {
+    let admins = state.gantry.meta.instance_admins().await?;
+    Ok(admins
+        .into_iter()
+        .find(|a| a.user.id == user_id)
+        .ok_or_else(|| Error::NotFound("no such administrator".into()))?)
+}
+
+/// `PUT .../admins/{user}`: grants the role. Granting it again is a no-op.
+async fn grant(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(user_id): Path<String>,
+) -> Result<(StatusCode, Json<InstanceAdmin>), ApiError> {
+    instance_admin(&ctx)?;
+    let meta = &state.gantry.meta;
+    let user = meta.user(&user_id).await?.ok_or_else(|| Error::NotFound(format!("user {user_id}")))?;
+    let by = ctx.principal.user().map(|u| u.id.clone()).or_else(|| ctx.actor_id());
+    let audit = ctx.audit(None, "instance_admin.grant", &user.id, json!({ "email": user.email }));
+    let granted = meta.grant_instance_admin(&user.id, by.as_deref(), &audit).await?;
+    let status = if granted { StatusCode::CREATED } else { StatusCode::OK };
+    Ok((status, Json(find(&state, &user.id).await?)))
+}
+
+/// `DELETE .../admins/{user}`: revokes the role. The last person holding it
+/// keeps it, so the dashboard's instance pages stay reachable; tokens are
+/// not people.
+async fn revoke(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Path(user_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    instance_admin(&ctx)?;
+    let meta = &state.gantry.meta;
+    let admins = meta.instance_admins().await?;
+    let Some(admin) = admins.iter().find(|a| a.user.id == user_id) else {
+        return Err(Error::NotFound("no such administrator".into()).into());
+    };
+    if admins.len() == 1 {
+        return Err(Error::Conflict("grant someone else the role before revoking the last one".into()).into());
+    }
+    let audit = ctx.audit(None, "instance_admin.revoke", &user_id, json!({ "email": admin.user.email }));
+    meta.revoke_instance_admin(&user_id, &audit).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Claim {
+    claim: String,
+}
+
+/// `POST .../claim`: the signed-in person redeems first-run setup's one-time
+/// claim and becomes an instance administrator, and an administrator of the
+/// org whose SSO signed them in.
+async fn claim(
+    State(state): State<ApiState>,
+    Auth(ctx): Auth,
+    Json(body): Json<Claim>,
+) -> Result<(StatusCode, Json<InstanceAdmin>), ApiError> {
+    let token = ctx.principal.token().ok_or(Error::Unauthenticated)?;
+    let user = ctx.principal.user().ok_or_else(|| Error::forbidden("sign in through single sign-on to claim"))?;
+    if token.kind != TokenKind::Session {
+        return Err(Error::forbidden("sign in through single sign-on to claim").into());
+    }
+    let meta = &state.gantry.meta;
+    let refused = || Error::forbidden("this claim is invalid, expired, or already used");
+    let (id, secret) = parse_token(body.claim.trim()).ok_or_else(refused)?;
+    let (stored, hash) = meta.token(id).await?.ok_or_else(refused)?;
+    if stored.kind != TokenKind::Setup
+        || stored.name != FIRST_ADMIN_CLAIM
+        || !secret_matches(secret, &hash)
+        || !stored.is_usable(Utc::now(), None)
+    {
+        return Err(refused().into());
+    }
+    // Revoking is the single use: of two requests, one revokes it.
+    if !meta.revoke_token(id, &ctx.audit(None, "setup.claim", id, json!({ "user": user.id }))).await? {
+        return Err(refused().into());
+    }
+    let audit = ctx.audit(None, "instance_admin.grant", &user.id, json!({ "email": user.email, "source": "setup" }));
+    meta.grant_instance_admin(&user.id, None, &audit).await?;
+    if let Some(org_id) = &token.org_id {
+        let audit = ctx.audit(Some(org_id), "member.update", &user.id, json!({ "role": "admin", "source": "setup" }));
+        meta.set_membership(org_id, &user.id, Role::Admin, &audit).await?;
+    }
+    Ok((StatusCode::CREATED, Json(find(&state, &user.id).await?)))
+}

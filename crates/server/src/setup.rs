@@ -22,8 +22,14 @@ use serde_json::json;
 
 use crate::api::{ApiState, error::ApiError};
 
-/// How long a setup token is valid.
+/// How long a setup token, and the first administrator claim, are valid.
 const SETUP_TTL: TimeDelta = TimeDelta::hours(1);
+
+/// The name of the one-time claim setup hands out with the administrator
+/// token: a setup-kind token, so it authenticates nothing, which the first
+/// person to sign in through SSO redeems at `POST /api/v1/instance/claim`
+/// to become an instance administrator.
+pub(crate) const FIRST_ADMIN_CLAIM: &str = "first-admin";
 
 pub(crate) fn router(state: ApiState) -> Router {
     Router::new().route("/setup", get(page).post(redeem)).with_state(state)
@@ -112,15 +118,43 @@ async fn redeem(State(state): State<ApiState>, request: Request) -> Result<Respo
         Form::<Redeem>::from_request(request, &()).await.map_err(|e| Error::invalid(e.body_text()))?.0
     };
     let (token, secret) = create_admin(&state.gantry, &ctx, &body).await?;
+    let claim = create_claim(&state.gantry).await?;
     tracing::info!(token = token, "setup created the first administrator token");
     if json {
-        return Ok((StatusCode::CREATED, Json(json!({ "id": token, "token": secret }))).into_response());
+        let created = json!({ "id": token, "token": secret, "admin_claim": claim });
+        return Ok((StatusCode::CREATED, Json(created)).into_response());
     }
     let shown = format!(
         "<p>Your administrator token, shown only this once:</p><p><code>{secret}</code></p>\
          <p>Use it as a bearer token with the management API, then create narrower tokens for everyday use.</p>"
     );
     Ok((StatusCode::CREATED, Html(layout(&shown))).into_response())
+}
+
+/// The one-time claim that makes the first person to sign in through SSO an
+/// instance administrator (see [`FIRST_ADMIN_CLAIM`]).
+async fn create_claim(gantry: &Gantry) -> Result<String, Error> {
+    let new = NewToken {
+        kind: TokenKind::Setup,
+        org_id: None,
+        user_id: None,
+        name: FIRST_ADMIN_CLAIM.to_owned(),
+        description: Some("Makes the first person to sign in an instance administrator".to_owned()),
+        grants: Vec::new(),
+        instance_admin: false,
+        allowed_cidrs: Vec::new(),
+        expires_at: Some(Utc::now() + SETUP_TTL),
+    };
+    let audit = AuditRecord {
+        org_id: None,
+        actor: Actor::system(),
+        action: "setup.claim_issued".to_owned(),
+        target: String::new(),
+        details: json!({ "expires_at": new.expires_at }),
+        ip: None,
+        user_agent: None,
+    };
+    Ok(gantry.mint_token(new, None, audit).await?.1)
 }
 
 async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(String, String), Error> {

@@ -40,6 +40,7 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
             "user": user,
             "memberships": memberships,
             "session": { "org": org, "expires_at": token.expires_at },
+            "instance_admin": token.instance_admin,
         })));
     }
     let orgs = match &token.org_id {
