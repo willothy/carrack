@@ -1,14 +1,15 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, and cargo registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, and Go module registries with fine-grained tokens and a tamper-evident audit log.
 
-Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
-with the real npm and cargo CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, and Go registries work
+with the real npm, cargo, and go CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, or
+proxy.golang.org (checked against sum.golang.org), and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -99,6 +100,22 @@ cargo yank --registry acme my-crate --version 0.1.0
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
 
+### Go modules
+
+Create a registry with `"format": "go"` (for example `mods`) and put it in `GOPROXY`; the token goes in `~/.netrc`
+(or `GOAUTH`) as the password, over HTTPS. Go has no publish command, so `carrack go publish` zips a module the way
+the go command does, checks it, and uploads it:
+
+```sh
+go env -w GOPROXY=https://registry.example.com/go/acme/mods,https://proxy.golang.org GOPRIVATE=example.com/acme GONOPROXY=none
+printf 'machine registry.example.com\nlogin go\npassword %s\n' "$CARRACK_TOKEN" >>~/.netrc
+CARRACK_TOKEN=... carrack go publish --registry https://registry.example.com/go/acme/mods --version v1.2.0 .
+go get example.com/acme/greet@v1.2.0
+```
+
+Versions are immutable (retract them in a newer go.mod), and deleted version numbers are never reused.
+[docs/formats/go.md](docs/formats/go.md) covers client setup, the zip rules, CI with trusted publishing, and caches.
+
 ### Pull-through caches
 
 A registry with an `upstream` is a read-only cache of another registry: clients read from Carrack, Carrack fetches
@@ -112,6 +129,7 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
       "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+api '{"slug": "golang", "format": "go", "upstream": {"url": "https://proxy.golang.org"}}'
 ```
 
 - `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
@@ -127,6 +145,8 @@ api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index
   [source.crates-io]
   replace-with = "crates-io-proxy"
   ```
+- go: `GOPROXY=https://registry.example.com/go/acme/golang`; go.mod files and zips are checked against
+  sum.golang.org (`CARRACK_GO_SUMDB`) before they are cached (see [docs/formats/go.md](docs/formats/go.md)).
 
 Tags, packuments, and index files are revalidated with the upstream once they are older than `ttl` (default
 `5m`); manifests by digest, layers, tarballs, and `.crate` files are fetched once, verified against their digest,
@@ -517,6 +537,7 @@ cargo test --workspace
 cargo build -p carrack-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p carrack-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p carrack-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
+cargo build -p carrack-server && scripts/go-e2e.sh            # go, jq, the internet (docker on macOS); ports 5371, 5372
 cargo build -p carrack-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, carrack on 5089
 cargo build -p carrack-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 cargo build -p carrack-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121

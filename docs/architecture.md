@@ -6,12 +6,12 @@ bucket or synced to Turso Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
-  clients[docker / npm / cargo] --> formats
+  clients[docker / npm / cargo / go] --> formats
   dashboard[Dashboard] --> api[Management API]
   dashboard --> signin
   ci[CI jobs] --> signin
   subgraph carrack[carrack container]
-    formats[Format routers: OCI, npm, cargo] --> core
+    formats[Format routers: OCI, npm, cargo, Go] --> core
     api --> core[carrack-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Metadata: Turso or Postgres)]
@@ -34,6 +34,7 @@ flowchart LR
 | `carrack-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
 | `carrack-npm` | The npm registry protocol |
 | `carrack-cargo` | Cargo sparse registry and web API |
+| `carrack-go` | The Go module proxy protocol, module zip checks, and checksum database verification |
 | `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `carrack-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
@@ -46,7 +47,7 @@ Formats are crates implementing `Format`, registered in `carrack_server::app`. D
 
 ## Package model
 
-- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`) and a visibility
+- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `go`) and a visibility
   (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
   pull-through cache (below): hosted registries take publishes, caches take none.
 - A **package** is a named thing in a registry: an OCI repository, an npm package, a crate.
@@ -1091,8 +1092,8 @@ the manifest's `integrity` and `shasum` before anything is recorded.
 
 ## Version tombstones
 
-npm and cargo never let a version number be published twice: a lockfile pinning `1.2.3` must always get the same
-content. So in a hosted `npm` or `cargo` registry, every version delete records a **tombstone** for the number,
+npm, cargo, and Go never let a version number be published twice: a lockfile (or go.sum) pinning `1.2.3` must always
+get the same content. So in a hosted `npm`, `cargo`, or `go` registry, every version delete records a **tombstone** for the number,
 in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
 retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
 caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
@@ -1121,11 +1122,39 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 - There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
 - Search matches substrings of crate names through the name index (see "Listings, search, and sizes").
 
+## Go module mapping
+
+A `go` registry `<org>/<registry>` is served at `/go/<org>/<registry>/`, the `GOPROXY` URL, with the proxy
+protocol's `<module>/@v/list`, `@v/<version>.info`, `.mod`, `.zip`, and `<module>/@latest` (module paths and
+versions case-encoded with `!`). A module path is a package and each version a version: `digest` is the module
+zip, which with the go.mod file is a `blob` ref, and `metadata` holds the `.info` document, the go.mod digest, the
+go.sum hashes (`h1:` over the zip and over the go.mod), and the go.mod's `retract` directives and `// Deprecated:`
+notice for the dashboard. [docs/formats/go.md](formats/go.md) has client setup.
+
+- **Publishing** is `PUT <module>/@v/<version>.zip` (what `carrack go publish` sends), with `write`. The version
+  must be canonical and match the path's major version suffix; the zip is checked by `golang.org/x/mod/zip`'s rules
+  (prefixes, file names, case collisions, go.mod at the root, size limits) and every entry's size and CRC-32, and
+  its go.mod must declare the module. `.info` and `.mod` are derived from it. The rules are reimplemented in Rust
+  (`carrack_go::modzip`, `path`, `version`) and the `h1:` hashes are checked against the go command in tests.
+- Versions are immutable: the same zip again is a no-op, a different one 409, and a deleted number is a tombstone
+  (410 on reads, 409 on publish). Go's way to withdraw a version is a retraction in a newer go.mod, which the go
+  command reads from the latest version; the server only serves it.
+- `@v/list` holds tagged versions only; `@latest` answers with the highest release, else pre-release, else the
+  newest pseudo-version, as the go command expects when the list is empty.
+- The go command sends `.netrc` or `GOAUTH` credentials as Basic auth over HTTPS only; the token is the password.
+  Anonymous callers of private registries (and of registries that do not exist) get 401 with a plain text hint.
+  Errors are `text/plain`, which the go command prints; 404 and 410 send it to the next `GOPROXY` entry.
+- **Caches** of a module proxy verify against a checksum database (`CARRACK_GO_SUMDB`, sum.golang.org by default):
+  the lookup's signed tree head must carry a valid Ed25519 signature from the configured key, and the record must
+  hash, with hashes read from the database's tiles, to the signed root (RFC 6962), before its go.sum lines are
+  trusted and kept as an upstream entry. go.mod files and zips that disagree are refused before anyone gets them
+  whole. Caches also pass the database through at `sumdb/<name>/`, so go clients can verify through Carrack.
+
 ## Pull-through caches
 
 A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
-keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), or a cargo
-sparse index (crates.io). Access control is the same as any registry's; protocol writes (push, publish, yank,
+keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), a cargo
+sparse index (crates.io), or a Go module proxy (proxy.golang.org). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
 the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
@@ -1151,6 +1180,9 @@ What a cache keeps falls in two kinds:
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
+| Go `@v/list`, `@latest` | served | `GET` with `If-None-Match` |
+| Go `.info`, `.mod` | served forever | fetched (`.mod` verified against the checksum database), kept as an upstream entry |
+| Go `.zip` | served forever | fetched, checked by the module zip rules and against the checksum database, cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.
