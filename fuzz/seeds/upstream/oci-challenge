@@ -1,0 +1,1 @@
+Bearer realm="http://UPSTREAM/token",service="registry",scope="repository:library/img:pull"

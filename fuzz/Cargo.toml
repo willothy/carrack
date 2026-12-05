@@ -1,0 +1,101 @@
+[package]
+name = "gantry-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: cargo-fuzz needs a nightly toolchain (rust-toolchain.toml here), which the main workspace
+# does not build with.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+arbitrary = { version = "1", features = ["derive"] }
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
+gantry-config = { path = "../crates/config" }
+gantry-core = { path = "../crates/core" }
+gantry-meta-turso = { path = "../crates/meta-turso" }
+gantry-server = { path = "../crates/server" }
+ipnet = { version = "2", features = ["serde"] }
+libfuzzer-sys = "0.4"
+object_store = "0.14"
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "oci_manifest"
+path = "fuzz_targets/oci_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oci_route"
+path = "fuzz_targets/oci_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "npm_document"
+path = "fuzz_targets/npm_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "npm_route"
+path = "fuzz_targets/npm_route.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cargo_publish"
+path = "fuzz_targets/cargo_publish.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upstream"
+path = "fuzz_targets/upstream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_file"
+path = "fuzz_targets/config_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_export"
+path = "fuzz_targets/audit_export.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webhook_signature"
+path = "fuzz_targets/webhook_signature.rs"
+test = false
+doc = false
+bench = false

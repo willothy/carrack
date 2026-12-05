@@ -32,8 +32,8 @@ not in the file. A version with a hyphen (`v0.2.0-rc.1`) publishes a prerelease.
 | `images` | `ghcr.io/willothy/{gantry,gantry-cloud,gantry-dashboard}` for linux/amd64 and linux/arm64, tagged `<version>`, `<major>.<minor>`, `<major>` (from 1.0), `latest` (not for prereleases), and `sha-<commit>`; BuildKit SBOM and provenance attestations; a cosign keyless signature and a GitHub build provenance attestation on each digest. The `gantry` job also exports the glibc binaries |
 | `musl` | Static `x86_64` and `aarch64` musl binaries |
 | `macos` | `aarch64-apple-darwin` binaries |
-| `chart` | Lints and renders the chart for every metadata backend, then pushes it to `oci://ghcr.io/willothy/charts/gantry` |
-| `release` | `SHA256SUMS` over the archives, signed with cosign (`SHA256SUMS.sigstore.json`); an SPDX SBOM of the source; build provenance for the archives; the GitHub release with the notes and every file |
+| `chart` | Lints and renders the chart for every metadata backend, then pushes it to `oci://ghcr.io/willothy/charts/gantry`, signs it with cosign (keyless), and attests its build provenance |
+| `release` | `SHA256SUMS` over the archives, signed with cosign (`SHA256SUMS.sigstore.json`); an SPDX SBOM of the source (the Rust workspace and the dashboard); build provenance and an SBOM attestation for every archive; the GitHub release with the notes and every file |
 
 Release archives are one per binary and target: `gantry-<version>-<target>.tar.gz` and
 `gantry-cloud-<version>-<target>.tar.gz`, for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
@@ -74,7 +74,22 @@ A dry run keeps the would-be release (archives, checksums, SBOM, notes) as the `
 [act](https://github.com/nektos/act) runs the Linux jobs locally, from a plain clone (not a `git worktree`):
 `act workflow_dispatch -W .github/workflows/release.yml -j images --matrix image:gantry`.
 
+### What covers what
+
+| Artifact | Signature | Provenance | SBOM |
+| --- | --- | --- | --- |
+| Images (`gantry`, `gantry-cloud`, `gantry-dashboard`) | cosign, keyless | BuildKit SLSA provenance (`mode=max`) and a GitHub attestation | BuildKit SBOM attestation per platform; the Rust binaries carry their dependency tree (cargo-auditable), so the SBOM and image scanners list the crates |
+| Binary archives | cosign over `SHA256SUMS` | GitHub attestation per archive | The release's SPDX file, attested to each archive; the glibc binaries are built by cargo-auditable too |
+| Helm chart (`oci://ghcr.io/willothy/charts/gantry`) | cosign, keyless | GitHub attestation | None (templates only) |
+
+Builds are not yet bit-for-bit reproducible (archive and image timestamps, cargo's embedded paths); see gap G10 in
+[security.md](security.md#known-gaps). Base images are pinned by digest and the Rust toolchain by
+`rust-toolchain.toml`, so a rebuild of a tag uses the same inputs.
+
 ## Verifying a release
+
+Every signature is keyless: its certificate names this repository's release workflow at the tag, issued to GitHub
+Actions' OIDC identity. Pin both, or a signature from any other workflow would pass.
 
 ```sh
 # Images: the signature and the GitHub attestation both name this repository's release workflow.
@@ -90,4 +105,18 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --check --ignore-missing SHA256SUMS
 gh attestation verify gantry-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/gantry
+gh attestation verify gantry-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/gantry \
+  --predicate-type https://spdx.dev/Document/v2.3                                  # the SBOM attestation
+
+# The Helm chart.
+cosign verify ghcr.io/willothy/charts/gantry:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/willothy/gantry/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/willothy/charts/gantry:0.1.0 --repo willothy/gantry
+
+# The crates inside a binary, for an advisory check of exactly what shipped.
+cargo audit bin gantry
 ```
+
+`gh attestation verify --format json` prints the provenance itself (the workflow run, commit, and inputs), and
+`--signer-workflow willothy/gantry/.github/workflows/release.yml` narrows it to the release workflow.

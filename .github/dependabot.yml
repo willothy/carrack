@@ -1,0 +1,44 @@
+# Weekly version updates, minor and patch grouped per ecosystem, for releases at least a week old (a compromised
+# release is usually caught and yanked by then). Security updates skip the wait and arrive as soon as an advisory
+# is published, once "Dependabot security updates" is on in the repository's settings.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    ignore:
+      # rust-toolchain.toml pins Rust 1.98 because turso 0.8.4 does not build on 1.100; move turso by hand.
+      - dependency-name: turso
+  - package-ecosystem: npm
+    directory: /dashboard
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      dashboard:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directories: [/, /dashboard]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ["*"]

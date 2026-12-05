@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, to_bytes},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use gantry_core::{
@@ -120,6 +120,10 @@ impl Handler<'_> {
             .or_else(|| self.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()))
             .ok_or_else(|| OciError::manifest_invalid("manifest has no media type"))?
             .to_owned();
+        // The media type is the Content-Type the manifest is served with.
+        if HeaderValue::from_str(&media_type).is_err() {
+            return Err(OciError::manifest_invalid(format!("invalid media type {media_type:?}")));
+        }
         let algorithm = match &reference {
             Reference::Digest(expected) => expected.algorithm(),
             Reference::Tag(_) => Algorithm::Sha256,

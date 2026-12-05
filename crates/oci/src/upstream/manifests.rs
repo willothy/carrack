@@ -221,6 +221,9 @@ impl Remote {
             .map(str::to_owned)
             .or(content_type)
             .ok_or_else(|| Error::upstream(format!("{}:{reference} has no media type", self.repository)))?;
+        if HeaderValue::from_str(&media_type).is_err() {
+            return Err(Error::upstream(format!("{}:{reference} has an invalid media type", self.repository)));
+        }
         // An index is cached before the platform manifests clients go on to
         // pull, so it refers only to those already cached.
         let mut refs = Vec::new();

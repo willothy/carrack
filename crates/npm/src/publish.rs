@@ -46,6 +46,10 @@ impl Handler<'_> {
         {
             return Err(NpmError::invalid(format!("the manifest for {version} does not name {name}@{version}")));
         }
+        // As npmjs requires; the version also becomes the tarball's file name.
+        if let Err(err) = semver::Version::parse(&version) {
+            return Err(NpmError::invalid(format!("invalid version {version:?}: {err}")));
+        }
         let attachments: BTreeMap<String, Attachment> = serde_json::from_value(doc["_attachments"].take())
             .map_err(|err| NpmError::invalid(format!("invalid _attachments: {err}")))?;
         let attachment = match attachments.len() {

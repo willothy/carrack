@@ -1,0 +1,4 @@
+[server]
+dashboard_origins = "https://a.example,https://b.example"
+[outbound]
+allow_cidrs = []

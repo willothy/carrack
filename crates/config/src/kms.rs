@@ -193,7 +193,9 @@ impl AwsKms {
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("TrentService.{action}"))
             .body(HttpRequestBody::from(body.clone()))?;
-        AwsAuthorizer::new(&credential, "kms", &self.region).authorize(&mut request, None);
+        AwsAuthorizer::new(&credential, "kms", &self.region)
+            .try_authorize(&mut request, None)
+            .context("signing the AWS KMS request")?;
         let mut outgoing = self.http.post(self.endpoint.clone()).timeout(TIMEOUT).body(body);
         for (name, value) in request.headers() {
             outgoing = outgoing.header(name, value);
