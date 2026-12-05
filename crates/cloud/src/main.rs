@@ -147,6 +147,10 @@ struct CloudArgs {
         default_value = "Gantry <no-reply@gantry.dev>"
     )]
     mail_from: String,
+    /// A DNS server (address:port) for the TXT lookups that verify company
+    /// domains, instead of the system's resolver.
+    #[arg(help_heading = "Sign-in", long, env = "GANTRY_CLOUD_DNS_SERVER")]
+    dns_server: Option<std::net::SocketAddr>,
 
     /// The hosted dashboard's host (app.gantry.dev).
     #[arg(help_heading = "Hosted server", long, env = "GANTRY_CLOUD_PRIMARY_HOST")]
@@ -219,13 +223,14 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
     let (public_url, outbound) = (args.public_url, gantry_outbound::Policy::new(args.outbound_allow_cidrs));
     let (primary_host, tenant_domain, dev) = (args.primary_host, args.tenant_domain, args.dev);
     let (trust_proxy_headers, key_rotation) = (args.trust_proxy_headers, args.key_rotation.0);
+    let dns = args.dns_server.map_or(Dns::System, Dns::Server);
     let config = move |encryption_key| Config {
         public_url,
         encryption_key,
         github,
         google,
         mailer,
-        dns: Dns::System,
+        dns,
         outbound,
         primary_host,
         primary_server,

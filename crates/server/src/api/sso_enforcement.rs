@@ -96,7 +96,7 @@ async fn put(
         org_id: org.id.clone(),
         enforced: body.enforced,
         updated_at: Utc::now(),
-        updated_by: ctx.principal.user().map(|u| u.email.clone()),
+        updated_by: ctx.principal.actor().name,
     };
     let details = json!({ "enforced": body.enforced, "domains": current["domains"], "provider": current["provider"] });
     let audit = ctx.audit(Some(&org.id), "sso.enforcement.update", &org.slug, details);
