@@ -1387,6 +1387,7 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
+ "gantry-config",
  "gantry-core",
  "gantry-meta-tests",
  "gantry-oidc",

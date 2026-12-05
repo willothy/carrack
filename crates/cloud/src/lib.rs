@@ -28,6 +28,7 @@ mod login;
 mod mail;
 mod oauth;
 mod pages;
+mod reseal;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -48,7 +49,20 @@ pub use self::{
     config::{Config, GitHub, Google, PrimaryServer},
     dns::Dns,
     mail::{Mail, Mailer},
+    reseal::Rotation,
 };
+
+/// Connects to the cloud's database (`password` replacing any in the URL)
+/// and applies migrations.
+pub async fn connect_database(url: &str, password: Option<&str>, max_connections: u32) -> anyhow::Result<PgPool> {
+    Ok(db::connect(db::options(url, password)?, max_connections).await?)
+}
+
+/// The wrapped KMS data key stored as `name`, or `init` once stored: the
+/// store [`gantry_config::keyring::KeyringConfig::open`] needs.
+pub async fn stored_data_key(db: &PgPool, name: &str, init: Vec<u8>) -> gantry_core::Result<Vec<u8>> {
+    db::stored_data_key(db, name, init).await
+}
 
 /// The cloud's shared state.
 pub struct Cloud {
@@ -67,7 +81,12 @@ impl Cloud {
     /// Connects to Postgres, applies migrations, registers the hosted
     /// server's client, and makes sure there is a signing key.
     pub async fn connect(database_url: &str, max_connections: u32, config: Config) -> anyhow::Result<Arc<Self>> {
-        let db = db::connect(database_url, max_connections).await?;
+        let db = db::connect(db::options(database_url, None)?, max_connections).await?;
+        Self::open(db, config).await
+    }
+
+    /// The cloud on a database [`connect_database`] opened.
+    pub async fn open(db: PgPool, config: Config) -> anyhow::Result<Arc<Self>> {
         let http = config.outbound.client(reqwest::Client::builder().timeout(Duration::from_secs(10)), false);
         let cloud = Arc::new(Self {
             db,
@@ -79,6 +98,29 @@ impl Cloud {
         oauth::clients::seed_primary(&cloud).await?;
         keys::ensure_current(&cloud).await?;
         Ok(cloud)
+    }
+
+    /// The keyring sealing signing keys and company IdP client secrets.
+    pub fn encryption_key(&self) -> &gantry_core::encryption::EncryptionKey {
+        &self.config.encryption_key
+    }
+
+    /// Registers the hosted server's client again, after its secret changed.
+    pub async fn seed_primary(&self) -> gantry_core::Result<()> {
+        oauth::clients::seed_primary(self).await
+    }
+
+    /// Makes new database connections use `url` and `password` (rotated
+    /// credentials); open connections keep theirs until they close.
+    pub fn set_database_credentials(&self, url: &str, password: Option<&str>) -> gantry_core::Result<()> {
+        self.db.set_connect_options(db::options(url, password)?);
+        Ok(())
+    }
+
+    /// Re-encrypts every sealed value (signing keys, company IdP client
+    /// secrets) under the keyring's active key, audited.
+    pub async fn rotate_encryption(&self) -> gantry_core::Result<Rotation> {
+        reseal::rotate(self).await
     }
 
     /// Generates a new signing key and signs with it from now on. Tokens

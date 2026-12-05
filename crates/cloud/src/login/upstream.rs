@@ -34,7 +34,7 @@ async fn provider(cloud: &Cloud, method: &str, company_id: Option<&str>) -> gant
             Ok(Provider {
                 issuer: google.issuer.clone(),
                 client_id: google.client_id.clone(),
-                client_secret: google.client_secret.clone(),
+                client_secret: google.client_secret.get().to_string(),
             })
         }
         ("company", Some(company_id)) => {

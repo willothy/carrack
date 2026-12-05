@@ -92,6 +92,7 @@ struct Email {
 async fn verify(cloud: &Cloud, code: &str) -> gantry_core::Result<Verified> {
     let github = cloud.config.github.as_ref().ok_or_else(|| Error::invalid("GitHub is not configured"))?;
     let token_url = github.url.join("login/oauth/access_token").map_err(Error::internal)?;
+    let client_secret = github.client_secret.get();
     let response = cloud
         .http
         .post(token_url.as_str())
@@ -99,7 +100,7 @@ async fn verify(cloud: &Cloud, code: &str) -> gantry_core::Result<Verified> {
         .header("accept", "application/json")
         .form(&[
             ("client_id", github.client_id.as_str()),
-            ("client_secret", github.client_secret.as_str()),
+            ("client_secret", &*client_secret),
             ("code", code),
             ("redirect_uri", &callback_url(cloud)),
         ])

@@ -1,6 +1,7 @@
 //! What the cloud is configured with; `main` fills it from the environment.
 
 use chrono::TimeDelta;
+use gantry_config::Secret;
 use gantry_core::encryption::EncryptionKey;
 use url::Url;
 
@@ -9,7 +10,8 @@ use crate::{dns::Dns, mail::Mailer};
 pub struct Config {
     /// Where people and servers reach the cloud; also the OIDC issuer.
     pub public_url: Url,
-    /// Seals signing keys and company IdP client secrets.
+    /// Seals signing keys and company IdP client secrets; a keyring that
+    /// reloads its key files.
     pub encryption_key: EncryptionKey,
     pub github: Option<GitHub>,
     pub google: Option<Google>,
@@ -38,7 +40,8 @@ pub struct Config {
 
 pub struct GitHub {
     pub client_id: String,
-    pub client_secret: String,
+    /// Reloads when its file changes.
+    pub client_secret: Secret,
     /// `https://github.com`, or GitHub Enterprise.
     pub url: Url,
     /// `https://api.github.com`.
@@ -47,7 +50,8 @@ pub struct GitHub {
 
 pub struct Google {
     pub client_id: String,
-    pub client_secret: String,
+    /// Reloads when its file changes.
+    pub client_secret: Secret,
     /// `https://accounts.google.com`.
     pub issuer: String,
 }
@@ -56,7 +60,8 @@ pub struct PrimaryServer {
     pub api_url: Url,
     pub registry_url: Url,
     pub client_id: String,
-    pub client_secret: String,
+    /// Reloads when its file changes.
+    pub client_secret: Secret,
 }
 
 impl Config {

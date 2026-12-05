@@ -1,9 +1,12 @@
 //! The cloud's Postgres database and its migrations.
 
-use std::time::Duration;
+use std::{str::FromStr, time::Duration};
 
 use gantry_core::{Error, Result};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
@@ -18,12 +21,21 @@ pub fn db_err(err: sqlx::Error) -> Error {
     }
 }
 
+/// Connection options for `url`, with `password` in place of any in it.
+pub fn options(url: &str, password: Option<&str>) -> Result<PgConnectOptions> {
+    let options = PgConnectOptions::from_str(url).map_err(|e| Error::invalid(format!("invalid Postgres URL: {e}")))?;
+    Ok(match password {
+        Some(password) => options.password(password),
+        None => options,
+    })
+}
+
 /// Connects and applies pending migrations, one replica at a time.
-pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool> {
+pub async fn connect(options: PgConnectOptions, max_connections: u32) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(url)
+        .connect_with(options)
         .await
         .map_err(db_err)?;
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -52,4 +64,20 @@ pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool> {
     }
     tx.commit().await.map_err(db_err)?;
     Ok(pool)
+}
+
+/// The wrapped KMS data key stored as `name`, storing `init` first if there
+/// is none, so replicas agree on one.
+pub async fn stored_data_key(pool: &PgPool, name: &str, init: Vec<u8>) -> Result<Vec<u8>> {
+    sqlx::query("INSERT INTO kms_data_keys (name, wrapped, created_at) VALUES ($1, $2, now()) ON CONFLICT DO NOTHING")
+        .bind(name)
+        .bind(init)
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
+    sqlx::query_scalar("SELECT wrapped FROM kms_data_keys WHERE name = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
 }

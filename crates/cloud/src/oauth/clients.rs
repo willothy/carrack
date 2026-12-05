@@ -80,7 +80,7 @@ pub async fn seed_primary(cloud: &Cloud) -> Result<()> {
          ON CONFLICT (id) DO UPDATE SET secret_hash = excluded.secret_hash, redirect_uris = excluded.redirect_uris",
     )
     .bind(&primary.client_id)
-    .bind(hash_secret(&primary.client_secret))
+    .bind(hash_secret(&primary.client_secret.get()))
     .bind(Json(vec![server_callback(&primary.api_url)]))
     .bind(Utc::now())
     .execute(&cloud.db)
