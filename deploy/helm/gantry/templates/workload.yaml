@@ -1,0 +1,170 @@
+{{- include "gantry.validate" . }}
+{{- $backend := .Values.metadata.backend }}
+{{- $embedded := eq $backend "embedded" }}
+{{- $secret := .Values.secret }}
+apiVersion: apps/v1
+kind: {{ ternary "StatefulSet" "Deployment" $embedded }}
+metadata:
+  name: {{ include "gantry.fullname" . }}
+  labels:
+    {{- include "gantry.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if $embedded }}
+  serviceName: {{ include "gantry.fullname" . }}
+  {{- else if eq $backend "postgres" }}
+  strategy:
+    type: RollingUpdate
+  {{- else }}
+  # One writer: the old pod stops before the new one restores and starts writing.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "gantry.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gantry.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "gantry.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: gantry
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: GANTRY_LISTEN
+              value: "0.0.0.0:8080"
+            - name: GANTRY_DATA_DIR
+              value: /data
+            - name: GANTRY_PUBLIC_URL
+              value: {{ include "gantry.publicUrl" . | quote }}
+            {{- with .Values.storage.url }}
+            - name: GANTRY_STORAGE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if eq $backend "bucketLog" }}
+            - name: GANTRY_META_LOG
+              value: {{ .Values.metadata.logUrl | default "bucket" | quote }}
+            {{- end }}
+            {{- if eq $backend "postgres" }}
+            - name: GANTRY_DATABASE_URL
+              valueFrom:
+                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.databaseUrl }} }
+            - name: GANTRY_DATABASE_MAX_CONNECTIONS
+              value: {{ .Values.metadata.databaseMaxConnections | quote }}
+            {{- end }}
+            {{- if eq $backend "tursoCloud" }}
+            - name: GANTRY_TURSO_DATABASE_URL
+              value: {{ .Values.metadata.tursoDatabaseUrl | quote }}
+            - name: GANTRY_TURSO_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.tursoAuthToken }} }
+            {{- end }}
+            {{- if $secret.name }}
+            - name: GANTRY_BOOTSTRAP_TOKEN
+              valueFrom:
+                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.bootstrapToken }}, optional: true }
+            - name: GANTRY_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.encryptionKey }}, optional: true }
+            {{- end }}
+            {{- with .Values.defaultOrg }}
+            - name: GANTRY_DEFAULT_ORG
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $origins := .Values.dashboardOrigins }}
+            {{- if .Values.dashboard.enabled }}
+            {{- $origins = append $origins (include "gantry.dashboard.publicUrl" .) }}
+            {{- end }}
+            {{- with $origins }}
+            - name: GANTRY_DASHBOARD_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.outboundAllowCidrs }}
+            - name: GANTRY_OUTBOUND_ALLOW_CIDRS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: GANTRY_TRUST_PROXY_HEADERS
+              value: {{ .Values.trustProxyHeaders | quote }}
+            - name: GANTRY_LOG_JSON
+              value: {{ .Values.logJson | quote }}
+            - name: GANTRY_GC_INTERVAL
+              value: {{ .Values.gc.interval | quote }}
+            - name: GANTRY_GC_GRACE
+              value: {{ .Values.gc.grace | quote }}
+            - name: GANTRY_UPLOAD_TTL
+              value: {{ .Values.gc.uploadTtl | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          startupProbe:
+            {{- toYaml .Values.startupProbe | nindent 12 }}
+          livenessProbe:
+            {{- toYaml .Values.livenessProbe | nindent 12 }}
+          readinessProbe:
+            {{- toYaml .Values.readinessProbe | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        {{- if not $embedded }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if $embedded }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          {{- toYaml .Values.metadata.persistence.accessModes | nindent 10 }}
+        {{- with .Values.metadata.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.metadata.persistence.size }}
+  {{- end }}

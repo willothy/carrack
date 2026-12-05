@@ -1,0 +1,162 @@
+image:
+  repository: ghcr.io/willothy/gantry
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Where package metadata lives, which decides the workload and how many replicas may run:
+#   embedded    Turso in a file on a PersistentVolume: a StatefulSet with exactly one replica.
+#   bucketLog   Embedded Turso logged to storage.url: a Deployment with one replica and a Recreate rollout; the data
+#               directory is an emptyDir that a new pod restores from the log. A second writer is fenced.
+#   tursoCloud  Embedded Turso synced to Turso Cloud: like bucketLog, one replica, restored from Turso Cloud.
+#   postgres    Postgres: a Deployment with any number of replicas and rolling updates.
+metadata:
+  backend: embedded
+  # embedded: the volume holding meta.db (and blobs, when storage.url is unset).
+  persistence:
+    size: 10Gi
+    storageClassName: ""
+    accessModes: [ReadWriteOnce]
+  # bucketLog: a storage URL of its own for the log; empty keeps it under meta/ in storage.url.
+  logUrl: ""
+  # postgres: GANTRY_DATABASE_URL comes from secret.keys.databaseUrl.
+  databaseMaxConnections: 16
+  # tursoCloud: the database URL; the auth token comes from secret.keys.tursoAuthToken.
+  tursoDatabaseUrl: ""
+
+# Only postgres may run more than one.
+replicaCount: 1
+
+# Blob storage: s3://bucket/prefix, gs://, az://, or empty for <data dir>/objects on the embedded backend's volume.
+# Every backend except embedded needs a bucket. Credentials come from the usual AWS_*, GOOGLE_*, or AZURE_*
+# variables (extraEnv, extraEnvFrom) or from workload identity (serviceAccount.annotations).
+storage:
+  url: ""
+
+# The URL clients reach Gantry at. Defaults to the first ingress host (https when it has TLS).
+publicUrl: ""
+defaultOrg: ""
+dashboardOrigins: []
+outboundAllowCidrs: []
+trustProxyHeaders: true
+logJson: true
+gc:
+  interval: 1h
+  grace: 24h
+  uploadTtl: 24h
+
+# An existing Secret holding Gantry's secrets; the chart never creates one. Create it with, for example:
+#   kubectl create secret generic gantry \
+#     --from-literal=bootstrap-token="$(docker run --rm ghcr.io/willothy/gantry token generate)" \
+#     --from-literal=encryption-key="$(openssl rand -base64 32)"
+# Keys that are missing from the Secret are left unset (except the database URL and Turso token their backends need).
+secret:
+  name: ""
+  keys:
+    bootstrapToken: bootstrap-token
+    encryptionKey: encryption-key
+    databaseUrl: database-url
+    tursoAuthToken: turso-auth-token
+
+extraEnv: []
+extraEnvFrom: []
+
+serviceAccount:
+  create: false
+  # With create: false and no name, pods run as the namespace's default account.
+  name: ""
+  # For example eks.amazonaws.com/role-arn or iam.gke.io/gcp-service-account, for bucket access without keys.
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  # Registry pushes send large bodies; raise your controller's body size limit, for example
+  # nginx.ingress.kubernetes.io/proxy-body-size: "0".
+  annotations: {}
+  hosts: []
+  #  - registry.example.com
+  tls: []
+  #  - secretName: registry-tls
+  #    hosts: [registry.example.com]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# A restore from the bucket log or Turso Cloud runs before Gantry listens; the startup probe allows it 10 minutes.
+startupProbe:
+  httpGet: { path: /healthz, port: http }
+  periodSeconds: 5
+  failureThreshold: 120
+livenessProbe:
+  httpGet: { path: /healthz, port: http }
+  periodSeconds: 10
+  failureThreshold: 3
+readinessProbe:
+  httpGet: { path: /healthz, port: http }
+  periodSeconds: 5
+  failureThreshold: 2
+
+# Gantry finishes requests in flight within 30 seconds of SIGTERM.
+terminationGracePeriodSeconds: 40
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The web dashboard, off by default. When enabled, it is pointed at this Gantry (GANTRY_API_URL is publicUrl) and
+# Gantry allows its origin for CORS and SSO redirects (GANTRY_DASHBOARD_ORIGINS), so nothing else needs wiring.
+dashboard:
+  enabled: false
+  image:
+    repository: ghcr.io/willothy/gantry-dashboard
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # Stateless: any number of replicas.
+  replicaCount: 1
+  # The URL browsers reach the dashboard at. Defaults to https://<ingress.host> (http without TLS) or, when the
+  # dashboard shares the registry's ingress host, the registry's public URL.
+  publicUrl: ""
+  ingress:
+    # With ingress.enabled: a host of its own (dashboard.example.com), or empty to serve the dashboard at / on the
+    # registry's hosts while Gantry keeps /v2, /api, /auth, /npm, /cargo, /cloud, and /healthz.
+    host: ""
+    tls: []
+    #  - secretName: dashboard-tls
+    #    hosts: [dashboard.example.com]
+  service:
+    type: ClusterIP
+    port: 3000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  podAnnotations: {}

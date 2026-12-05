@@ -1,0 +1,84 @@
+{{- if .Values.dashboard.enabled }}
+{{- $d := .Values.dashboard }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gantry.dashboard.fullname" . }}
+  labels:
+    {{- include "gantry.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+spec:
+  replicas: {{ $d.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "gantry.dashboard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gantry.dashboard.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: dashboard
+      {{- with $d.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: dashboard
+          image: "{{ $d.image.repository }}:{{ $d.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ $d.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            # Browsers call Gantry at this URL directly; the dashboard's CSP allows only it.
+            - name: GANTRY_API_URL
+              value: {{ include "gantry.publicUrl" . | quote }}
+          livenessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: { path: /, port: http }
+            periodSeconds: 5
+          resources:
+            {{- toYaml $d.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gantry.dashboard.fullname" . }}
+  labels:
+    {{- include "gantry.labels" . | nindent 4 }}
+    app.kubernetes.io/component: dashboard
+spec:
+  type: {{ $d.service.type }}
+  ports:
+    - name: http
+      port: {{ $d.service.port }}
+      targetPort: http
+  selector:
+    {{- include "gantry.dashboard.selectorLabels" . | nindent 4 }}
+{{- end }}

@@ -1,0 +1,93 @@
+{{- define "gantry.name" -}}
+{{- .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "gantry.fullname" -}}
+{{- if contains .Chart.Name .Release.Name }}
+{{- .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- else }}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+
+{{- define "gantry.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "gantry.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "gantry.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{ include "gantry.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
+
+{{- define "gantry.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- .Values.serviceAccount.name | default (include "gantry.fullname" .) }}
+{{- else }}
+{{- .Values.serviceAccount.name | default "default" }}
+{{- end }}
+{{- end }}
+
+{{- define "gantry.publicUrl" -}}
+{{- if .Values.publicUrl }}
+{{- .Values.publicUrl }}
+{{- else if and .Values.ingress.enabled .Values.ingress.hosts }}
+{{- $host := first .Values.ingress.hosts }}
+{{- $tls := false }}
+{{- range .Values.ingress.tls }}{{ if has $host .hosts }}{{ $tls = true }}{{ end }}{{ end }}
+{{- printf "%s://%s" (ternary "https" "http" $tls) $host }}
+{{- else }}
+{{- printf "http://%s:%v" (include "gantry.fullname" .) .Values.service.port }}
+{{- end }}
+{{- end }}
+
+{{/* Refuse configurations that would lose data or fork the metadata. */}}
+{{- define "gantry.validate" -}}
+{{- $backend := .Values.metadata.backend }}
+{{- if not (has $backend (list "embedded" "bucketLog" "tursoCloud" "postgres")) }}
+{{- fail (printf "metadata.backend must be embedded, bucketLog, tursoCloud, or postgres, not %q" $backend) }}
+{{- end }}
+{{- if and (ne $backend "postgres") (gt (int .Values.replicaCount) 1) }}
+{{- fail (printf "metadata.backend %s allows one replica; use postgres for more" $backend) }}
+{{- end }}
+{{- if and (ne $backend "embedded") (not .Values.storage.url) }}
+{{- fail (printf "metadata.backend %s keeps no volume, so blobs need a bucket: set storage.url" $backend) }}
+{{- end }}
+{{- if and (has $backend (list "postgres" "tursoCloud")) (not .Values.secret.name) }}
+{{- fail (printf "metadata.backend %s reads its credentials from secret.name" $backend) }}
+{{- end }}
+{{- if and (eq $backend "tursoCloud") (not .Values.metadata.tursoDatabaseUrl) }}
+{{- fail "metadata.backend tursoCloud needs metadata.tursoDatabaseUrl" }}
+{{- end }}
+{{- end }}
+
+{{- define "gantry.dashboard.fullname" -}}
+{{- printf "%s-dashboard" (include "gantry.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "gantry.dashboard.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "gantry.name" . }}-dashboard
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/* Whether the dashboard shares the registry's ingress hosts, taking / there. */}}
+{{- define "gantry.dashboard.sharesHost" -}}
+{{- if and .Values.dashboard.enabled .Values.ingress.enabled (not .Values.dashboard.ingress.host) }}true{{ end }}
+{{- end }}
+
+{{- define "gantry.dashboard.publicUrl" -}}
+{{- $d := .Values.dashboard }}
+{{- if $d.publicUrl }}
+{{- $d.publicUrl }}
+{{- else if and .Values.ingress.enabled $d.ingress.host }}
+{{- $tls := false }}
+{{- range $d.ingress.tls }}{{ if has $d.ingress.host .hosts }}{{ $tls = true }}{{ end }}{{ end }}
+{{- printf "%s://%s" (ternary "https" "http" $tls) $d.ingress.host }}
+{{- else if include "gantry.dashboard.sharesHost" . }}
+{{- include "gantry.publicUrl" . }}
+{{- else }}
+{{- fail "dashboard.enabled needs dashboard.publicUrl (the URL browsers open), or ingress.enabled to derive it" }}
+{{- end }}
+{{- end }}
