@@ -29,6 +29,7 @@ use carrack_cargo::CargoError;
 use carrack_core::Carrack;
 use carrack_npm::NpmError;
 use carrack_oci::OciError;
+use carrack_pypi::PypiError;
 use serde_json::json;
 
 pub use self::rate::{Rate, RateLimit};
@@ -170,6 +171,7 @@ fn reject(surface: Surface, status: StatusCode, message: &str) -> Response {
         }
         Surface::Npm => NpmError::new(status, message).into_response(),
         Surface::Cargo => CargoError::new(status, message).into_response(),
+        Surface::Pypi => PypiError::new(status, message).into_response(),
         Surface::Scim => crate::scim::ScimError::status(status, message).into_response(),
         _ => {
             let code = if status == StatusCode::TOO_MANY_REQUESTS { "rate_limited" } else { "timeout" };

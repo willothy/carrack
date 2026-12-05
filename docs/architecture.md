@@ -6,12 +6,12 @@ bucket or synced to Turso Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
-  clients[docker / npm / cargo] --> formats
+  clients[docker / npm / cargo / pip] --> formats
   dashboard[Dashboard] --> api[Management API]
   dashboard --> signin
   ci[CI jobs] --> signin
   subgraph carrack[carrack container]
-    formats[Format routers: OCI, npm, cargo] --> core
+    formats[Format routers: OCI, npm, cargo, PyPI] --> core
     api --> core[carrack-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Metadata: Turso or Postgres)]
@@ -34,6 +34,7 @@ flowchart LR
 | `carrack-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
 | `carrack-npm` | The npm registry protocol |
 | `carrack-cargo` | Cargo sparse registry and web API |
+| `carrack-pypi` | The Python package index: the Simple Repository API and the legacy upload API |
 | `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `carrack-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
@@ -46,12 +47,12 @@ Formats are crates implementing `Format`, registered in `carrack_server::app`. D
 
 ## Package model
 
-- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`) and a visibility
+- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `pypi`) and a visibility
   (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
   pull-through cache (below): hosted registries take publishes, caches take none.
-- A **package** is a named thing in a registry: an OCI repository, an npm package, a crate.
+- A **package** is a named thing in a registry: an OCI repository, an npm package, a crate, a Python project.
 - A **version** is one immutable publish. `version` is the format's identifier (semver for npm and cargo, the
-  manifest digest for OCI), `digest` the content digest of its primary artifact, and `metadata` the
+  manifest digest for OCI, the filename for PyPI, which keeps one version per file), `digest` the content digest of its primary artifact, and `metadata` the
   format-specific JSON the protocol layer needs to serve it (an npm packument entry, a cargo index line, an
   OCI manifest's media type and annotations). Publishing the same version with different content is a conflict.
 - **Tags** point at versions: npm dist-tags, OCI tags.
@@ -96,6 +97,7 @@ sequenceDiagram
 | OCI blob `HEAD`, ranged `GET`, manifests | no: served by Carrack |
 | npm tarball | yes (307) |
 | cargo `.crate` download | yes (307) |
+| PyPI file (wheel or sdist) | yes (307); its `.metadata` file is served by Carrack |
 | Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
 | Packuments, index files, the management API | no |
 
@@ -127,8 +129,8 @@ sequenceDiagram
 Deleting a version, unlinking an OCI blob, or unpublishing an npm version only changes metadata. Garbage
 collection (GC) deletes what nothing reaches any more, and retention policies decide which versions to delete
 in the first place. Both live in `carrack_core::gc`; the server runs them every `CARRACK_GC_INTERVAL` and on
-request. A version retention deletes from a hosted npm or cargo registry leaves a tombstone, so its number is
-never published again (see [Version tombstones](#version-tombstones)).
+request. A version retention deletes from a hosted npm, cargo, or PyPI registry leaves a tombstone, so its number
+(or filename) is never published again (see [Version tombstones](#version-tombstones)).
 
 ### Reachability
 
@@ -1091,8 +1093,9 @@ the manifest's `integrity` and `shasum` before anything is recorded.
 
 ## Version tombstones
 
-npm and cargo never let a version number be published twice: a lockfile pinning `1.2.3` must always get the same
-content. So in a hosted `npm` or `cargo` registry, every version delete records a **tombstone** for the number,
+npm and cargo never let a version number be published twice, nor PyPI a filename: a lockfile pinning `1.2.3` (or a
+file's hash) must always get the same content. So in a hosted `npm`, `cargo`, or `pypi` registry, every version
+delete records a **tombstone** for the number (for PyPI, the filename),
 in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
 retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
 caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
@@ -1121,11 +1124,40 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 - There are no crate owners: who may publish is decided by token grants, and the owner endpoints say so.
 - Search matches substrings of crate names through the name index (see "Listings, search, and sizes").
 
+## PyPI mapping
+
+A `pypi` registry `<org>/<registry>` is served at `/pypi/<org>/<registry>/`: the Simple Repository API under
+`simple/`, files under `files/`, and the legacy upload API at `legacy/` (client setup: [formats/pypi.md](formats/pypi.md)).
+A project is a package named by its PEP 503 normalized name (`my-pkg` for `My_Pkg`). PyPI's unit of immutability
+is the file, not the release: files of a release are uploaded one request at a time, and a deleted file's name can
+never be used again while other files of its version can. So **each file is a version**, keyed by its filename:
+`digest` is the file and `metadata` names the release (`version`, as uploaded), the package type,
+`requires_python`, the SHA-256, the hash of the wheel's METADATA, and a yank reason.
+
+- **Releases.** A release is the files whose `version` is equal under PEP 440 (`1.0` and `1.0.0`). A file
+  uploaded to a release that already has files refers to the oldest of them as its `subject`, so retention
+  (which keeps a version's referrers with it) keeps or deletes a release whole and `keep_latest` counts releases.
+  The cost: deleting a release's first file alone keeps its blob for as long as the release's later files exist.
+- **Uploads** are refused before the form is read without a token; the grant is checked when `name` arrives, the
+  other fields are capped (256, 2 MiB in all), and before the file's bytes are read Carrack checks the name, the
+  PEP 440 version, the filename against project and version (PEP 625 for sdists), and filename reuse. The file is
+  streamed to storage with `sha256_digest` checked before the blob becomes visible (or after, when the form sends it
+  later), and for wheels the METADATA is read with ranged reads of the stored zip (its end, central directory, then the one
+  entry), checked against the project and version, and stored as a blob the version references for PEP 658.
+- **Pages** are built from the versions on each read, in HTML or JSON by `Accept`, with yanks (PEP 592), metadata
+  hashes (PEP 658 and 714), sizes, upload times, and versions (PEP 700).
+- **Yanks** set every file of a release yanked (`MetaStore::set_yanked`) and store the reason in its metadata
+  (`set_version_metadata`, audited as `version.metadata`). Releases are yanked and deleted through
+  `/projects/{project}/{version}`, since no client does it.
+- Webhook events name the filename as `version`; `data.version` is the release.
+- Permissions: `read` for pages and files, `write` for uploads and yanks, `delete` for deleting releases.
+- PEP 740 attestations are accepted and dropped for now; `crates/pypi/src/provenance.rs` is where they will be verified.
+
 ## Pull-through caches
 
 A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
-keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), or a cargo
-sparse index (crates.io). Access control is the same as any registry's; protocol writes (push, publish, yank,
+keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), a cargo
+sparse index (crates.io), or a PEP 691 Python index (`https://pypi.org/simple`). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
 the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
@@ -1151,6 +1183,9 @@ What a cache keeps falls in two kinds:
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
+| PyPI project page | served | `GET` (JSON) with `If-None-Match` |
+| PyPI file | served forever | fetched from the URL the page names, verified against its `sha256` and `size`, cached |
+| PyPI `.metadata` | served forever | fetched once (when the page lists its SHA-256), verified against it, cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.

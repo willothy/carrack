@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use carrack_outbound::{Policy, describe};
 use chrono::{DateTime, Utc};
 use futures::{
@@ -276,6 +276,35 @@ pub async fn document<R>(carrack: &Arc<Carrack>, registry: &Registry, key: &str,
 where
     R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
 {
+    cached_document(carrack, registry, key, None, request).await
+}
+
+/// [`document`], refusing an upstream body larger than `limit` bytes: by its
+/// `Content-Length` first, then while it streams, so an upstream cannot make
+/// Carrack buffer an unbounded document. A refusal is an upstream failure.
+pub async fn document_within<R>(
+    carrack: &Arc<Carrack>,
+    registry: &Registry,
+    key: &str,
+    limit: u64,
+    request: R,
+) -> Result<Option<Document>>
+where
+    R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
+{
+    cached_document(carrack, registry, key, Some(limit), request).await
+}
+
+async fn cached_document<R>(
+    carrack: &Arc<Carrack>,
+    registry: &Registry,
+    key: &str,
+    limit: Option<u64>,
+    request: R,
+) -> Result<Option<Document>>
+where
+    R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
+{
     let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
     let entry = carrack.meta.upstream_entry(&registry.id, key).await?;
     let cached = match &entry {
@@ -294,7 +323,7 @@ where
     let (carrack_, format, registry_id, key_) = (carrack.clone(), registry.format, registry.id.clone(), key.to_owned());
     let previous = entry.clone().filter(|_| cached.is_some());
     let (_, flight) = carrack.upstream.single_flight(format!("{}/document/{key}", registry.id), move || {
-        refresh(carrack_, format, registry_id, key_, previous, request)
+        refresh(carrack_, format, registry_id, key_, previous, limit, request)
     });
     match (flight.await, cached) {
         (Err(Error::Upstream(message)), Some(body)) => {
@@ -311,6 +340,7 @@ async fn refresh<R>(
     registry_id: String,
     key: String,
     previous: Option<UpstreamEntry>,
+    limit: Option<u64>,
     request: R,
 ) -> Result<Option<Document>>
 where
@@ -339,7 +369,23 @@ where
     }
     tracing::info!(registry = registry_id, key, %status, "fetched a document from the upstream");
     let etag = response.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
+    let too_large = |limit: u64| Error::upstream(format!("{url} sent a document larger than {limit} bytes"));
+    let body = match limit {
+        None => response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?,
+        Some(limit) if response.content_length().is_some_and(|length| length > limit) => return Err(too_large(limit)),
+        Some(limit) => {
+            let mut body = BytesMut::new();
+            let mut chunks = response.bytes_stream();
+            while let Some(chunk) = chunks.next().await {
+                let chunk = chunk.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
+                if (body.len() + chunk.len()) as u64 > limit {
+                    return Err(too_large(limit));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            body.freeze()
+        }
+    };
     let digest = carrack.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let entry = UpstreamEntry { registry_id, key, digest, size: body.len() as i64, etag, fetched_at: now };
     carrack.meta.put_upstream_entry(&entry).await?;
