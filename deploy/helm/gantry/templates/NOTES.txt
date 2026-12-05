@@ -2,10 +2,16 @@ Gantry {{ .Values.image.tag | default .Chart.AppVersion }} with {{ .Values.metad
 {{- if .Values.dashboard.enabled }}
 The dashboard is at {{ include "gantry.dashboard.publicUrl" . }}; sign in there with an API token.
 {{- end }}
-{{- if not .Values.secret.name }}
+{{- if not (and .Values.secret.name .Values.secret.keys.bootstrapToken) }}
 
-No secret.name is set, so there is no bootstrap token: nothing can create orgs or tokens. Create a Secret
-with a bootstrap-token key (see values.yaml) and upgrade with --set secret.name=<name>.
+On its first start Gantry logs a one-time setup token, valid for an hour:
+  kubectl logs -n {{ .Release.Namespace }} {{ ternary "statefulset" "deployment" (eq .Values.metadata.backend "embedded") }}/{{ include "gantry.fullname" . }} | grep setup_token
+Open {{ include "gantry.publicUrl" . }}/setup, enter it, and keep the instance administrator token it shows.
+{{- end }}
+{{- if not (or .Values.encryption.kmsKeys (and .Values.secret.name .Values.secret.keys.encryptionKey)) }}
+
+No encryption key or KMS is configured, so single sign-on and pull-through caches with credentials cannot be set
+up. Set secret.name (with an encryption-key) or encryption.kmsKeys.
 {{- end }}
 {{- if not .Values.ingress.enabled }}
 

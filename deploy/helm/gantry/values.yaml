@@ -20,7 +20,9 @@ metadata:
     accessModes: [ReadWriteOnce]
   # bucketLog: a storage URL of its own for the log; empty keeps it under meta/ in storage.url.
   logUrl: ""
-  # postgres: GANTRY_DATABASE_URL comes from secret.keys.databaseUrl.
+  # postgres: postgres://user@host:5432/db, with the password from secret.keys.databasePassword. Empty, the whole URL
+  # comes from secret.keys.databaseUrl.
+  databaseUrl: ""
   databaseMaxConnections: 16
   # tursoCloud: the database URL; the auth token comes from secret.keys.tursoAuthToken.
   tursoDatabaseUrl: ""
@@ -46,18 +48,44 @@ gc:
   grace: 24h
   uploadTtl: 24h
 
-# An existing Secret holding Gantry's secrets; the chart never creates one. Create it with, for example:
-#   kubectl create secret generic gantry \
-#     --from-literal=bootstrap-token="$(docker run --rm ghcr.io/willothy/gantry token generate)" \
-#     --from-literal=encryption-key="$(openssl rand -base64 32)"
-# Keys that are missing from the Secret are left unset (except the database URL and Turso token their backends need).
+# An existing Secret holding Gantry's secrets; the chart never creates one. Its keys are mounted as files under
+# /run/secrets/gantry and passed with Gantry's _FILE variables, so a rotated value (a Secret update, External Secrets,
+# Vault) is picked up without a restart. Set a key to "" to leave that setting out. For example:
+#   kubectl create secret generic gantry --from-literal=encryption-key="$(openssl rand -base64 32)"
 secret:
   name: ""
   keys:
-    bootstrapToken: bootstrap-token
+    # GANTRY_ENCRYPTION_KEY: seals IdP client secrets and upstream passwords. Not needed with encryption.kmsKeys.
     encryptionKey: encryption-key
+    # GANTRY_BOOTSTRAP_TOKEN, for automation. Off by default: a new server logs a one-time setup token instead
+    # (see NOTES after install).
+    bootstrapToken: ""
+    # postgres: the whole GANTRY_DATABASE_URL, used when metadata.databaseUrl is empty.
     databaseUrl: database-url
+    # postgres: the password for metadata.databaseUrl.
+    databasePassword: database-password
+    # tursoCloud: GANTRY_TURSO_AUTH_TOKEN.
     tursoAuthToken: turso-auth-token
+# With secret.keys.bootstrapToken: when the bootstrap token stops working, as 24h or an RFC 3339 time.
+bootstrapTokenExpires: ""
+
+# Envelope encryption: a KMS wraps the data key that seals stored secrets, and Gantry reaches the KMS with the pod's
+# identity, so nothing long-lived is stored in Kubernetes (docs/secrets.md#envelope-encryption).
+#   AWS KMS with IRSA:  kmsKeys: ["awskms:alias/gantry"], and serviceAccount.create with the annotation
+#                       eks.amazonaws.com/role-arn: <a role allowed kms:Encrypt and kms:Decrypt on the key>.
+#                       EKS Pod Identity needs only the association.
+#   Vault transit:      kmsKeys: ["vault:gantry"], vault.address, and vault.kubernetesRole for Kubernetes auth with
+#                       the pod's service account token.
+# Keep secret.keys.encryptionKey while moving to a KMS until `gantry keys rotate` has run, then set it to "".
+encryption:
+  kmsKeys: []
+  # GANTRY_KMS_ENDPOINT, for an AWS KMS endpoint other than the default (or the Vault address).
+  kmsEndpoint: ""
+  vault:
+    address: ""
+    kubernetesRole: ""
+    # Where Vault's Kubernetes auth method is mounted; Gantry's default is "kubernetes".
+    kubernetesMount: ""
 
 extraEnv: []
 extraEnvFrom: []
@@ -66,7 +94,8 @@ serviceAccount:
   create: false
   # With create: false and no name, pods run as the namespace's default account.
   name: ""
-  # For example eks.amazonaws.com/role-arn or iam.gke.io/gcp-service-account, for bucket access without keys.
+  # For example eks.amazonaws.com/role-arn or iam.gke.io/gcp-service-account: bucket and KMS access without keys
+  # (docs/secrets.md#keyless-bucket-access).
   annotations: {}
 
 service:
@@ -145,7 +174,7 @@ dashboard:
   publicUrl: ""
   ingress:
     # With ingress.enabled: a host of its own (dashboard.example.com), or empty to serve the dashboard at / on the
-    # registry's hosts while Gantry keeps /v2, /api, /auth, /npm, /cargo, /cloud, and /healthz.
+    # registry's hosts while Gantry keeps /v2, /api, /auth, /npm, /cargo, /cloud, /setup, and /healthz.
     host: ""
     tls: []
     #  - secretName: dashboard-tls

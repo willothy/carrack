@@ -58,6 +58,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- if and (has $backend (list "postgres" "tursoCloud")) (not .Values.secret.name) }}
 {{- fail (printf "metadata.backend %s reads its credentials from secret.name" $backend) }}
 {{- end }}
+{{- if and (eq $backend "postgres") (not .Values.metadata.databaseUrl) (not .Values.secret.keys.databaseUrl) }}
+{{- fail "metadata.backend postgres needs metadata.databaseUrl or secret.keys.databaseUrl" }}
+{{- end }}
 {{- if and (eq $backend "tursoCloud") (not .Values.metadata.tursoDatabaseUrl) }}
 {{- fail "metadata.backend tursoCloud needs metadata.tursoDatabaseUrl" }}
 {{- end }}
@@ -90,4 +93,26 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else }}
 {{- fail "dashboard.enabled needs dashboard.publicUrl (the URL browsers open), or ingress.enabled to derive it" }}
 {{- end }}
+{{- end }}
+
+{{/* The Secret's keys Gantry reads, as files under /run/secrets/gantry, each with the _FILE variable naming it. */}}
+{{- define "gantry.secretFiles" -}}
+{{- $secret := .Values.secret }}
+{{- $backend := .Values.metadata.backend }}
+{{- $files := list }}
+{{- if $secret.name }}
+{{- with $secret.keys.encryptionKey }}{{ $files = append $files (dict "env" "GANTRY_ENCRYPTION_KEY_FILE" "key" .) }}{{ end }}
+{{- with $secret.keys.bootstrapToken }}{{ $files = append $files (dict "env" "GANTRY_BOOTSTRAP_TOKEN_FILE" "key" .) }}{{ end }}
+{{- if eq $backend "postgres" }}
+{{- if $.Values.metadata.databaseUrl }}
+{{- with $secret.keys.databasePassword }}{{ $files = append $files (dict "env" "GANTRY_DATABASE_PASSWORD_FILE" "key" .) }}{{ end }}
+{{- else }}
+{{- $files = append $files (dict "env" "GANTRY_DATABASE_URL_FILE" "key" $secret.keys.databaseUrl) }}
+{{- end }}
+{{- end }}
+{{- if eq $backend "tursoCloud" }}
+{{- $files = append $files (dict "env" "GANTRY_TURSO_AUTH_TOKEN_FILE" "key" $secret.keys.tursoAuthToken) }}
+{{- end }}
+{{- end }}
+{{- toYaml $files }}
 {{- end }}

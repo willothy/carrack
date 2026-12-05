@@ -2,6 +2,7 @@
 {{- $backend := .Values.metadata.backend }}
 {{- $embedded := eq $backend "embedded" }}
 {{- $secret := .Values.secret }}
+{{- $files := include "gantry.secretFiles" . | fromYamlArray }}
 apiVersion: apps/v1
 kind: {{ ternary "StatefulSet" "Deployment" $embedded }}
 metadata:
@@ -68,26 +69,44 @@ spec:
               value: {{ .Values.metadata.logUrl | default "bucket" | quote }}
             {{- end }}
             {{- if eq $backend "postgres" }}
+            {{- with .Values.metadata.databaseUrl }}
             - name: GANTRY_DATABASE_URL
-              valueFrom:
-                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.databaseUrl }} }
+              value: {{ . | quote }}
+            {{- end }}
             - name: GANTRY_DATABASE_MAX_CONNECTIONS
               value: {{ .Values.metadata.databaseMaxConnections | quote }}
             {{- end }}
             {{- if eq $backend "tursoCloud" }}
             - name: GANTRY_TURSO_DATABASE_URL
               value: {{ .Values.metadata.tursoDatabaseUrl | quote }}
-            - name: GANTRY_TURSO_AUTH_TOKEN
-              valueFrom:
-                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.tursoAuthToken }} }
             {{- end }}
-            {{- if $secret.name }}
-            - name: GANTRY_BOOTSTRAP_TOKEN
-              valueFrom:
-                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.bootstrapToken }}, optional: true }
-            - name: GANTRY_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef: { name: {{ $secret.name }}, key: {{ $secret.keys.encryptionKey }}, optional: true }
+            {{- range $files }}
+            - name: {{ .env }}
+              value: /run/secrets/gantry/{{ .key }}
+            {{- end }}
+            {{- if and $secret.name $secret.keys.bootstrapToken .Values.bootstrapTokenExpires }}
+            - name: GANTRY_BOOTSTRAP_TOKEN_EXPIRES
+              value: {{ .Values.bootstrapTokenExpires | quote }}
+            {{- end }}
+            {{- with .Values.encryption.kmsKeys }}
+            - name: GANTRY_KMS_KEY
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.encryption.kmsEndpoint }}
+            - name: GANTRY_KMS_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.encryption.vault.address }}
+            - name: VAULT_ADDR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.encryption.vault.kubernetesRole }}
+            - name: GANTRY_VAULT_KUBERNETES_ROLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.encryption.vault.kubernetesMount }}
+            - name: GANTRY_VAULT_KUBERNETES_MOUNT
+              value: {{ . | quote }}
             {{- end }}
             {{- with .Values.defaultOrg }}
             - name: GANTRY_DEFAULT_ORG
@@ -135,6 +154,11 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            {{- if $files }}
+            - name: secrets
+              mountPath: /run/secrets/gantry
+              readOnly: true
+            {{- end }}
       volumes:
         {{- if not $embedded }}
         - name: data
@@ -142,6 +166,18 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if $files }}
+        # Mounted as files, not env, so rotated values reach Gantry without a restart.
+        - name: secrets
+          secret:
+            secretName: {{ $secret.name }}
+            defaultMode: 0440
+            items:
+              {{- range $files }}
+              - key: {{ .key }}
+                path: {{ .key }}
+              {{- end }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

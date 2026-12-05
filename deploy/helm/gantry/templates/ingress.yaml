@@ -27,7 +27,7 @@ spec:
       http:
         paths:
           {{- if $sharesHost }}
-          {{- range list "/v2" "/api" "/auth" "/npm" "/cargo" "/cloud" "/healthz" }}
+          {{- range list "/v2" "/api" "/auth" "/npm" "/cargo" "/cloud" "/setup" "/healthz" }}
           - path: {{ . }}
             pathType: Prefix
             backend:

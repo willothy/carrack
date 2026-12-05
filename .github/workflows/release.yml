@@ -238,7 +238,7 @@ jobs:
             --set secret.name=s --set metadata.tursoDatabaseUrl=libsql://db.turso.io > /dev/null
           helm template t "$chart" --set metadata.backend=postgres --set storage.url=s3://b --set secret.name=s \
             --set replicaCount=3 --set dashboard.enabled=true --set ingress.enabled=true \
-            --set 'ingress.hosts[0]=registry.example.com' > /dev/null
+            --set 'ingress.hosts[0]=registry.example.com' --set 'encryption.kmsKeys[0]=awskms:alias/gantry' > /dev/null
           helm package "$chart" --destination dist
       - name: Push to ghcr.io/${{ github.repository_owner }}/charts
         if: needs.prepare.outputs.publish == 'true'
