@@ -82,6 +82,18 @@ impl<'a> Route<'a> {
             | Route::Referrers(name, _) => name,
         }
     }
+
+    /// The route's path template, for metrics and traces.
+    pub fn template(&self) -> &'static str {
+        match self {
+            Route::Manifest(..) => "/v2/{name}/manifests/{reference}",
+            Route::Blob(..) => "/v2/{name}/blobs/{digest}",
+            Route::StartUpload(_) => "/v2/{name}/blobs/uploads/",
+            Route::Upload(..) => "/v2/{name}/blobs/uploads/{session}",
+            Route::Tags(_) => "/v2/{name}/tags/list",
+            Route::Referrers(..) => "/v2/{name}/referrers/{digest}",
+        }
+    }
 }
 
 /// Parses the path after `/v2/`. Names contain slashes, so the operation is

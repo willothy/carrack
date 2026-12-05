@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use gantry_core::Error;
@@ -59,6 +59,16 @@ impl OciError {
         Self::new(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied")
     }
 
+    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
+    pub fn uploads_busy() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UNAVAILABLE",
+            "too many uploads in progress on this server; retry shortly",
+        )
+    }
+
     pub fn unsupported() -> Self {
         Self::new(StatusCode::METHOD_NOT_ALLOWED, "UNSUPPORTED", "the operation is unsupported")
     }
@@ -85,6 +95,10 @@ impl From<Error> for OciError {
 impl IntoResponse for OciError {
     fn into_response(self) -> Response {
         let body = json!({ "errors": [{ "code": self.code, "message": self.message, "detail": null }] });
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
     }
 }

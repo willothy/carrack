@@ -275,9 +275,41 @@ impl Run<'_> {
         }
         let saved = meta.put_gc_run(&self.record).await;
         let released = meta.release_lease(GC_LEASE, &self.holder).await;
+        self.observe();
         saved?;
         released?;
         self.report.run = self.record;
         Ok(self.report)
+    }
+
+    /// Records the finished run in the `gantry_gc_*` metrics. Dry runs count
+    /// as runs but delete nothing.
+    fn observe(&self) {
+        let run = &self.record;
+        let (kind, status) = (run.kind.as_str(), run.status.as_str());
+        let mode = if run.dry_run { "dry_run" } else { "delete" };
+        metrics::counter!(
+            "gantry_gc_runs_total",
+            "kind" => kind, "trigger" => run.trigger.as_str(), "status" => status, "mode" => mode
+        )
+        .increment(1);
+        let finished = run.finished_at.unwrap_or(self.now);
+        let seconds = (finished - run.started_at).as_seconds_f64();
+        metrics::histogram!("gantry_gc_run_duration_seconds", "kind" => kind).record(seconds);
+        metrics::gauge!("gantry_gc_last_run_timestamp_seconds", "kind" => kind, "status" => status)
+            .set(finished.timestamp() as f64);
+        if run.dry_run {
+            return;
+        }
+        let stats = &run.stats;
+        for (object, count) in [
+            ("versions", stats.versions_deleted),
+            ("blobs", stats.blobs_deleted),
+            ("orphans", stats.orphans_deleted),
+            ("uploads", stats.uploads_deleted),
+        ] {
+            metrics::counter!("gantry_gc_deleted_total", "kind" => kind, "object" => object).increment(count);
+        }
+        metrics::counter!("gantry_gc_freed_bytes_total", "kind" => kind).increment(stats.bytes_freed);
     }
 }

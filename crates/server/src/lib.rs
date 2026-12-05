@@ -1,15 +1,20 @@
 pub mod api;
 mod auth;
 pub mod cloud;
+pub mod health;
 pub mod keys;
+pub mod limits;
+pub mod observability;
 pub mod setup;
+mod surface;
 
 use std::sync::Arc;
 
 use axum::{
     Router,
-    extract::Request,
-    http::{HeaderValue, Method, header},
+    extract::{DefaultBodyLimit, MatchedPath, Request},
+    http::{HeaderMap, HeaderValue, Method, header},
+    middleware,
     routing::get,
 };
 use gantry_core::{
@@ -18,10 +23,12 @@ use gantry_core::{
     gc::{Collector, GcConfig},
 };
 use gantry_oidc::Oidc;
+use opentelemetry::{propagation::Extractor, trace::TraceContextExt};
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     trace::TraceLayer,
 };
+use tracing_opentelemetry::OpenTelemetrySpanExt;
 use url::Url;
 
 pub use gantry_core::encryption::EncryptionKey;
@@ -38,6 +45,10 @@ pub struct Settings {
     pub gc: GcConfig,
     /// Sign-in through Gantry Cloud for every org, instead of per-org SSO.
     pub cloud: Option<Arc<cloud::CloudMode>>,
+    /// Body limits, timeouts, and rate limits for every route.
+    pub limits: limits::Limits,
+    /// Set when shutdown starts, failing `/readyz`.
+    pub draining: health::Draining,
 }
 
 impl Settings {
@@ -56,6 +67,9 @@ pub fn app(gantry: Arc<Gantry>) -> Router {
 pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     let formats: Vec<Box<dyn Format>> =
         vec![Box::new(gantry_oci::Oci), Box::new(gantry_npm::Npm), Box::new(gantry_cargo::Cargo)];
+    let health =
+        health::Health { gantry: gantry.clone(), cloud: settings.cloud.clone(), draining: settings.draining.clone() };
+    let limiter = Arc::new(limits::Limiter::new(gantry.clone(), settings.limits.clone()));
     let state = api::ApiState {
         gantry: gantry.clone(),
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
@@ -66,7 +80,8 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     let mut control = api::router(state.clone())
         .merge(auth::router(state.clone()))
         .merge(setup::router(state.clone()))
-        .route("/cloud/challenge", get(cloud::challenge).with_state(state.clone()));
+        .route("/cloud/challenge", get(cloud::challenge).with_state(state.clone()))
+        .layer(DefaultBodyLimit::max(state.settings.limits.api_body));
     if !state.settings.dashboard_origins.is_empty() || state.settings.cloud.is_some() {
         let settings = state.settings.clone();
         let allowed = AllowOrigin::predicate(move |origin: &HeaderValue, _| {
@@ -84,12 +99,53 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
                 .max_age(std::time::Duration::from_secs(600)),
         );
     }
-    let mut router = Router::new().route("/healthz", get(|| async { "ok" })).merge(control);
+    let mut router = health::routes(health).merge(control);
     for format in formats {
         router = router.merge(format.router(gantry.clone()));
     }
-    // Spans name the path only: SSO callbacks carry one-time codes in the query.
-    router.layer(TraceLayer::new_for_http().make_span_with(
-        |request: &Request| tracing::debug_span!("request", method = %request.method(), path = request.uri().path()),
-    ))
+    router
+        .layer(middleware::from_fn_with_state(limiter, limits::enforce))
+        .layer(middleware::from_fn(observability::track))
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
+}
+
+/// The span every request runs in, continuing the caller's trace from a W3C
+/// `traceparent` header. With tracing on, its `trace_id` is in every log line
+/// the request writes. It names the path only: SSO callbacks carry one-time
+/// codes in the query. [`observability::track`] records the route a format
+/// matched and the status.
+fn request_span(request: &Request) -> tracing::Span {
+    let route = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+    let span = tracing::info_span!(
+        "request",
+        otel.name = format!("{} {}", request.method(), route.unwrap_or("unmatched")),
+        otel.kind = "server",
+        method = %request.method(),
+        path = request.uri().path(),
+        http.route = route,
+        http.response.status_code = tracing::field::Empty,
+        trace_id = tracing::field::Empty,
+    );
+    let parent =
+        opentelemetry::global::get_text_map_propagator(|propagator| propagator.extract(&Headers(request.headers())));
+    let _ = span.set_parent(parent);
+    let context = span.context();
+    let trace = context.span().span_context().clone();
+    if trace.is_valid() {
+        span.record("trace_id", trace.trace_id().to_string());
+    }
+    span
+}
+
+/// Reads W3C trace context from request headers.
+struct Headers<'a>(&'a HeaderMap);
+
+impl Extractor for Headers<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(|value| value.to_str().ok())
+    }
+
+    fn keys(&self) -> Vec<&str> {
+        self.0.keys().map(|name| name.as_str()).collect()
+    }
 }

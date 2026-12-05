@@ -54,9 +54,6 @@ const ABBREVIATED_FIELDS: &[&str] = &[
     "hasInstallScript",
 ];
 
-/// Publishes carry base64 tarballs, so documents may be large.
-const BODY_LIMIT: usize = 256 * 1024 * 1024;
-
 /// How long an edit may hold its package's lease if its process dies
 /// mid-edit; a finished edit releases it at once.
 const EDIT_LEASE: TimeDelta = TimeDelta::seconds(60);
@@ -251,9 +248,10 @@ impl Handler<'_> {
     /// unpublish send back the document they read, edited, against the
     /// revision in the path or the document's `_rev`.
     pub(crate) async fn put_packument(&self, name: &str, rev: Option<&str>, body: Body) -> Result<Response> {
-        let bytes = to_bytes(body, BODY_LIMIT)
-            .await
-            .map_err(|_| NpmError::new(StatusCode::PAYLOAD_TOO_LARGE, "package document exceeds 256 MiB"))?;
+        let limit = self.gantry.body_limits.npm_document;
+        let bytes = to_bytes(body, limit).await.map_err(|_| {
+            NpmError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("package document exceeds {} MiB", limit >> 20))
+        })?;
         let doc: Value = serde_json::from_slice(&bytes)
             .map_err(|err| NpmError::invalid(format!("package document is not JSON: {err}")))?;
         if doc.get("_attachments").and_then(Value::as_object).is_some_and(|a| !a.is_empty()) {

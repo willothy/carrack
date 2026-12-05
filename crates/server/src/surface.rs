@@ -1,0 +1,73 @@
+//! Which part of the server a request is for, by its path: the `format`
+//! label of HTTP metrics and the error shape of a rejection.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Surface {
+    Oci,
+    Npm,
+    Cargo,
+    Api,
+    Auth,
+    Setup,
+    Cloud,
+    Health,
+    Other,
+}
+
+impl Surface {
+    pub fn of(path: &str) -> Self {
+        match path.trim_start_matches('/').split('/').next().unwrap_or_default() {
+            "v2" => Self::Oci,
+            "npm" => Self::Npm,
+            "cargo" => Self::Cargo,
+            "api" => Self::Api,
+            "auth" => Self::Auth,
+            "setup" => Self::Setup,
+            "cloud" => Self::Cloud,
+            "healthz" | "readyz" => Self::Health,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Oci => "oci",
+            Self::Npm => "npm",
+            Self::Cargo => "cargo",
+            Self::Api => "api",
+            Self::Auth => "auth",
+            Self::Setup => "setup",
+            Self::Cloud => "cloud",
+            Self::Health => "health",
+            Self::Other => "other",
+        }
+    }
+
+    /// The registry formats, whose clients stream content in request bodies.
+    pub fn is_format(self) -> bool {
+        matches!(self, Self::Oci | Self::Npm | Self::Cargo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Surface;
+
+    #[test]
+    fn paths() {
+        for (path, surface) in [
+            ("/v2/", Surface::Oci),
+            ("/v2", Surface::Oci),
+            ("/v2/acme/containers/app/blobs/uploads/", Surface::Oci),
+            ("/npm/acme/js/left-pad", Surface::Npm),
+            ("/cargo/acme/crates/api/v1/crates/new", Surface::Cargo),
+            ("/api/v1/orgs", Surface::Api),
+            ("/auth/token", Surface::Auth),
+            ("/readyz", Surface::Health),
+            ("/v2x", Surface::Other),
+            ("/", Surface::Other),
+        ] {
+            assert_eq!(Surface::of(path), surface, "{path}");
+        }
+    }
+}
