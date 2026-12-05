@@ -1,14 +1,14 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, and cargo registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, and LuaRocks registries with fine-grained tokens and a tamper-evident audit log.
 
-Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
-with the real npm and cargo CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, and LuaRocks registries work
+with the real npm, cargo, and luarocks CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, or luarocks.org, and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -99,6 +99,20 @@ cargo yank --registry acme my-crate --version 0.1.0
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
 
+### LuaRocks
+
+Create a registry with `"format": "luarocks"` (for example `rocks`). It is a rocks server at
+`https://registry.example.com/luarocks/acme/rocks`, and `luarocks upload` takes a Carrack token as its API key:
+
+```sh
+luarocks upload --server=https://registry.example.com/luarocks/acme/rocks --api-key=$CARRACK_TOKEN my-rock-1.0-1.rockspec
+luarocks install --server=https://token:$CARRACK_TOKEN@registry.example.com/luarocks/acme/rocks my-rock
+```
+
+LuaRocks sends no token header when it downloads, so a private registry takes the token in the server URL. Binary
+rocks are added with a plain `PUT`, revisions are immutable, and `manifest-5.1` through `manifest-5.4` list only the
+rocks that Lua version can use. See [docs/formats/luarocks.md](docs/formats/luarocks.md).
+
 ### Pull-through caches
 
 A registry with an `upstream` is a read-only cache of another registry: clients read from Carrack, Carrack fetches
@@ -112,11 +126,14 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
       "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+api '{"slug": "luarocks-org", "format": "luarocks", "upstream": {"url": "https://luarocks.org"}}'
 ```
 
 - `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
   `acme/hub/bitnami/redis` is `bitnami/redis`). Any OCI registry works as an upstream (GHCR, ECR, Quay).
 - npm: `registry=https://registry.example.com/npm/acme/npmjs/` in `.npmrc`, as for any Carrack npm registry.
+- LuaRocks: list `https://registry.example.com/luarocks/acme/luarocks-org` in `rocks_servers` after your own
+  registries ([docs/formats/luarocks.md](docs/formats/luarocks.md#pull-through-cache-of-luarocksorg)).
 - cargo: replace crates.io in `~/.cargo/config.toml` (with the `cargo:token` credential provider above, and the
   token in `CARGO_REGISTRIES_CRATES_IO_PROXY_TOKEN` or `cargo login --registry crates-io-proxy`):
 
@@ -463,9 +480,9 @@ dashboard and alert rules are in [deploy/observability](deploy/observability).
 
 ### Serving downloads from the bucket
 
-By default every blob, tarball, and `.crate` streams through Carrack. With `CARRACK_STORAGE_REDIRECTS=on`, Carrack
+By default every blob, tarball, `.crate`, and rock streams through Carrack. With `CARRACK_STORAGE_REDIRECTS=on`, Carrack
 checks the request as usual and then answers with a 307 to a presigned URL for that one object, valid for
-`CARRACK_STORAGE_REDIRECT_TTL`; docker, npm, and cargo follow it and fetch the bytes from the bucket. HEAD requests,
+`CARRACK_STORAGE_REDIRECT_TTL` (a 302 for LuaRocks, which follows no other); docker, npm, cargo, and luarocks follow it and fetch the bytes from the bucket. HEAD requests,
 ranged requests, manifests, packuments, and index files are still served by Carrack, and a pull-through cache streams
 an object until it has cached and verified it. Put a CDN in front with `CARRACK_STORAGE_PUBLIC_BASE_URL`: it must
 forward the path and query to the bucket with the bucket's `Host`. The bucket endpoint needs a host name of its
@@ -517,6 +534,7 @@ cargo test --workspace
 cargo build -p carrack-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p carrack-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p carrack-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
+cargo build -p carrack-server && scripts/luarocks-e2e.sh      # needs docker, jq, unzip, the internet; port 5381
 cargo build -p carrack-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, carrack on 5089
 cargo build -p carrack-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 cargo build -p carrack-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
