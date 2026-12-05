@@ -99,6 +99,7 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         client_ip: options.client_ip,
         key_rotation: chrono::TimeDelta::days(30),
         signup_allowlist: options.signup_allowlist,
+        webauthn_rp_id: None,
     };
     let cloud = Cloud::connect(&schema.url(), 4, config).await.unwrap();
     let app = cloud.router().into_make_service_with_connect_info::<SocketAddr>();

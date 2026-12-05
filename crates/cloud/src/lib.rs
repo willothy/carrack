@@ -15,6 +15,7 @@
 //! Authorization stays on the registry servers: the cloud only says who the
 //! user is. Every mutation is audited in one hash chain.
 
+mod account;
 mod accounts;
 mod api;
 mod audit;
@@ -29,6 +30,7 @@ mod mail;
 mod oauth;
 mod pages;
 mod reseal;
+mod two_factor;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -75,6 +77,9 @@ pub struct Cloud {
     /// Everything else outbound (GitHub, registration callbacks, health
     /// checks), through the outbound policy, following no redirects.
     pub(crate) http: gantry_outbound::Client,
+    /// Passkeys and security keys, for the relying party
+    /// `Config::webauthn_rp_id`; `None` when the public URL cannot be one.
+    pub(crate) webauthn: Option<webauthn_rs::Webauthn>,
 }
 
 impl Cloud {
@@ -88,7 +93,9 @@ impl Cloud {
     /// The cloud on a database [`connect_database`] opened.
     pub async fn open(db: PgPool, config: Config) -> anyhow::Result<Arc<Self>> {
         let http = config.outbound.client(reqwest::Client::builder().timeout(Duration::from_secs(10)), false);
+        let webauthn = webauthn(&config);
         let cloud = Arc::new(Self {
+            webauthn,
             db,
             issuer: config.public_url.as_str().trim_end_matches('/').to_owned(),
             oidc: Oidc::new(&config.outbound),
@@ -167,6 +174,7 @@ impl Cloud {
             .merge(cross_origin)
             .merge(oauth::router())
             .merge(login::router())
+            .merge(account::router())
             .with_state(self.clone())
             .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
                 tracing::debug_span!("request", method = %request.method(), path = request.uri().path())
@@ -186,6 +194,21 @@ async fn readyz(State(cloud): State<Arc<Cloud>>) -> (StatusCode, &'static str) {
         Err(_) => {
             tracing::warn!("readiness check timed out: database");
             (StatusCode::SERVICE_UNAVAILABLE, "database unavailable")
+        }
+    }
+}
+
+/// The WebAuthn relying party: `Config::webauthn_rp_id` (the public URL's
+/// host by default) at the public URL's origin.
+fn webauthn(config: &Config) -> Option<webauthn_rs::Webauthn> {
+    let rp_id = config.webauthn_rp_id.clone().or_else(|| config.public_url.domain().map(str::to_owned))?;
+    let built = webauthn_rs::WebauthnBuilder::new(&rp_id, &config.public_url)
+        .and_then(|builder| builder.rp_name("Gantry").build());
+    match built {
+        Ok(webauthn) => Some(webauthn),
+        Err(err) => {
+            tracing::warn!(rp_id, error = %err, "passkeys are off: the relying party id does not fit the public URL");
+            None
         }
     }
 }

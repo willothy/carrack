@@ -3,7 +3,8 @@
 //! (a path on the cloud, usually `/oauth/authorize?...`).
 
 mod email;
-mod github;
+pub mod github;
+pub mod second_factor;
 mod upstream;
 
 use std::sync::Arc;
@@ -45,6 +46,9 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/login/sso/callback", get(upstream::callback))
         .route("/login/email", post(email::send))
         .route("/login/email/verify", get(email::confirm).post(email::verify))
+        .route("/login/two-factor", get(second_factor::page).post(second_factor::verify))
+        .route("/login/two-factor/passkey/start", post(second_factor::passkey_start))
+        .route("/login/two-factor/passkey/finish", post(second_factor::passkey_finish))
 }
 
 /// Only paths on the cloud itself, so a sign-in link cannot send people
@@ -115,12 +119,20 @@ pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<Logi
     }))
 }
 
-/// Opens the session and goes back to where the sign-in started.
+/// Opens the session and goes back to where the sign-in started, through
+/// the second factor when the account has one and did not sign in with
+/// company SSO.
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    let company = verified.company_id.is_some();
     match accounts::sign_in(cloud, origin, verified).await {
         Ok((user, cookie)) => {
             tracing::info!(user = user.id, "signed in to the cloud");
-            let mut response = Redirect::to(return_to).into_response();
+            let second = match cloud.db.acquire().await {
+                Ok(mut conn) => !company && matches!(crate::two_factor::enabled(&mut conn, &user.id).await, Ok(true)),
+                Err(_) => true,
+            };
+            let next = if second { second_factor::challenge_url(return_to) } else { return_to.to_owned() };
+            let mut response = Redirect::to(&next).into_response();
             response.headers_mut().insert(header::SET_COOKIE, accounts::set_cookie(cloud, &cookie));
             response
         }
@@ -271,7 +283,7 @@ async fn logout(State(cloud): State<Arc<Cloud>>, origin: Origin, headers: Header
     if !accounts::same_site(&cloud, &headers) {
         return pages::error(StatusCode::FORBIDDEN, "Sign out from the Gantry Cloud page.");
     }
-    if let Ok(Some(session)) = accounts::session(&cloud, &headers).await
+    if let Ok(Some(session)) = accounts::pending_session(&cloud, &headers).await
         && let Err(err) = accounts::end_session(&cloud, &session, &origin).await
     {
         return failure(err);

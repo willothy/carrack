@@ -40,6 +40,10 @@ pub struct Config {
     /// domains (`@example.com`). Empty, anyone may. Existing users always
     /// sign in.
     pub signup_allowlist: Vec<String>,
+    /// The WebAuthn relying party id passkeys are bound to: the public URL's
+    /// host (the default) or a domain it is under. Changing it orphans every
+    /// registered passkey.
+    pub webauthn_rp_id: Option<String>,
 }
 
 pub struct GitHub {

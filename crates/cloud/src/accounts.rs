@@ -103,6 +103,13 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                     .await
                     .map_err(db_err)?;
             let user = match by_email {
+                Some(user) if unlinked(&mut tx, &user.id, &verified.provider).await? => {
+                    return Err(Error::forbidden(format!(
+                        "Signing in with {} is turned off for this account. Sign in another way, then link it again \
+                         from your account settings.",
+                        provider_name(&verified.provider)
+                    )));
+                }
                 Some(user) => user,
                 None if !cloud.config.may_sign_up(&email) => {
                     return Err(Error::Forbidden(format!(
@@ -163,7 +170,8 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
     .map_err(db_err)?;
     let session = credentials::issue(SESSION_PREFIX);
     sqlx::query(
-        "INSERT INTO sessions (id, secret_hash, user_id, company_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO sessions (id, secret_hash, user_id, company_id, created_at, expires_at, method, ip, user_agent, \
+         last_seen_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $5)",
     )
     .bind(&session.id)
     .bind(&session.secret_hash)
@@ -171,6 +179,9 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
     .bind(&verified.company_id)
     .bind(now)
     .bind(now + SESSION_TTL)
+    .bind(&verified.provider)
+    .bind(&origin.ip)
+    .bind(&origin.user_agent)
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -187,6 +198,37 @@ pub struct Session {
     pub user: User,
     /// The company whose SSO it signed in through.
     pub company_id: Option<String>,
+    /// The provider it signed in with (`github`, `email`, `company:<id>`, ...).
+    pub method: Option<String>,
+    /// The second factor it passed.
+    pub second_factor: Option<String>,
+    /// The account has two-factor authentication, the session signed in
+    /// without company SSO, and it has not passed a second factor yet: it
+    /// may only do that, or sign out.
+    pub needs_second_factor: bool,
+}
+
+impl Session {
+    /// The authentication methods for ID tokens' `amr`: how it signed in
+    /// (`github`, `google`, `email`, or `sso` for company SSO), plus `mfa`
+    /// and `otp` (authenticator app or recovery code) or `hwk` (passkey or
+    /// security key) when it passed a second factor.
+    pub fn amr(&self) -> Vec<&'static str> {
+        let mut amr = vec![match self.method.as_deref() {
+            _ if self.company_id.is_some() => "sso",
+            Some("github") => "github",
+            Some("google") => "google",
+            Some("email") => "email",
+            Some(method) if method.starts_with("company:") => "sso",
+            _ => "unknown",
+        }];
+        match self.second_factor.as_deref() {
+            Some(crate::two_factor::WEBAUTHN) => amr.extend(["mfa", "hwk"]),
+            Some(_) => amr.extend(["mfa", "otp"]),
+            None => {}
+        }
+        amr
+    }
 }
 
 pub fn cookie_value(headers: &HeaderMap) -> Option<&str> {
@@ -199,22 +241,114 @@ pub fn cookie_value(headers: &HeaderMap) -> Option<&str> {
         .find_map(|(name, value)| (name == SESSION_COOKIE).then_some(value))
 }
 
+/// The browser's signed-in session. One still owing its second factor is
+/// not signed in: see [`pending_session`].
 pub async fn session(cloud: &Cloud, headers: &HeaderMap) -> Result<Option<Session>> {
+    Ok(pending_session(cloud, headers).await?.filter(|session| !session.needs_second_factor))
+}
+
+/// The browser's session, including one that still owes its second factor.
+pub async fn pending_session(cloud: &Cloud, headers: &HeaderMap) -> Result<Option<Session>> {
     let Some((id, secret)) = cookie_value(headers).and_then(|v| credentials::parse(SESSION_PREFIX, v)) else {
         return Ok(None);
     };
-    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT secret_hash, company_id, user_id FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
+    type Row = (String, Option<String>, String, Option<String>, Option<String>, Option<DateTime<Utc>>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT secret_hash, company_id, user_id, method, second_factor, last_seen_at FROM sessions \
+         WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
     )
     .bind(id)
     .fetch_optional(&cloud.db)
     .await
     .map_err(db_err)?;
-    let Some((_, company_id, user_id)) = row.filter(|(hash, ..)| credentials::matches(secret, hash)) else {
+    let Some((_, company_id, user_id, method, second_factor, last_seen_at)) =
+        row.filter(|(hash, ..)| credentials::matches(secret, hash))
+    else {
         return Ok(None);
     };
     let Some(user) = user(cloud, &user_id).await? else { return Ok(None) };
-    Ok(Some(Session { id: id.to_owned(), user, company_id }))
+    let needs_second_factor = company_id.is_none()
+        && second_factor.is_none()
+        && crate::two_factor::enabled(&mut *cloud.db.acquire().await.map_err(db_err)?, &user.id).await?;
+    if last_seen_at.is_none_or(|at| Utc::now() - at > Duration::minutes(1)) {
+        sqlx::query("UPDATE sessions SET last_seen_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&cloud.db)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(Some(Session { id: id.to_owned(), user, company_id, method, second_factor, needs_second_factor }))
+}
+
+/// Whether the person unlinked `provider` from their account.
+async fn unlinked(conn: &mut PgConnection, user_id: &str, provider: &str) -> Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM unlinked_providers WHERE user_id = $1 AND provider = $2)")
+        .bind(user_id)
+        .bind(provider)
+        .fetch_one(conn)
+        .await
+        .map_err(db_err)
+}
+
+pub fn provider_name(provider: &str) -> &str {
+    match provider {
+        "github" => "GitHub",
+        "google" => "Google",
+        "email" => "an email link",
+        _ => "company SSO",
+    }
+}
+
+/// Links an identity to the signed-in user from the account settings (the
+/// user asked for it, so a different email is fine), and lets its provider
+/// link by email again. Refuses an identity another account has.
+pub async fn link(cloud: &Cloud, origin: &Origin, session: &Session, verified: &Verified) -> Result<()> {
+    let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT user_id FROM identities WHERE provider = $1 AND subject = $2")
+            .bind(&verified.provider)
+            .bind(&verified.subject)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    match owner {
+        Some(owner) if owner == session.user.id => {}
+        Some(_) => {
+            return Err(Error::forbidden(format!(
+                "That {} account is linked to another Gantry account. Unlink it there first.",
+                provider_name(&verified.provider)
+            )));
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ($1, $2, $3, $4, now())",
+            )
+            .bind(&verified.provider)
+            .bind(&verified.subject)
+            .bind(&session.user.id)
+            .bind(verified.email.to_ascii_lowercase())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            let details =
+                json!({ "provider": verified.provider, "subject": verified.subject, "email": verified.email });
+            let record = audit::record(
+                session.user.actor(Some(&session.id)),
+                origin,
+                "identity.link",
+                &session.user.id,
+                details,
+            );
+            audit::append(&mut tx, &record).await?;
+        }
+    }
+    sqlx::query("DELETE FROM unlinked_providers WHERE user_id = $1 AND provider = $2")
+        .bind(&session.user.id)
+        .bind(&verified.provider)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)
 }
 
 pub async fn end_session(cloud: &Cloud, session: &Session, origin: &Origin) -> Result<()> {
@@ -275,19 +409,23 @@ pub struct ApiToken {
     pub user: User,
     pub scope: Vec<String>,
     pub companies: Vec<String>,
+    /// The browser session it was issued to.
+    pub session_id: Option<String>,
 }
 
 pub async fn api_token(cloud: &Cloud, value: &str) -> Result<Option<ApiToken>> {
     let Some((id, secret)) = credentials::parse(TOKEN_PREFIX, value) else { return Ok(None) };
-    let row: Option<(String, String, String, Json<Vec<String>>)> = sqlx::query_as(
-        "SELECT secret_hash, user_id, scope, companies FROM api_tokens \
+    type Row = (String, String, String, Json<Vec<String>>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT secret_hash, user_id, scope, companies, session_id FROM api_tokens \
          WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
     )
     .bind(id)
     .fetch_optional(&cloud.db)
     .await
     .map_err(db_err)?;
-    let Some((_, user_id, scope, companies)) = row.filter(|(hash, ..)| credentials::matches(secret, hash)) else {
+    let Some((_, user_id, scope, companies, session_id)) = row.filter(|(hash, ..)| credentials::matches(secret, hash))
+    else {
         return Ok(None);
     };
     sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
@@ -301,6 +439,7 @@ pub async fn api_token(cloud: &Cloud, value: &str) -> Result<Option<ApiToken>> {
         user,
         scope: scope.split(' ').map(str::to_owned).collect(),
         companies: companies.0,
+        session_id,
     }))
 }
 
@@ -314,6 +453,9 @@ pub struct Caller {
     pub user: User,
     /// The session or token id.
     pub credential: String,
+    /// The browser session behind the call: the cookie's, or the one the
+    /// token was issued to.
+    pub session: Option<String>,
     pub origin: Origin,
 }
 
@@ -333,7 +475,7 @@ impl FromRequestParts<Arc<Cloud>> for Caller {
             if !token.scope.iter().any(|s| s == "cloud") {
                 return Err(Error::forbidden("this token is not for the cloud API (it lacks the cloud scope)").into());
             }
-            return Ok(Self { user: token.user, credential: token.id, origin });
+            return Ok(Self { user: token.user, credential: token.id, session: token.session_id, origin });
         }
         // Cookies ride along on cross-site requests, so writes with one must
         // come from the cloud's own pages or a known dashboard.
@@ -341,7 +483,7 @@ impl FromRequestParts<Arc<Cloud>> for Caller {
             return Err(Error::forbidden("cross-site requests need a bearer token").into());
         }
         let session = session(cloud, &parts.headers).await?.ok_or(Error::Unauthenticated)?;
-        Ok(Self { user: session.user, credential: session.id, origin })
+        Ok(Self { user: session.user, session: Some(session.id.clone()), credential: session.id, origin })
     }
 }
 
