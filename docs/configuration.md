@@ -117,6 +117,9 @@ rotate each kind.
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `url` | `GANTRY_STORAGE_URL` |  | Where blobs live: s3://bucket/prefix, gs://bucket/prefix, az://container/prefix, file:///path, or memory://. Defaults to <data-dir>/objects on local disk. Cloud credentials come from the usual AWS_*, GOOGLE_*, or AZURE_* variables, or the platform's workload identity (see docs/secrets.md). |
+| `redirects` | `GANTRY_STORAGE_REDIRECTS` | `off` | Answer blob downloads (OCI blob GETs, npm tarballs, .crate files) with a redirect to a presigned URL, so clients fetch the bytes from the bucket rather than through Gantry. Needs a store that presigns URLs (s3://, gs://, az://). |
+| `redirect_ttl` | `GANTRY_STORAGE_REDIRECT_TTL` | `5m` | How long a presigned download URL stays valid, from 1s to 7d. |
+| `public_base_url` | `GANTRY_STORAGE_PUBLIC_BASE_URL` |  | A CDN in front of the bucket: presigned URLs get its scheme, host, and port, and its path before the object's. The CDN must forward the path and query to the bucket with the bucket's own Host. |
 
 ### `[metadata]`
 

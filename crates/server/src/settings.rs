@@ -6,7 +6,7 @@ use chrono::TimeDelta;
 use gantry_config::{Secret, SecretRef, keyring::KeyringConfig};
 use gantry_core::gc::GcConfig;
 
-use crate::cli::ServeArgs;
+use crate::cli::{Redirects, ServeArgs};
 
 /// The secrets the settings name, read and (for files) watched.
 pub struct Secrets {
@@ -36,9 +36,34 @@ pub fn gc(args: &ServeArgs) -> anyhow::Result<GcConfig> {
     Ok(gc)
 }
 
+/// How long presigned download URLs live, when GANTRY_STORAGE_REDIRECTS is
+/// on. Whether the store can presign is known only once it is opened.
+pub fn redirect_ttl(args: &ServeArgs) -> anyhow::Result<Option<std::time::Duration>> {
+    if args.storage_redirects == Redirects::Off {
+        if args.storage_public_base_url.is_some() {
+            bail!("GANTRY_STORAGE_PUBLIC_BASE_URL needs GANTRY_STORAGE_REDIRECTS=on");
+        }
+        return Ok(None);
+    }
+    if let Some(url) = &args.storage_public_base_url
+        && (!matches!(url.scheme(), "http" | "https") || url.query().is_some())
+    {
+        bail!("GANTRY_STORAGE_PUBLIC_BASE_URL must be an http(s) URL without a query");
+    }
+    let ttl = args
+        .storage_redirect_ttl
+        .0
+        .to_std()
+        .ok()
+        .filter(|ttl| (1..=7 * 86_400).contains(&ttl.as_secs()))
+        .context("GANTRY_STORAGE_REDIRECT_TTL must be between 1s and 7d")?;
+    Ok(Some(ttl))
+}
+
 /// Refuses combinations that cannot work, then reads every secret.
 pub fn check(args: &ServeArgs) -> anyhow::Result<Secrets> {
     gc(args)?;
+    redirect_ttl(args)?;
     if args.session_key_rotation.0 < TimeDelta::minutes(5) {
         bail!("GANTRY_SESSION_KEY_ROTATION must be at least 5m");
     }

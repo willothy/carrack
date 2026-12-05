@@ -33,7 +33,9 @@ impl Handler<'_> {
         self.serve_blob(digest, link.size as u64, head).await
     }
 
-    /// Serves a blob this repository links, honoring a `Range` header.
+    /// Serves a blob this repository links, honoring a `Range` header. A
+    /// whole-blob GET is redirected to a presigned URL when the store
+    /// presigns downloads; `HEAD` and ranges are always answered here.
     pub(crate) async fn serve_blob(&self, digest: &Digest, size: u64, head: bool) -> Result<Response> {
         let response = Response::builder()
             .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -41,6 +43,17 @@ impl Handler<'_> {
             .header("docker-content-digest", digest.as_str());
         if head {
             return Ok(response.header(header::CONTENT_LENGTH, size).body(Body::empty()).expect("valid response"));
+        }
+        if !self.headers.contains_key(header::RANGE)
+            && let Some(url) = self.gantry.blobs.download_url(digest).await
+        {
+            return Ok(Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(header::LOCATION, url.as_str())
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("docker-content-digest", digest.as_str())
+                .body(Body::empty())
+                .expect("valid response"));
         }
         let range = self.headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, size));
         let read = self.gantry.blobs.get(digest, range.clone()).await.map_err(|err| match err {

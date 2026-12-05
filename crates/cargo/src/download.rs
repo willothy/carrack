@@ -4,7 +4,7 @@ use axum::{
     http::{StatusCode, header},
     response::Response,
 };
-use gantry_core::auth::Action;
+use gantry_core::{Digest, auth::Action};
 
 use crate::{
     CargoError, Result,
@@ -24,7 +24,21 @@ pub async fn download(access: Access, Path(path): Path<CrateVersion>) -> Result<
     let digest = version
         .digest
         .ok_or_else(|| CargoError::not_found(format!("the .crate file of `{}@{}`", package.name, version.version)))?;
-    let read = access.gantry.blobs.get(&digest, None).await?;
+    serve(&access, &digest).await
+}
+
+/// Redirects to a presigned URL when the store presigns downloads, and
+/// otherwise streams the `.crate` file. The caller has authorized the read.
+pub(crate) async fn serve(access: &Access, digest: &Digest) -> Result<Response> {
+    if let Some(url) = access.gantry.blobs.download_url(digest).await {
+        return Ok(Response::builder()
+            .status(StatusCode::TEMPORARY_REDIRECT)
+            .header(header::LOCATION, url.as_str())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::empty())
+            .expect("valid response"));
+    }
+    let read = access.gantry.blobs.get(digest, None).await?;
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/gzip")

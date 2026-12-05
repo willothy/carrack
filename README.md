@@ -253,6 +253,17 @@ with secrets redacted.
 - [docs/secrets.md](docs/secrets.md): keyless bucket access per cloud, envelope encryption with AWS KMS or Vault
   transit, and a rotation runbook for each kind of secret.
 
+### Serving downloads from the bucket
+
+By default every blob, tarball, and `.crate` streams through Gantry. With `GANTRY_STORAGE_REDIRECTS=on`, Gantry
+checks the request as usual and then answers with a 307 to a presigned URL for that one object, valid for
+`GANTRY_STORAGE_REDIRECT_TTL`; docker, npm, and cargo follow it and fetch the bytes from the bucket. HEAD requests,
+ranged requests, manifests, packuments, and index files are still served by Gantry, and a pull-through cache streams
+an object until it has cached and verified it. Put a CDN in front with `GANTRY_STORAGE_PUBLIC_BASE_URL`: it must
+forward the path and query to the bucket with the bucket's `Host`. The bucket endpoint needs a host name of its
+own (not Gantry's), or clients send their registry token along with the signature and the bucket refuses both. See
+[Redirect downloads](docs/architecture.md#redirect-downloads).
+
 ### Where metadata lives
 
 Out of the box the package index is an embedded Turso database in `GANTRY_DATA_DIR`: back that volume up, or
@@ -306,6 +317,8 @@ export AWS_ENDPOINT=http://127.0.0.1:9121 AWS_ALLOW_HTTP=true AWS_REGION=us-east
 GANTRY_TEST_S3_URL=s3://gantry-test cargo test -p gantry-meta-tests --test turso_s3 --test bucket_log
 GANTRY_TEST_BUCKET_LOG=1 cargo test -p gantry-server     # HTTP tests on a bucket-logged store
 GANTRY_STORAGE_URL=s3://gantry-test/e2e scripts/meta-log-e2e.sh
+GANTRY_STORAGE_URL=s3://gantry-test/redirects scripts/redirect-e2e.sh   # ports 5161-5163
+GANTRY_STORAGE_URL=s3://gantry-test/conformance GANTRY_STORAGE_REDIRECTS=on scripts/oci-conformance.sh
 
 GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/oci-conformance.sh
 ```

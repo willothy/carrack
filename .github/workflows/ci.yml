@@ -91,6 +91,41 @@ jobs:
       - run: cargo build -p gantry-server -p gantry-cloud
       - run: scripts/cloud-e2e.sh
 
+  # Downloads redirected to presigned URLs on MinIO: the real clients fetch
+  # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
+  # suite passes with redirects on.
+  redirects:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ENDPOINT: http://127.0.0.1:9121
+      AWS_ALLOW_HTTP: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: gantry
+      AWS_SECRET_ACCESS_KEY: gantrygantry
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9121:9000 -e MINIO_ROOT_USER=gantry -e MINIO_ROOT_PASSWORD=gantrygantry \
+            cgr.dev/chainguard/minio:latest server /tmp/data
+          for _ in $(seq 60); do curl -sf http://127.0.0.1:9121/minio/health/live && break; sleep 1; done
+          curl -sf --aws-sigv4 aws:amz:us-east-1:s3 --user gantry:gantrygantry -X PUT http://127.0.0.1:9121/gantry-test
+      - run: cargo build -p gantry-server
+      - name: Pull, install, and build through redirects (docker, npm, cargo)
+        run: scripts/redirect-e2e.sh
+        env:
+          GANTRY_STORAGE_URL: s3://gantry-test/e2e
+      - name: OCI conformance with redirects
+        run: scripts/oci-conformance.sh
+        env:
+          GANTRY_STORAGE_URL: s3://gantry-test/conformance
+          GANTRY_STORAGE_REDIRECTS: "on"
+
   oci-conformance:
     runs-on: ubuntu-latest
     strategy:

@@ -80,7 +80,10 @@ pub async fn open(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &str))
                         if bucket.prefix.is_empty() { "meta".to_owned() } else { format!("{}/meta", bucket.prefix) };
                     (Bucket::new(bucket.store.clone(), prefix), format!("{}/meta", location.trim_end_matches('/')))
                 }
-                url => storage::open(url).context("opening GANTRY_META_LOG")?,
+                url => {
+                    let opened = storage::open(url).context("opening GANTRY_META_LOG")?;
+                    (opened.bucket, opened.location)
+                }
             };
             if location.starts_with("file:") || location.starts_with("memory:") {
                 tracing::warn!(

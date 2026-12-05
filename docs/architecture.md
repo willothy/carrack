@@ -40,7 +40,8 @@ flowchart LR
 | `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
 | `gantry-cloud` | The `gantry-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
 
-Formats are crates implementing `Format`, registered in `gantry_server::app`.
+Formats are crates implementing `Format`, registered in `gantry_server::app`. Downloads read blobs through
+`BlobStore`, which can also presign them (see [Redirect downloads](#redirect-downloads)).
 
 ## Package model
 
@@ -65,6 +66,58 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 | `blobs/sha256/ab/abcd…` | Blob content |
 | `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
 | `meta/…` | The metadata change log, with `GANTRY_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
+
+## Redirect downloads
+
+With `GANTRY_STORAGE_REDIRECTS=on`, Gantry answers blob downloads with a redirect to a short-lived presigned URL
+for the object, so clients fetch the bytes from the bucket (or a CDN in front of it) and no Gantry replica carries
+blob bandwidth. The store must presign URLs: S3 and S3-compatible stores (R2, MinIO, Tigris), GCS, and Azure.
+Startup refuses `on` with local disk or memory storage.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant G as Gantry
+  participant B as Bucket or CDN
+  C->>G: GET blob (with credentials)
+  G->>G: authorize as always; check the package links the blob
+  G->>G: presign GET of blobs/<alg>/<xx>/<hex> for GANTRY_STORAGE_REDIRECT_TTL
+  G-->>C: 307, Location: presigned URL, Cache-Control: no-store
+  C->>B: GET presigned URL (no Gantry credentials)
+  B-->>C: the bytes
+```
+
+| Request | Redirected |
+| --- | --- |
+| OCI blob `GET` without a `Range` header | yes (307, as the distribution spec allows), keeping `Docker-Content-Digest` |
+| OCI blob `HEAD`, ranged `GET`, manifests | no: served by Gantry |
+| npm tarball | yes (307) |
+| cargo `.crate` download | yes (307) |
+| Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
+| Packuments, index files, the management API | no |
+
+- **Authorization first.** The redirect is the last step of the same handler that would have streamed the bytes,
+  after the format's permission check and its lookup of what the package links, so a denied, anonymous, or unknown
+  request gets the same 401, 403, or 404 as before and never sees a URL.
+- **Scope.** A URL is signed for `GET` of that one object (object_store's `Signer`, SigV4 query signing on S3).
+  Changing its path or query breaks the signature, and the bucket refuses it once the TTL (`GANTRY_STORAGE_REDIRECT_TTL`,
+  default `5m`, 1s to 7d) runs out. A URL is a bearer capability while it lives: anyone it is passed to can fetch
+  that object. Keep the TTL short; the client follows the redirect at once.
+- **Signing failures** (a credential refresh error, say) are logged and the blob is streamed by Gantry instead.
+- **Missing objects.** Gantry does not check the object before redirecting (that would cost a request per download),
+  so a link whose object is gone surfaces as the bucket's 404 rather than `BLOB_UNKNOWN`.
+- **Client credentials.** Clients drop their `Authorization` header when a redirect leaves the registry's host (docker,
+  Go, and curl compare host and port; npm compares the host name). A bucket receiving both a header and a presigned
+  query refuses the request, so the bucket endpoint must not share Gantry's host name.
+- **CDN.** `GANTRY_STORAGE_PUBLIC_BASE_URL` replaces the scheme, host, and port of presigned URLs and puts its path
+  before theirs, keeping the signed query. The CDN must forward the path and query to the bucket with the bucket
+  endpoint's `Host` (what CloudFront does for an S3 origin). Presigned queries differ per request, so a CDN that
+  caches by full URL caches nothing; one that caches by path alone serves a cached blob to anyone who knows its
+  digest, without asking the bucket to check a signature. Choose that only if digests are not secret to you.
+- **Response headers.** The bucket answers with the object's stored `Content-Type` (none is set when blobs are
+  written, so S3 reports `binary/octet-stream` and MinIO `application/octet-stream`) rather than the format's own.
+  docker, npm, and cargo ignore it. Per-request `response-content-type` and `response-content-disposition`
+  overrides need object_store 0.14.2's `signed_url_opts` (S3 only); with 0.13 there are none.
 
 ## Retention and garbage collection
 
