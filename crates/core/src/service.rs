@@ -220,7 +220,7 @@ impl Gantry {
     /// whether it came with the session prefix; it is `None` for credentials
     /// already proven by a signed protocol session.
     async fn load_credential(&self, id: &str, secret: Option<(&str, bool)>, ip: Option<IpAddr>) -> Result<Principal> {
-        let (token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
+        let (mut token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
         if token.kind == TokenKind::Setup {
             return Err(Error::Unauthenticated);
         }
@@ -243,6 +243,15 @@ impl Gantry {
         };
         if stale && let Err(err) = self.meta.touch_token(id, now).await {
             tracing::warn!(token = id, error = %err, "failed to record token use");
+        }
+        // A session of someone holding the instance administrator role acts
+        // as an instance administrator, checked on every request so revoking
+        // the role takes effect at once. Their API tokens keep their grants.
+        if token.kind == TokenKind::Session
+            && let Some(user_id) = &token.user_id
+            && self.meta.is_instance_admin(user_id).await?
+        {
+            token.instance_admin = true;
         }
         let mut orgs = HashMap::new();
         let user = match (&token.user_id, &token.org_id) {

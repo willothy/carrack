@@ -21,6 +21,7 @@ use crate::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
     },
     search::PackageCursor,
+    security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -411,6 +412,26 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Makes a delivery pending again now, with a new retry window, recording
     /// `audit`. Returns false for a missing one.
     async fn redeliver_webhook(&self, delivery_id: &str, audit: &AuditRecord) -> Result<bool>;
+
+    // Instance administrators (users holding the role), orgs' sign-in
+    // rules, and what a user holds.
+
+    /// Users holding the instance administrator role, by email.
+    async fn instance_admins(&self) -> Result<Vec<InstanceAdmin>>;
+    async fn is_instance_admin(&self, user_id: &str) -> Result<bool>;
+    /// Grants the role, recording `audit`. Returns false, changing nothing
+    /// and recording nothing, when the user already holds it; fails with
+    /// `Error::NotFound` for a missing user.
+    async fn grant_instance_admin(&self, user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> Result<bool>;
+    /// Revokes the role. Returns false, unaudited, when the user did not
+    /// hold it.
+    async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool>;
+    async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>>;
+    /// Creates or replaces the org's sign-in rules.
+    async fn put_org_security(&self, security: &OrgSecurity, audit: &AuditRecord) -> Result<()>;
+    /// Every token and session bound to the user, in any org, revoked and
+    /// expired ones included, oldest first.
+    async fn user_tokens(&self, user_id: &str) -> Result<Vec<Token>>;
 
     /// Where the audit export `sink` has got to in each chain, by chain.
     async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>>;

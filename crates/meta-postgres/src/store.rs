@@ -18,6 +18,7 @@ use gantry_core::{
         VersionTombstone, new_id,
     },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    security::{InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -49,6 +50,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../migrations/0006_keys.sql")),
     (7, include_str!("../migrations/0007_webhooks.sql")),
     (8, include_str!("../migrations/0008_signatures.sql")),
+    (9, include_str!("../migrations/0009_security.sql")),
 ];
 
 pub struct PostgresMeta {
@@ -2573,6 +2575,104 @@ impl MetaStore for PostgresMeta {
         .bind(Utc::now())
         .bind(delivery_id);
         Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn instance_admins(&self) -> Result<Vec<InstanceAdmin>> {
+        let sql = concat!(
+            "SELECT ",
+            user_cols!(),
+            ", a.granted_at, a.granted_by FROM instance_admins a JOIN users u ON u.id = a.user_id ORDER BY u.email, u.id"
+        );
+        let found: Vec<(
+            String,
+            String,
+            Option<String>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            DateTime<Utc>,
+            Option<String>,
+        )> = sqlx::query_as(sql).fetch_all(&self.pool).await.map_err(db_err)?;
+        found
+            .into_iter()
+            .map(|(id, email, name, created_at, last_login_at, granted_at, granted_by)| {
+                Ok(InstanceAdmin {
+                    user: rows::user((id, email, name, created_at, last_login_at))?,
+                    granted_at,
+                    granted_by,
+                })
+            })
+            .collect()
+    }
+
+    async fn is_instance_admin(&self, user_id: &str) -> Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM instance_admins WHERE user_id = $1)")
+            .bind(user_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)
+    }
+
+    async fn grant_instance_admin(&self, user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> Result<bool> {
+        if self.user(user_id).await?.is_none() {
+            return Err(Error::NotFound(format!("user {user_id}")));
+        }
+        let query = sqlx::query(
+            "INSERT INTO instance_admins (user_id, granted_at, granted_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(Utc::now())
+        .bind(granted_by);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let query = sqlx::query("DELETE FROM instance_admins WHERE user_id = $1").bind(user_id);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>> {
+        let row: Option<(String, bool, Option<Json<Vec<String>>>, DateTime<Utc>, Option<String>)> = sqlx::query_as(
+            "SELECT org_id, require_two_factor, allowed_methods, updated_at, updated_by FROM org_security WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(org_id, require_two_factor, allowed_methods, updated_at, updated_by)| OrgSecurity {
+            org_id,
+            require_two_factor,
+            allowed_methods: allowed_methods.map(|Json(methods)| methods),
+            updated_at,
+            updated_by,
+        }))
+    }
+
+    async fn put_org_security(&self, security: &OrgSecurity, audit: &AuditRecord) -> Result<()> {
+        let query = sqlx::query(
+            "INSERT INTO org_security (org_id, require_two_factor, allowed_methods, updated_at, updated_by) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (org_id) DO UPDATE SET \
+             require_two_factor = excluded.require_two_factor, allowed_methods = excluded.allowed_methods, \
+             updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+        )
+        .bind(&security.org_id)
+        .bind(security.require_two_factor)
+        .bind(security.allowed_methods.as_ref().map(Json))
+        .bind(security.updated_at)
+        .bind(&security.updated_by);
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn user_tokens(&self, user_id: &str) -> Result<Vec<Token>> {
+        let sql = concat!("SELECT ", token_cols!(), " FROM tokens WHERE user_id = $1 ORDER BY created_at, id");
+        sqlx::query_as(sql)
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?
+            .into_iter()
+            .map(|row| rows::token(row).map(|(token, _)| token))
+            .collect()
     }
 
     async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>> {
