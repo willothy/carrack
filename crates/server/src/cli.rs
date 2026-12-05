@@ -257,7 +257,7 @@ pub struct ServeArgs {
     #[arg(help_heading = "Limits", long, env = "GANTRY_NPM_DOCUMENT_BODY_LIMIT", default_value = "256MiB")]
     pub npm_document_body_limit: ByteSize,
     /// How many uploads (OCI blob uploads, npm and cargo publishes) this
-    /// replica streams at once; more are refused with 429 and retried by the
+    /// replica streams at once; more are refused with 503 and retried by the
     /// clients. 0 is unlimited.
     #[arg(help_heading = "Limits", long, env = "GANTRY_UPLOAD_CONCURRENCY", default_value_t = 64)]
     pub upload_concurrency: usize,

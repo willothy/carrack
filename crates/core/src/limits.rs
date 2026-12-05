@@ -36,7 +36,8 @@ impl UploadSlots {
     }
 
     /// A slot for one upload of `format`, held until dropped, or `None`
-    /// when every slot is taken: answer 429 and let the client retry.
+    /// when every slot is taken: answer 503 with `Retry-After`, which
+    /// clients retry.
     pub fn try_acquire(&self, format: RegistryFormat) -> Option<UploadSlot> {
         let permit = match &self.0 {
             Some(semaphore) => match semaphore.clone().try_acquire_owned() {

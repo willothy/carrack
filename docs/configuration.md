@@ -188,7 +188,7 @@ rotate each kind.
 | `api_body_limit` | `GANTRY_API_BODY_LIMIT` | `1MiB` | The largest request body the management API, /auth, and /setup read, like 1MiB. |
 | `manifest_body_limit` | `GANTRY_MANIFEST_BODY_LIMIT` | `4MiB` | The largest OCI manifest or index a push may send. |
 | `npm_document_body_limit` | `GANTRY_NPM_DOCUMENT_BODY_LIMIT` | `256MiB` | The largest npm package document: what `npm publish` sends, with its tarball inlined as base64, and deprecate and unpublish edits. |
-| `upload_concurrency` | `GANTRY_UPLOAD_CONCURRENCY` | `64` | How many uploads (OCI blob uploads, npm and cargo publishes) this replica streams at once; more are refused with 429 and retried by the clients. 0 is unlimited. |
+| `upload_concurrency` | `GANTRY_UPLOAD_CONCURRENCY` | `64` | How many uploads (OCI blob uploads, npm and cargo publishes) this replica streams at once; more are refused with 503 and retried by the clients. 0 is unlimited. |
 | `request_timeout` | `GANTRY_REQUEST_TIMEOUT` | `2m` | How long a request may take to produce its response headers before it fails with 503. Uploads, publishes, and the API's garbage collection, retention, and key rotation runs are exempt, and a response that has started (a blob download) is never cut off. 0 disables it. |
 | `body_idle_timeout` | `GANTRY_BODY_IDLE_TIMEOUT` | `1m` | How long a request body may send nothing before the request fails, so a stalled upload gives back its slot. 0 disables it. |
 | `api_rate_limit` | `GANTRY_API_RATE_LIMIT` | `1200/1m` | Management API requests allowed per token (or per client IP without one), as a token bucket: 1200/1m allows bursts of 1200 and 20 a second after. Counted per replica. off disables it. |

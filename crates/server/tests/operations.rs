@@ -437,7 +437,7 @@ async fn body_limits_per_endpoint_class() {
 }
 
 #[tokio::test]
-async fn uploads_beyond_the_concurrency_limit_get_429() {
+async fn uploads_beyond_the_concurrency_limit_get_503() {
     let server = start(Options { upload_concurrency: 1, ..Default::default() }).await;
     let start_upload = || {
         server
@@ -466,9 +466,9 @@ async fn uploads_beyond_the_concurrency_limit_get_429() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let refused = start_upload().await.unwrap();
-    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers()[header::RETRY_AFTER], "1");
-    assert_eq!(refused.json::<Value>().await.unwrap()["errors"][0]["code"], "TOOMANYREQUESTS");
+    assert_eq!(refused.json::<Value>().await.unwrap()["errors"][0]["code"], "UNAVAILABLE");
     let text = gantry_server::observability::install().render();
     assert!(text.contains(r#"gantry_uploads_refused_total{format="oci"}"#), "{text}");
 

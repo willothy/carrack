@@ -59,13 +59,14 @@ impl OciError {
         Self::new(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied")
     }
 
-    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`).
+    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
     pub fn uploads_busy() -> Self {
-        Self::too_many_requests("too many uploads in progress on this server; retry shortly")
-    }
-
-    pub fn too_many_requests(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::TOO_MANY_REQUESTS, "TOOMANYREQUESTS", message)
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UNAVAILABLE",
+            "too many uploads in progress on this server; retry shortly",
+        )
     }
 
     pub fn unsupported() -> Self {
@@ -95,7 +96,7 @@ impl IntoResponse for OciError {
     fn into_response(self) -> Response {
         let body = json!({ "errors": [{ "code": self.code, "message": self.message, "detail": null }] });
         let mut response = (self.status, Json(body)).into_response();
-        if self.status == StatusCode::TOO_MANY_REQUESTS {
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
         }
         response
