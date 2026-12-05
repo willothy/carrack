@@ -407,20 +407,20 @@ async fn caches_redirect_only_once_cached() {
 async fn startup_refuses_what_cannot_redirect() {
     let work = tempfile::tempdir().unwrap();
     let file = format!("file://{}", work.path().join("bucket").display());
-    let cases: [(&str, &[(&str, &str)], &str); 5] = [
-        ("memory://", &[("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
-        (&file, &[("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
+    let cases = [
+        ("memory://", vec![("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
+        (file.as_str(), vec![("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
         (
             "memory://",
-            &[("GANTRY_STORAGE_PUBLIC_BASE_URL", "https://cdn.example.com")],
+            vec![("GANTRY_STORAGE_PUBLIC_BASE_URL", "https://cdn.example.com")],
             "GANTRY_STORAGE_PUBLIC_BASE_URL needs GANTRY_STORAGE_REDIRECTS=on",
         ),
         (
             "s3://bucket/gantry",
-            &[("GANTRY_STORAGE_REDIRECTS", "on"), ("GANTRY_STORAGE_REDIRECT_TTL", "8d")],
+            vec![("GANTRY_STORAGE_REDIRECTS", "on"), ("GANTRY_STORAGE_REDIRECT_TTL", "8d")],
             "GANTRY_STORAGE_REDIRECT_TTL must be between 1s and 7d",
         ),
-        ("memory://", &[("GANTRY_STORAGE_REDIRECTS", "sometimes")], "invalid value 'sometimes'"),
+        ("memory://", vec![("GANTRY_STORAGE_REDIRECTS", "sometimes")], "invalid value 'sometimes'"),
     ];
     for (storage, env, message) in cases {
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_gantry"))
