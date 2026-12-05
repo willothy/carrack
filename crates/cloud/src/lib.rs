@@ -21,7 +21,6 @@ mod audit;
 mod config;
 mod credentials;
 mod db;
-mod dns;
 mod error;
 mod keys;
 mod login;
@@ -29,6 +28,7 @@ mod mail;
 mod oauth;
 mod pages;
 mod reseal;
+mod sso;
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
@@ -45,9 +45,10 @@ use tower_http::{
 };
 use url::Url;
 
+pub use gantry_outbound::dns::Dns;
+
 pub use self::{
     config::{Config, GitHub, Google, PrimaryServer},
-    dns::Dns,
     mail::{Mail, Mailer},
     reseal::Rotation,
 };

@@ -3,6 +3,7 @@
 //! tokens.
 
 pub mod companies;
+mod company_saml;
 mod me;
 mod register;
 mod tenants;
@@ -30,6 +31,7 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/v1/companies", get(companies::list).post(companies::create))
         .route("/v1/companies/{id}", get(companies::show))
         .route("/v1/companies/{id}/sso", put(companies::put_sso))
+        .route("/v1/companies/{id}/enforcement", put(company_saml::put_enforcement))
         .route("/v1/companies/{id}/domains/{domain}/verify", post(companies::verify_domain))
         .route("/v1/tokens", get(tokens::list))
         .route("/v1/tokens/{id}", axum::routing::delete(tokens::revoke))

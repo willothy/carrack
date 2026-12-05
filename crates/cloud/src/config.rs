@@ -3,9 +3,10 @@
 use chrono::TimeDelta;
 use gantry_config::Secret;
 use gantry_core::encryption::EncryptionKey;
+use gantry_outbound::dns::Dns;
 use url::Url;
 
-use crate::{dns::Dns, mail::Mailer};
+use crate::mail::Mailer;
 
 pub struct Config {
     /// Where people and servers reach the cloud; also the OIDC issuer.

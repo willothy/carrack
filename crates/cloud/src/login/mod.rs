@@ -4,7 +4,10 @@
 
 mod email;
 mod github;
+mod saml;
 mod upstream;
+
+pub use self::saml::saml_sp;
 
 use std::sync::Arc;
 
@@ -41,6 +44,8 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/login/google/callback", get(upstream::callback))
         .route("/login/sso", post(upstream::company))
         .route("/login/sso/callback", get(upstream::callback))
+        .route("/login/saml/{company}/metadata", get(saml::metadata))
+        .route("/login/saml/{company}/acs", post(saml::acs))
         .route("/login/email", post(email::send))
         .route("/login/email/verify", get(email::confirm).post(email::verify))
 }
@@ -74,13 +79,19 @@ pub struct LoginState {
 /// Records a sign-in waiting for its upstream callback; returns its state.
 pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<String> {
     let state = random_secret();
+    begin_with(cloud, &state, login).await?;
+    Ok(state)
+}
+
+/// Records a sign-in under a `state` the caller chose.
+pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<()> {
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("DELETE FROM login_states WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
     sqlx::query(
         "INSERT INTO login_states (id, method, company_id, nonce, verifier, return_to, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
-    .bind(hash_secret(&state))
+    .bind(hash_secret(state))
     .bind(&login.method)
     .bind(&login.company_id)
     .bind(&login.nonce)
@@ -90,8 +101,7 @@ pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<Str
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
-    Ok(state)
+    tx.commit().await.map_err(db_err)
 }
 
 /// Takes a pending sign-in, so its state works once.
@@ -113,8 +123,15 @@ pub async fn take(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<Logi
     }))
 }
 
-/// Opens the session and goes back to where the sign-in started.
+/// Opens the session and goes back to where the sign-in started, unless a
+/// company enforces SSO for the address (or for the account the identity
+/// already belongs to) and this sign-in did not come through it.
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
+    match company_sso_required(cloud, &verified).await {
+        Ok(Some(email)) => return sso_required(&email, return_to),
+        Ok(None) => {}
+        Err(err) => return failure(err),
+    }
     match accounts::sign_in(cloud, origin, verified).await {
         Ok((user, cookie)) => {
             tracing::info!(user = user.id, "signed in to the cloud");
@@ -124,6 +141,45 @@ pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_t
         }
         Err(err) => failure(err),
     }
+}
+
+/// The address that must sign in through its company's SSO, when this
+/// sign-in did not.
+async fn company_sso_required(cloud: &Cloud, verified: &Verified) -> gantry_core::Result<Option<String>> {
+    let linked: Option<String> = sqlx::query_scalar(
+        "SELECT u.email FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2",
+    )
+    .bind(&verified.provider)
+    .bind(&verified.subject)
+    .fetch_optional(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    for email in std::iter::once(verified.email.clone()).chain(linked) {
+        if let Some(company) = crate::sso::enforcing_company(cloud, &email).await?
+            && verified.company_id.as_deref() != Some(company.as_str())
+        {
+            return Ok(Some(email));
+        }
+    }
+    Ok(None)
+}
+
+/// Tells someone whose company enforces SSO to sign in through it, with the
+/// button to do so.
+pub fn sso_required(email: &str, return_to: &str) -> Response {
+    let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+    let body = format!(
+        r#"<p class="alert" role="alert">{domain} requires signing in with your company's single sign-on.</p>
+<div class="card"><form method="post" action="/login/sso">
+<input type="hidden" name="email" value="{email}">
+<input type="hidden" name="return_to" value="{return_to}">
+<button class="button primary" type="submit">Continue with company SSO</button>
+</form></div>"#,
+        domain = escape(domain),
+        email = escape(email),
+        return_to = escape(return_to),
+    );
+    pages::page(StatusCode::FORBIDDEN, "Sign in", "Use company SSO", None, &body)
 }
 
 /// An error page for a sign-in that cannot go on. Internal errors are logged

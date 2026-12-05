@@ -50,8 +50,13 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
     if !plausible || email.len() > 254 {
         return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address.");
     }
-    let token = random_secret();
     let return_to = safe_return(form.return_to.as_deref());
+    match crate::sso::enforcing_company(&cloud, &email).await {
+        Ok(Some(_)) => return super::sso_required(&email, &return_to),
+        Ok(None) => {}
+        Err(err) => return failure(err),
+    }
+    let token = random_secret();
     match store(&cloud, &email, origin.ip.as_deref(), &token, &return_to).await {
         Ok(true) => {
             let link = format!("{}/login/email/verify?token={token}", cloud.issuer);

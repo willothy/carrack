@@ -209,6 +209,9 @@ pub async fn session(cloud: &Cloud, headers: &HeaderMap) -> Result<Option<Sessio
         return Ok(None);
     };
     let Some(user) = user(cloud, &user_id).await? else { return Ok(None) };
+    if !crate::sso::allows(cloud, &user.email, &company_id.iter().cloned().collect::<Vec<_>>()).await? {
+        return Ok(None);
+    }
     Ok(Some(Session { id: id.to_owned(), user, company_id }))
 }
 
@@ -291,6 +294,9 @@ pub async fn api_token(cloud: &Cloud, value: &str) -> Result<Option<ApiToken>> {
         .await
         .map_err(db_err)?;
     let Some(user) = user(cloud, &user_id).await? else { return Ok(None) };
+    if !crate::sso::allows(cloud, &user.email, &companies.0).await? {
+        return Ok(None);
+    }
     Ok(Some(ApiToken {
         id: id.to_owned(),
         user,

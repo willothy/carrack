@@ -159,6 +159,7 @@ pub async fn token(
     if scopes.contains(&"openid") {
         let now = Utc::now().timestamp();
         let mut claims = user_claims(&user, &companies.0);
+        claims["sso_domains"] = json!(crate::sso::sso_domains(&cloud, &user.email, &companies.0).await?);
         let extra = json!({
             "iss": cloud.issuer,
             "aud": client.id(),

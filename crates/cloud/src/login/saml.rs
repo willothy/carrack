@@ -1,0 +1,207 @@
+//! Company sign-in through a SAML IdP. Gantry Cloud is the service provider,
+//! one per company: entity id `/login/saml/{company}/metadata`, Assertion
+//! Consumer Service `/login/saml/{company}/acs`. Responses are verified by
+//! `gantry_saml` against the company's certificates and the AuthnRequest
+//! this sign-in sent; each assertion ID is accepted once, across replicas,
+//! through Postgres. As with OIDC federation, only addresses at the
+//! company's verified domains are accepted.
+
+use std::sync::Arc;
+
+use axum::{
+    Form,
+    extract::{Path, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+};
+use chrono::{DateTime, Utc};
+use gantry_core::Error;
+use gantry_oidc::random_secret;
+use gantry_saml::{Certificate, Expected, ServiceProvider, authn_request, decode_response, verify_response};
+use serde::Deserialize;
+use sqlx::types::Json;
+
+use super::{LoginState, begin_with, failure, finish, take};
+use crate::{Cloud, Origin, accounts::Verified, db::db_err, pages};
+
+/// The cloud as the service provider for `company`.
+pub fn saml_sp(cloud: &Cloud, company: &str) -> ServiceProvider {
+    ServiceProvider {
+        entity_id: format!("{}/login/saml/{company}/metadata", cloud.issuer),
+        acs_url: format!("{}/login/saml/{company}/acs", cloud.issuer),
+    }
+}
+
+struct Idp {
+    entity_id: String,
+    sso_url: String,
+    certificates: Vec<String>,
+    email_attribute: Option<String>,
+    name_attribute: Option<String>,
+    idp_initiated: bool,
+}
+
+async fn idp(cloud: &Cloud, company: &str) -> gantry_core::Result<Option<Idp>> {
+    type Row = (String, String, Json<Vec<String>>, Option<String>, Option<String>, bool);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT idp_entity_id, sso_url, certificates, email_attribute, name_attribute, idp_initiated \
+         FROM company_saml WHERE company_id = $1",
+    )
+    .bind(company)
+    .fetch_optional(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    Ok(row.map(|(entity_id, sso_url, certificates, email_attribute, name_attribute, idp_initiated)| Idp {
+        entity_id,
+        sso_url,
+        certificates: certificates.0,
+        email_attribute,
+        name_attribute,
+        idp_initiated,
+    }))
+}
+
+/// Whether the company signs in with SAML.
+pub async fn is_saml(cloud: &Cloud, company: &str) -> gantry_core::Result<bool> {
+    Ok(idp(cloud, company).await?.is_some())
+}
+
+/// Sends the browser to the company's IdP with an AuthnRequest.
+pub async fn start(cloud: &Cloud, company: String, return_to: String) -> Response {
+    let idp = match idp(cloud, &company).await {
+        Ok(Some(idp)) => idp,
+        Ok(None) => return pages::error(StatusCode::BAD_REQUEST, "This company no longer has SSO."),
+        Err(err) => return failure(err),
+    };
+    let relay_state = random_secret();
+    let request = match authn_request(&saml_sp(cloud, &company), &idp.sso_url, &relay_state) {
+        Ok(request) => request,
+        Err(err) => return failure(Error::invalid(err)),
+    };
+    let login = LoginState {
+        method: "saml".into(),
+        company_id: Some(company),
+        nonce: request.id,
+        verifier: String::new(),
+        return_to,
+    };
+    match begin_with(cloud, &relay_state, &login).await {
+        Ok(()) => Redirect::to(request.url.as_str()).into_response(),
+        Err(err) => failure(err),
+    }
+}
+
+pub async fn metadata(State(cloud): State<Arc<Cloud>>, Path(company): Path<String>) -> Response {
+    ([(header::CONTENT_TYPE, "application/samlmetadata+xml")], saml_sp(&cloud, &company).metadata()).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AcsForm {
+    #[serde(rename = "SAMLResponse")]
+    response: String,
+    #[serde(rename = "RelayState")]
+    relay_state: Option<String>,
+}
+
+/// `POST /login/saml/{company}/acs`. A response with no sign-in behind it is
+/// refused unless the company opted in to IdP-initiated sign-in, which then
+/// lands on the cloud's home page.
+pub async fn acs(
+    State(cloud): State<Arc<Cloud>>,
+    origin: Origin,
+    Path(company): Path<String>,
+    Form(form): Form<AcsForm>,
+) -> Response {
+    let idp = match idp(&cloud, &company).await {
+        Ok(Some(idp)) => idp,
+        Ok(None) => return pages::error(StatusCode::BAD_REQUEST, "This company does not sign in with SAML."),
+        Err(err) => return failure(err),
+    };
+    let login = match form.relay_state.as_deref().filter(|r| !r.is_empty() && r.len() <= 512) {
+        Some(relay_state) => take(&cloud, relay_state).await,
+        None => Ok(None),
+    };
+    let login = match login {
+        Ok(login) => login.filter(|l| l.method == "saml" && l.company_id.as_deref() == Some(company.as_str())),
+        Err(err) => return failure(err),
+    };
+    if login.is_none() && !idp.idp_initiated {
+        return pages::error(StatusCode::BAD_REQUEST, "This sign-in is unknown or expired. Start it again.");
+    }
+    let request_id = login.as_ref().map(|l| l.nonce.as_str());
+    let return_to = login.as_ref().map_or("/", |l| l.return_to.as_str());
+    match verify(&cloud, &company, &idp, request_id, &form.response).await {
+        Ok(verified) => finish(&cloud, &origin, verified, return_to).await,
+        Err(err) => failure(err),
+    }
+}
+
+async fn verify(
+    cloud: &Cloud,
+    company: &str,
+    idp: &Idp,
+    request_id: Option<&str>,
+    response: &str,
+) -> gantry_core::Result<Verified> {
+    let refused = |e: gantry_saml::SamlError| Error::invalid(format!("the sign-in was refused: {e}"));
+    let xml = decode_response(response).map_err(refused)?;
+    let certificates = idp
+        .certificates
+        .iter()
+        .map(|cert| Certificate::from_base64(cert))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Error::internal)?;
+    let sp = saml_sp(cloud, company);
+    let expected = Expected {
+        sp_entity_id: &sp.entity_id,
+        acs_url: &sp.acs_url,
+        idp_entity_id: &idp.entity_id,
+        certificates: &certificates,
+        request_id,
+        now: Utc::now(),
+    };
+    let assertion = verify_response(&xml, &expected).map_err(refused)?;
+    if !record_assertion(cloud, &assertion.issuer, &assertion.id, assertion.replay_until).await? {
+        return Err(Error::invalid("this sign-in was already used"));
+    }
+    let email = assertion
+        .email(idp.email_attribute.as_deref())
+        .ok_or_else(|| Error::invalid("your company's identity provider sent no email address"))?;
+    let domain = email.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+    let verified: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM company_domains WHERE company_id = $1 AND domain = $2 AND verified_at IS NOT NULL)",
+    )
+    .bind(company)
+    .bind(domain)
+    .fetch_one(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    if !verified {
+        return Err(Error::invalid(format!("your company's identity provider cannot sign in addresses at {domain}")));
+    }
+    Ok(Verified {
+        provider: format!("company:{company}"),
+        subject: assertion.name_id.clone(),
+        name: assertion.display_name(idp.name_attribute.as_deref()),
+        email,
+        picture: None,
+        company_id: Some(company.to_owned()),
+    })
+}
+
+/// Records an assertion ID until it expires; false when it was already used.
+async fn record_assertion(cloud: &Cloud, issuer: &str, id: &str, until: DateTime<Utc>) -> gantry_core::Result<bool> {
+    let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    sqlx::query("DELETE FROM saml_assertions WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
+    let inserted =
+        sqlx::query("INSERT INTO saml_assertions (issuer, id, expires_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+            .bind(issuer)
+            .bind(id)
+            .bind(until)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+    tx.commit().await.map_err(db_err)?;
+    Ok(inserted > 0)
+}

@@ -21,9 +21,9 @@ gantry-config.workspace = true
 gantry-core.workspace = true
 gantry-oidc.workspace = true
 gantry-outbound.workspace = true
+gantry-saml.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-hickory-resolver.workspace = true
 hmac.workspace = true
 ipnet.workspace = true
 jsonwebtoken.workspace = true
@@ -47,6 +47,8 @@ url.workspace = true
 [dev-dependencies]
 futures.workspace = true
 gantry-meta-tests.workspace = true
+gantry-saml = { workspace = true, features = ["testing"] }
+miniz_oxide.workspace = true
 gantry-server.workspace = true
 object_store.workspace = true
 tempfile.workspace = true

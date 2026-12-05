@@ -30,24 +30,6 @@ use url::Url;
 use super::{Client, Failure, allowed_domain, back_to, issue_code, login::SIGN_IN_TTL, provision::Profile, saml_sp};
 use crate::api::{ApiState, error::ApiError};
 
-/// Attribute names IdPs commonly use for the email, tried in order when the
-/// connection names none, before the NameID.
-const EMAIL_ATTRIBUTES: [&str; 5] = [
-    "email",
-    "mail",
-    "emailaddress",
-    "urn:oid:0.9.2342.19200300.100.1.3",
-    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
-];
-
-/// Likewise for the display name.
-const NAME_ATTRIBUTES: [&str; 4] = [
-    "name",
-    "displayName",
-    "urn:oid:2.16.840.1.113730.3.1.241",
-    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
-];
-
 /// `GET /auth/{org}/saml/metadata`: the SP metadata to import at the IdP. It
 /// depends only on the URL, so it exists for every slug and reveals nothing.
 pub async fn metadata(State(state): State<ApiState>, Path(org): Path<String>) -> Response {
@@ -196,38 +178,22 @@ async fn verify(
     profile(connection, &assertion)
 }
 
-fn first(assertion: &Assertion, names: &[&str]) -> Option<String> {
-    names
-        .iter()
-        .filter_map(|name| assertion.attribute(name))
-        .flat_map(|values| values.first())
-        .map(|value| value.trim().to_owned())
-        .find(|value| !value.is_empty())
-}
-
 /// Who the assertion says the user is, through the connection's attribute
 /// mapping. The NameID is their subject at the IdP.
 fn profile(connection: &SamlConnection, assertion: &Assertion) -> Result<Profile, Failure> {
-    let email = match &connection.email_attribute {
-        Some(attribute) => first(assertion, &[attribute.as_str()]),
-        None => first(assertion, &EMAIL_ATTRIBUTES).or_else(|| Some(assertion.name_id.clone())),
-    }
-    .ok_or_else(|| Failure::denied("the assertion has no email attribute; check the attribute mapping"))?;
-    let valid = email.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && domain.contains('.') && !domain.contains('@') && !email.contains(char::is_whitespace)
-    });
-    if !valid {
-        return Err(Failure::denied("the assertion's email is not an email address; check the attribute mapping"));
-    }
-    let name = match &connection.name_attribute {
-        Some(attribute) => first(assertion, &[attribute.as_str()]),
-        None => first(assertion, &NAME_ATTRIBUTES),
-    };
+    let email = assertion
+        .email(connection.email_attribute.as_deref())
+        .ok_or_else(|| Failure::denied("the assertion carries no email address; check the email attribute mapping"))?;
     let groups = connection
         .groups_attribute
         .as_deref()
         .map(|attribute| assertion.attribute(attribute).map(<[String]>::to_vec).unwrap_or_default());
-    Ok(Profile { subject: assertion.name_id.clone(), email: email.to_ascii_lowercase(), name, groups })
+    Ok(Profile {
+        subject: assertion.name_id.clone(),
+        email,
+        name: assertion.display_name(connection.name_attribute.as_deref()),
+        groups,
+    })
 }
 
 /// Provisions the user and issues the dashboard's one-time code. An

@@ -62,7 +62,60 @@ pub struct Assertion {
     pub replay_until: DateTime<Utc>,
 }
 
+/// Attribute names IdPs commonly use for the email, tried in order when no
+/// attribute is configured, before the NameID.
+const EMAIL_ATTRIBUTES: [&str; 5] = [
+    "email",
+    "mail",
+    "emailaddress",
+    "urn:oid:0.9.2342.19200300.100.1.3",
+    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
+];
+
+/// Likewise for the display name.
+const NAME_ATTRIBUTES: [&str; 4] = [
+    "name",
+    "displayName",
+    "urn:oid:2.16.840.1.113730.3.1.241",
+    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+];
+
 impl Assertion {
+    /// The first non-empty value of the first of `names` present.
+    fn first(&self, names: &[&str]) -> Option<String> {
+        names
+            .iter()
+            .filter_map(|name| self.attribute(name))
+            .flat_map(|values| values.first())
+            .map(|value| value.trim().to_owned())
+            .find(|value| !value.is_empty())
+    }
+
+    /// The user's email, lowercased: the `attribute` given, else a common
+    /// email attribute, else the NameID. `None` when that is not an email
+    /// address.
+    pub fn email(&self, attribute: Option<&str>) -> Option<String> {
+        let email = match attribute {
+            Some(attribute) => self.first(&[attribute]),
+            None => self.first(&EMAIL_ATTRIBUTES).or_else(|| Some(self.name_id.clone())),
+        }?;
+        let valid = email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.contains('@')
+                && !email.contains(|c: char| c.is_whitespace() || c.is_control())
+        });
+        valid.then(|| email.to_ascii_lowercase())
+    }
+
+    /// The display name: the `attribute` given, else a common name attribute.
+    pub fn display_name(&self, attribute: Option<&str>) -> Option<String> {
+        match attribute {
+            Some(attribute) => self.first(&[attribute]),
+            None => self.first(&NAME_ATTRIBUTES),
+        }
+    }
+
     /// The values of the attribute whose `Name` or `FriendlyName` is `name`.
     pub fn attribute(&self, name: &str) -> Option<&[String]> {
         self.attributes

@@ -15,6 +15,7 @@ use gantry_core::{Error, model::new_id};
 use gantry_oidc::random_secret;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 use crate::{Cloud, accounts::Caller, audit, db::db_err, error::ApiError};
 
@@ -26,7 +27,7 @@ pub fn secret_context(company_id: &str) -> String {
     format!("company-sso:{company_id}")
 }
 
-async fn view(cloud: &Cloud, id: &str, name: &str, created_at: DateTime<Utc>) -> Result<Value, ApiError> {
+pub(super) async fn view(cloud: &Cloud, id: &str, name: &str, created_at: DateTime<Utc>) -> Result<Value, ApiError> {
     let sso: Option<(String, String)> =
         sqlx::query_as("SELECT issuer, client_id FROM company_sso WHERE company_id = $1")
             .bind(id)
@@ -51,20 +52,31 @@ async fn view(cloud: &Cloud, id: &str, name: &str, created_at: DateTime<Utc>) ->
             })
         })
         .collect();
-    Ok(json!({
-        "id": id,
-        "name": name,
-        "created_at": created_at,
-        "sso": sso.map(|(issuer, client_id)| json!({
+    let sso = match sso {
+        Some((issuer, client_id)) => Some(json!({
+            "protocol": "oidc",
             "issuer": issuer,
             "client_id": client_id,
             "redirect_uri": format!("{}/login/sso/callback", cloud.issuer),
         })),
+        None => super::company_saml::view(cloud, id).await?,
+    };
+    let enforce_sso: bool = sqlx::query_scalar("SELECT enforce_sso FROM companies WHERE id = $1")
+        .bind(id)
+        .fetch_one(&cloud.db)
+        .await
+        .map_err(db_err)?;
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "created_at": created_at,
+        "sso": sso,
+        "enforce_sso": enforce_sso,
         "domains": domains,
     }))
 }
 
-async fn owned(cloud: &Cloud, caller: &Caller, id: &str) -> Result<(String, DateTime<Utc>), ApiError> {
+pub(super) async fn owned(cloud: &Cloud, caller: &Caller, id: &str) -> Result<(String, DateTime<Utc>), ApiError> {
     let row: Option<(String, DateTime<Utc>)> =
         sqlx::query_as("SELECT name, created_at FROM companies WHERE id = $1 AND owner_id = $2")
             .bind(id)
@@ -133,7 +145,7 @@ pub async fn create(
 }
 
 #[derive(Deserialize)]
-pub struct PutSso {
+struct PutOidc {
     issuer: String,
     client_id: String,
     /// Required unless the issuer and client are unchanged.
@@ -142,7 +154,7 @@ pub struct PutSso {
     domains: Vec<String>,
 }
 
-fn valid_domain(domain: &str) -> bool {
+pub(super) fn valid_domain(domain: &str) -> bool {
     domain.len() <= 253
         && domain.split('.').count() >= 2
         && domain.split('.').all(|label| {
@@ -154,16 +166,72 @@ fn valid_domain(domain: &str) -> bool {
         })
 }
 
-/// `PUT /v1/companies/{id}/sso`: connects the company's IdP (its discovery
-/// document is fetched now, so a wrong issuer fails here) and sets its
+/// `PUT /v1/companies/{id}/sso`: connects the company's IdP, OIDC or (with
+/// `"protocol": "saml"`) SAML, replacing whichever it had, and sets its
 /// domains. Domains kept from before keep their verification.
 pub async fn put_sso(
     State(cloud): State<Arc<Cloud>>,
     caller: Caller,
     Path(id): Path<String>,
-    Json(body): Json<PutSso>,
+    Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let (name, created_at) = owned(&cloud, &caller, &id).await?;
+    match body.get("protocol").and_then(Value::as_str).unwrap_or("oidc") {
+        "oidc" => {
+            let body = serde_json::from_value(body).map_err(|e| Error::invalid(e.to_string()))?;
+            put_oidc(&cloud, &caller, &id, body).await
+        }
+        "saml" => {
+            let body = serde_json::from_value(body).map_err(|e| Error::invalid(e.to_string()))?;
+            super::company_saml::put(&cloud, &caller, &id, body).await
+        }
+        other => Err(Error::invalid(format!("unknown protocol {other:?}; use oidc or saml")).into()),
+    }
+}
+
+/// The domains of a PUT, normalized, without duplicates.
+pub(super) fn parse_domains(given: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut domains = Vec::new();
+    for domain in given {
+        let domain = domain.trim().trim_start_matches('@').to_ascii_lowercase();
+        if !valid_domain(&domain) {
+            return Err(Error::invalid(format!("{domain:?} is not a domain name")).into());
+        }
+        if !domains.contains(&domain) {
+            domains.push(domain);
+        }
+    }
+    Ok(domains)
+}
+
+/// Replaces the company's domains with `domains`, keeping the verification
+/// of those it already had.
+pub(super) async fn set_domains(tx: &mut PgConnection, id: &str, domains: &[String]) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM company_domains WHERE company_id = $1 AND NOT (domain = ANY($2))")
+        .bind(id)
+        .bind(domains)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    for domain in domains {
+        sqlx::query(
+            "INSERT INTO company_domains (company_id, domain, verification_token) VALUES ($1, $2, $3) \
+             ON CONFLICT (company_id, domain) DO NOTHING",
+        )
+        .bind(id)
+        .bind(domain)
+        .bind(random_secret())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Connects an OIDC provider; its discovery document is fetched now, so a
+/// wrong issuer fails here.
+async fn put_oidc(cloud: &Cloud, caller: &Caller, id: &str, body: PutOidc) -> Result<Json<Value>, ApiError> {
+    let id = id.to_owned();
+    let (name, created_at) = owned(cloud, caller, &id).await?;
     let issuer = body.issuer.trim().trim_end_matches('/').to_owned();
     if !url::Url::parse(&issuer).is_ok_and(|u| matches!(u.scheme(), "https" | "http")) {
         return Err(Error::invalid("issuer must be an http(s) URL").into());
@@ -176,16 +244,7 @@ pub async fn put_sso(
     if body.client_id.trim().is_empty() {
         return Err(Error::invalid("client_id is required").into());
     }
-    let mut domains = Vec::new();
-    for domain in &body.domains {
-        let domain = domain.trim().trim_start_matches('@').to_ascii_lowercase();
-        if !valid_domain(&domain) {
-            return Err(Error::invalid(format!("{domain:?} is not a domain name")).into());
-        }
-        if !domains.contains(&domain) {
-            domains.push(domain);
-        }
-    }
+    let domains = parse_domains(&body.domains)?;
 
     let existing: Option<(String, String, Vec<u8>)> =
         sqlx::query_as("SELECT issuer, client_id, client_secret FROM company_sso WHERE company_id = $1")
@@ -214,28 +273,12 @@ pub async fn put_sso(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    sqlx::query("DELETE FROM company_domains WHERE company_id = $1 AND NOT (domain = ANY($2))")
-        .bind(&id)
-        .bind(&domains)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    for domain in &domains {
-        sqlx::query(
-            "INSERT INTO company_domains (company_id, domain, verification_token) VALUES ($1, $2, $3) \
-             ON CONFLICT (company_id, domain) DO NOTHING",
-        )
-        .bind(&id)
-        .bind(domain)
-        .bind(random_secret())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    }
-    let details = json!({ "issuer": issuer, "client_id": body.client_id.trim(), "domains": domains, "secret_changed": secret_changed });
+    sqlx::query("DELETE FROM company_saml WHERE company_id = $1").bind(&id).execute(&mut *tx).await.map_err(db_err)?;
+    set_domains(&mut tx, &id, &domains).await?;
+    let details = json!({ "protocol": "oidc", "issuer": issuer, "client_id": body.client_id.trim(), "domains": domains, "secret_changed": secret_changed });
     audit::append(&mut tx, &audit::record(caller.actor(), &caller.origin, "company.sso.update", &id, details)).await?;
     tx.commit().await.map_err(db_err)?;
-    Ok(Json(view(&cloud, &id, &name, created_at).await?))
+    Ok(Json(view(cloud, &id, &name, created_at).await?))
 }
 
 /// `POST /v1/companies/{id}/domains/{domain}/verify`: checks the TXT record.
@@ -258,7 +301,7 @@ pub async fn verify_domain(
     if verified_at.is_none() {
         let name = format!("{TXT_LABEL}.{domain}");
         let expected = format!("gantry-verification={token}");
-        if !cloud.config.dns.txt(&name).await?.iter().any(|value| value.trim() == expected) {
+        if !cloud.config.dns.txt(&name).await.map_err(Error::upstream)?.iter().any(|value| value.trim() == expected) {
             return Err(Error::invalid(format!("no TXT record at {name} says {expected} yet")).into());
         }
         let mut tx = cloud.db.begin().await.map_err(db_err)?;

@@ -109,15 +109,21 @@ pub async fn company(State(cloud): State<Arc<Cloud>>, Form(form): Form<CompanyFo
         return pages::error(StatusCode::BAD_REQUEST, "Enter your work email address.");
     };
     let company: Result<Option<String>, _> = sqlx::query_scalar(
-        "SELECT d.company_id FROM company_domains d JOIN company_sso s ON s.company_id = d.company_id \
-         WHERE d.domain = $1 AND d.verified_at IS NOT NULL",
+        "SELECT d.company_id FROM company_domains d WHERE d.domain = $1 AND d.verified_at IS NOT NULL \
+         AND (EXISTS (SELECT 1 FROM company_sso s WHERE s.company_id = d.company_id) \
+              OR EXISTS (SELECT 1 FROM company_saml s WHERE s.company_id = d.company_id))",
     )
     .bind(domain)
     .fetch_optional(&cloud.db)
     .await;
     match company {
         Ok(Some(company_id)) => {
-            redirect(&cloud, "company", Some(company_id), safe_return(form.return_to.as_deref())).await
+            let return_to = safe_return(form.return_to.as_deref());
+            match super::saml::is_saml(&cloud, &company_id).await {
+                Ok(true) => super::saml::start(&cloud, company_id, return_to).await,
+                Ok(false) => redirect(&cloud, "company", Some(company_id), return_to).await,
+                Err(err) => failure(err),
+            }
         }
         Ok(None) => pages::error(
             StatusCode::NOT_FOUND,
