@@ -87,10 +87,16 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
         Ok(false) => {}
         Err(err) => return failure(db_err(err)),
     }
+    let early_access = match cloud.config.signup_allowlist.is_empty() {
+        true => "",
+        false => " Gantry is in early access: if this address isn't on the list yet, no link will arrive.",
+    };
     pages::notice(
         "Check your email",
         "Check your email",
-        &format!("If {email} can receive mail, a sign-in link is on its way. It works once, for 15 minutes."),
+        &format!(
+            "If {email} can receive mail, a sign-in link is on its way. It works once, for 15 minutes.{early_access}"
+        ),
     )
 }
 

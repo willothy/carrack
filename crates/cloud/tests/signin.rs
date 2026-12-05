@@ -407,11 +407,11 @@ async fn sign_ups_are_limited_to_the_allowlist() {
     let mut eve = Browser::new();
     let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
-    assert!(page.text().await.unwrap().contains("Sign-ups are closed"));
+    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
     google.set_user("g-2", "mallory@example.test", true);
     let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
-    assert!(page.text().await.unwrap().contains("Sign-ups are closed"));
+    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
     google.set_user("g-3", "dave@corp.test", false);
     let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
@@ -431,4 +431,51 @@ async fn sign_ups_are_limited_to_the_allowlist() {
     assert!(page.text().await.unwrap().contains(&signed_in("eve@example.test")));
     cloud.sign_in_by_email(&mut Browser::new(), "eve@example.test").await;
     cloud.cloud.verify_audit().await.unwrap();
+}
+
+/// Dashboards list the configured methods from `/v1/sign-in` and send a
+/// `login_method` hint, which goes straight to that method.
+#[tokio::test]
+async fn dashboards_go_straight_to_a_sign_in_method() {
+    let (github, base) = FakeGitHub::start().await;
+    let config = GitHub {
+        client_id: "gh-client".into(),
+        client_secret: "gh-secret".into(),
+        url: base.parse().unwrap(),
+        api_url: format!("{base}/api/").parse().unwrap(),
+    };
+    let Some(cloud) = support::cloud(Options { github: Some(config), ..Default::default() }).await else { return };
+    let methods: Value =
+        cloud.http.get(format!("{}/v1/sign-in", cloud.url)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(methods, json!({ "methods": ["github", "email"], "sign_ups": "open" }));
+
+    let (_, challenge) = support::pkce();
+    let authorize = |method: &str| {
+        format!(
+            "{}/oauth/authorize?response_type=code&client_id=gantry-dashboard&redirect_uri=http://localhost:3000/cloud/callback&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256&login_method={method}",
+            cloud.url
+        )
+    };
+    let mut browser = Browser::new();
+    let to_login = browser.get(&authorize("github")).await;
+    let location = to_login.headers()["location"].to_str().unwrap().to_owned();
+    assert!(location.starts_with("/login?return_to=%2Foauth%2Fauthorize") && location.ends_with("&method=github"));
+    let to_github = browser.get(&format!("{}{location}", cloud.url)).await;
+    assert!(
+        to_github.headers()["location"].to_str().unwrap().starts_with("/login/github?return_to=%2Foauth%2Fauthorize")
+    );
+
+    let page = browser.follow_to_page(&authorize("email")).await.text().await.unwrap();
+    assert!(page.contains("Continue with email") && page.contains(r#"action="/login/email""#));
+    assert!(!page.contains("/login/github") && !page.contains(r#"action="/login/sso""#));
+    let page = browser.follow_to_page(&authorize("sso")).await.text().await.unwrap();
+    assert!(page.contains(r#"action="/login/sso""#) && !page.contains(r#"action="/login/email""#));
+    let page = browser.follow_to_page(&authorize("other")).await.text().await.unwrap();
+    assert!(page.contains("/login/github") && page.contains(r#"action="/login/email""#));
+
+    // Once signed in, the hint changes nothing: the code comes back at once.
+    github.set(7, "octo", json!([{ "email": "octo@users.test", "primary": true, "verified": true }]));
+    browser.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    let landed = browser.follow(&authorize("email"), "http://localhost:3000/cloud/callback").await;
+    assert!(query(&landed, "code").is_some());
 }

@@ -106,7 +106,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                 Some(user) => user,
                 None if !cloud.config.may_sign_up(&email) => {
                     return Err(Error::Forbidden(format!(
-                        "Sign-ups are closed: {email} does not have a Gantry account. Ask for an invitation."
+                        "{email} isn't on the Gantry early-access list yet, so it can't create an account."
                     )));
                 }
                 None => {
