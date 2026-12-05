@@ -22,15 +22,15 @@ import Icon from './Icon.astro'
     document.documentElement.classList.toggle('dark', dark)
     const system = matchMedia('(prefers-color-scheme: dark)').matches
     try {
-      if (dark === system) localStorage.removeItem('gantry.theme')
-      else localStorage.setItem('gantry.theme', dark ? 'dark' : 'light')
+      if (dark === system) localStorage.removeItem('carrack.theme')
+      else localStorage.setItem('carrack.theme', dark ? 'dark' : 'light')
     } catch {}
     sync()
   })
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (event) => {
     let stored: string | null = null
     try {
-      stored = localStorage.getItem('gantry.theme')
+      stored = localStorage.getItem('carrack.theme')
     } catch {}
     if (stored === 'light' || stored === 'dark') return
     document.documentElement.classList.toggle('dark', event.matches)

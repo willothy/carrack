@@ -24,7 +24,7 @@ const formats = [
     icon: 'Container',
     name: 'Containers',
     tagline: 'OCI distribution',
-    summary: 'Passes the OCI distribution-spec conformance suite: 850 passed, 0 failed. The password for docker login is a Gantry token.',
+    summary: 'Passes the OCI distribution-spec conformance suite: 850 passed, 0 failed. The password for docker login is a Carrack token.',
     title: 'terminal',
     lang: 'sh',
     code: `docker login ${registryHost} -u ci
@@ -40,7 +40,7 @@ docker push ${registryHost}/acme/containers/api:1.4.0`,
     title: 'terminal',
     lang: 'sh',
     code: `npm config set registry https://${registryHost}/npm/acme/js/
-npm config set //${registryHost}/npm/acme/js/:_authToken "$GANTRY_TOKEN"`,
+npm config set //${registryHost}/npm/acme/js/:_authToken "$CARRACK_TOKEN"`,
     facts: ['publish, install, view, search, dist-tag, deprecate, and unpublish work', 'An unpublished version number cannot be reused'],
   },
   {
@@ -74,7 +74,7 @@ const security = [
   {
     icon: 'Workflow',
     title: 'Trusted publishing',
-    body: 'A CI job exchanges its OIDC token for a Gantry token that expires in 15 minutes. The trust policy pins claims like repository_id and ref.',
+    body: 'A CI job exchanges its OIDC token for a Carrack token that expires in 15 minutes. The trust policy pins claims like repository_id and ref.',
   },
   {
     icon: 'FileSignature',
@@ -89,7 +89,7 @@ const security = [
   {
     icon: 'Globe',
     title: 'SSRF guard',
-    body: 'Upstream and IdP URLs must resolve to public addresses. Gantry checks this when the URL is saved and again on every connection and redirect.',
+    body: 'Upstream and IdP URLs must resolve to public addresses. Carrack checks this when the URL is saved and again on every connection and redirect.',
   },
 ] as const
 
@@ -115,27 +115,27 @@ const selfHostPoints = [
 ]
 
 const npmrc = `@acme:registry=https://${registryHost}/npm/acme/js/
-//${registryHost}/npm/acme/js/:_authToken=${'${GANTRY_TOKEN}'}`
+//${registryHost}/npm/acme/js/:_authToken=${'${CARRACK_TOKEN}'}`
 
-const compose = `git clone https://github.com/willothy/gantry && cd gantry
-docker build -t gantry .
+const compose = `git clone https://github.com/willothy/carrack && cd carrack
+docker build -t carrack .
 cd deploy/compose && mkdir -p secrets
 openssl rand -base64 32 > secrets/encryption-key
-GANTRY_IMAGE=gantry docker compose up -d
-docker compose logs gantry | grep setup_token`
+CARRACK_IMAGE=carrack docker compose up -d
+docker compose logs carrack | grep setup_token`
 
 const backends = [
   { name: 'Embedded Turso', setting: 'default', replicas: 'One', disk: 'The volume is the database' },
-  { name: 'Bucket change log', setting: 'GANTRY_META_LOG=bucket', replicas: 'One writer; a second is fenced', disk: 'A cache; an empty one restores from the bucket' },
-  { name: 'Turso Cloud', setting: 'GANTRY_TURSO_DATABASE_URL', replicas: 'One', disk: 'A cache; an empty one restores from Turso Cloud' },
-  { name: 'Postgres', setting: 'GANTRY_DATABASE_URL', replicas: 'Any number, rolling updates', disk: 'None' },
+  { name: 'Bucket change log', setting: 'CARRACK_META_LOG=bucket', replicas: 'One writer; a second is fenced', disk: 'A cache; an empty one restores from the bucket' },
+  { name: 'Turso Cloud', setting: 'CARRACK_TURSO_DATABASE_URL', replicas: 'One', disk: 'A cache; an empty one restores from Turso Cloud' },
+  { name: 'Postgres', setting: 'CARRACK_DATABASE_URL', replicas: 'Any number, rolling updates', disk: 'None' },
 ]
 
 const operations = [
   {
     icon: 'HardDriveDownload',
     title: 'Presigned downloads',
-    body: 'With GANTRY_STORAGE_REDIRECTS=on, Gantry checks the token and answers a blob request with a 307 to a presigned URL. The bytes come from the bucket or your CDN.',
+    body: 'With CARRACK_STORAGE_REDIRECTS=on, Carrack checks the token and answers a blob request with a 307 to a presigned URL. The bytes come from the bucket or your CDN.',
   },
   {
     icon: 'Recycle',
@@ -156,8 +156,8 @@ const operations = [
 ---
 
 <Base
-  title="Gantry: OCI, npm, and cargo registries in one container"
-  description="A private registry server for container images, npm packages, and Rust crates. Blobs live in your object storage. Self-host it or use Gantry Cloud."
+  title="Carrack: OCI, npm, and cargo registries in one container"
+  description="A private registry server for container images, npm packages, and Rust crates. Blobs live in your object storage. Self-host it or use Carrack Cloud."
 >
   <Header />
   <main id="main">
@@ -185,7 +185,7 @@ const operations = [
           </a>
         </div>
         <p class="rise mt-4 text-xs text-muted-foreground" style="--i: 3">
-          Gantry Cloud is in early access, and sign-in is limited to an allowlist. Self-hosting needs no account.
+          Carrack Cloud is in early access, and sign-in is limited to an allowlist. Self-hosting needs no account.
         </p>
         <div class="rise mx-auto mt-14 max-w-3xl text-left" style="--i: 4">
           <CodeBlock title={registryHost} lang="sh" code={heroSession} prompt class="shadow-pop" />
@@ -235,7 +235,7 @@ const operations = [
               <h3 class="font-medium">Pull-through caches</h3>
             </div>
             <p class="mt-4 text-sm leading-relaxed text-pretty text-muted-foreground">
-              A registry can mirror Docker Hub (or GHCR, ECR, Quay), npmjs, or crates.io. On the first request, Gantry fetches the content
+              A registry can mirror Docker Hub (or GHCR, ECR, Quay), npmjs, or crates.io. On the first request, Carrack fetches the content
               and checks it against its digest, integrity, or cksum. It keeps serving what it cached while the upstream is down.
             </p>
           </div>
@@ -270,12 +270,12 @@ const operations = [
               GET /api/v1/orgs/&#123;org&#125;/audit/verify recomputes it.
             </p>
             <p class="mt-3 text-sm leading-relaxed text-pretty text-muted-foreground">
-              Export streams the chain as JSON lines to your bucket, Splunk HEC, or Datadog. gantry audit verify-export checks a copy offline.
+              Export streams the chain as JSON lines to your bucket, Splunk HEC, or Datadog. carrack audit verify-export checks a copy offline.
             </p>
             <CodeBlock
               title="terminal"
               lang="sh"
-              code="aws s3 sync s3://acme-gantry/registry/audit ./audit && gantry audit verify-export ./audit"
+              code="aws s3 sync s3://acme-carrack/registry/audit ./audit && carrack audit verify-export ./audit"
               class="mt-5 bg-background"
             />
           </div>
@@ -343,12 +343,12 @@ const operations = [
       <div class="mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-24">
         <h2 id="deploy-title" class={h2}>Hosted or self-hosted</h2>
         <p class={lede}>
-          Both run the same server. A self-hosted server can sign people in through Gantry Cloud, so one account works on both.
+          Both run the same server. A self-hosted server can sign people in through Carrack Cloud, so one account works on both.
         </p>
         <div class="mt-12 grid gap-4 lg:grid-cols-2">
           <article class:list={[card, 'flex flex-col p-6 md:p-8']}>
             <p class="text-sm text-muted-foreground">For individuals and startups</p>
-            <h3 class="mt-2 text-2xl font-semibold tracking-tight">Gantry Cloud</h3>
+            <h3 class="mt-2 text-2xl font-semibold tracking-tight">Carrack Cloud</h3>
             <p class="mt-3 text-sm leading-relaxed text-pretty text-muted-foreground">
               We run the registry. During early access, sign-in is limited to an allowlist.
             </p>
@@ -409,7 +409,7 @@ const operations = [
         </p>
 
         <figure class:list={[card, 'mt-12 p-5 md:p-8']}>
-          <figcaption class="sr-only">Clients talk to one Gantry container, which keeps blobs in object storage and metadata in the backend you choose.</figcaption>
+          <figcaption class="sr-only">Clients talk to one Carrack container, which keeps blobs in object storage and metadata in the backend you choose.</figcaption>
           <ul class="flex flex-wrap justify-center gap-2 font-mono text-xs" aria-label="Clients">
             {
               ['docker', 'npm', 'cargo', 'console', 'CI with OIDC'].map((client) => (
@@ -419,7 +419,7 @@ const operations = [
           </ul>
           <div class="mx-auto h-10 w-px bg-border" aria-hidden="true"></div>
           <div class="mx-auto max-w-xl rounded-xl bg-primary-soft p-4 text-center ring-1 ring-primary/25">
-            <p class="font-medium text-primary-text">gantry</p>
+            <p class="font-medium text-primary-text">carrack</p>
             <p class="mt-1 font-mono text-xs text-muted-foreground">OCI · npm · cargo · /api/v1 · /auth · /metrics</p>
           </div>
           <div class="mx-auto h-5 w-px bg-border sm:hidden" aria-hidden="true"></div>
@@ -509,7 +509,7 @@ const operations = [
       <div class="mx-auto flex max-w-6xl flex-col items-start gap-6 px-5 py-16 sm:px-6 md:flex-row md:items-center md:justify-between">
         <div>
           <h2 id="cta-title" class="text-2xl font-semibold tracking-tight text-balance">Get started</h2>
-          <p class="mt-2 text-sm text-muted-foreground">Sign in to Gantry Cloud if you are on the allowlist, or clone the repository and run it.</p>
+          <p class="mt-2 text-sm text-muted-foreground">Sign in to Carrack Cloud if you are on the allowlist, or clone the repository and run it.</p>
         </div>
         <div class="flex flex-wrap gap-3">
           <a href={consoleUrl} class={buttonVariants({ size: 'xl' })}>

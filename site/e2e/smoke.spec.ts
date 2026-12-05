@@ -7,7 +7,7 @@ test('the homepage renders every section with working calls to action', async ({
 
   const response = await page.goto('/')
   expect(response?.status()).toBe(200)
-  await expect(page).toHaveTitle(/Gantry/)
+  await expect(page).toHaveTitle(/Carrack/)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('OCI, npm, and cargo registries in one container')
 
   for (const id of ['registries', 'security', 'deploy', 'architecture']) {
@@ -15,8 +15,8 @@ test('the homepage renders every section with working calls to action', async ({
   }
 
   const main = page.getByRole('main')
-  await expect(main.getByRole('link', { name: 'Sign in' }).first()).toHaveAttribute('href', 'https://console.gantry.willothy.dev')
-  await expect(main.getByRole('link', { name: 'Self-host' })).toHaveAttribute('href', /github\.com\/willothy\/gantry\/blob\/main\/deploy\/README\.md$/)
+  await expect(main.getByRole('link', { name: 'Sign in' }).first()).toHaveAttribute('href', 'https://console.carrack.dev')
+  await expect(main.getByRole('link', { name: 'Self-host' })).toHaveAttribute('href', /github\.com\/willothy\/carrack\/blob\/main\/deploy\/README\.md$/)
   await expect(page.getByText('early access').first()).toBeVisible()
 
   for (const snippet of ['docker login', 'npm config set registry', 'global-credential-providers', 'docker compose up -d']) {
@@ -34,7 +34,7 @@ test('the theme toggle switches modes and remembers the choice', async ({ page }
 
   await page.getByRole('button', { name: 'Toggle dark mode' }).click()
   await expect(html).toHaveClass(/dark/)
-  expect(await page.evaluate(() => localStorage.getItem('gantry.theme'))).toBe('dark')
+  expect(await page.evaluate(() => localStorage.getItem('carrack.theme'))).toBe('dark')
 
   await page.reload()
   await expect(html).toHaveClass(/dark/)
@@ -56,8 +56,8 @@ test('a copy button copies its snippet', async ({ page, context, browserName }, 
 
 test('metadata, icons, and the OG image are served', async ({ page, request }) => {
   await page.goto('/')
-  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://gantry.willothy.dev/og.png')
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://gantry.willothy.dev/')
+  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://carrack.dev/og.png')
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://carrack.dev/')
   for (const [path, type] of [
     ['/og.png', 'image/png'],
     ['/favicon.svg', 'image/svg+xml'],
