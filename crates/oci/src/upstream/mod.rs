@@ -10,6 +10,9 @@
 
 mod blobs;
 mod manifests;
+mod signatures;
+
+pub(crate) use signatures::sync_signatures;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 

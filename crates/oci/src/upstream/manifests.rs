@@ -36,6 +36,10 @@ impl Handler<'_> {
             Reference::Digest(digest) => self.manifest_by_digest(digest).await?,
             Reference::Tag(tag) => self.manifest_by_tag(tag).await?,
         };
+        if !head {
+            let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
+            self.check_signature(&package, &version).await?;
+        }
         let mut response = self.manifest_response(&version, head).await?;
         response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(status.as_str()));
         Ok(response)
@@ -134,7 +138,7 @@ impl Remote {
         Ok(version)
     }
 
-    async fn cached(&self, digest: &Digest) -> Result<Option<Version>> {
+    pub(super) async fn cached(&self, digest: &Digest) -> Result<Option<Version>> {
         match self.gantry.meta.package(&self.registry.id, &self.package).await? {
             Some(package) => self.gantry.meta.version(&package.id, digest.as_str()).await,
             None => Ok(None),
@@ -154,7 +158,7 @@ impl Remote {
     }
 
     /// Points `tag` at a version already cached, if it points elsewhere.
-    async fn retag(&self, tag: &str, version: &Version) -> Result<()> {
+    pub(super) async fn retag(&self, tag: &str, version: &Version) -> Result<()> {
         let current = self.gantry.meta.tag(&version.package_id, tag).await?;
         if current.is_some_and(|t| t.version_id == version.id) {
             return Ok(());
@@ -180,7 +184,7 @@ impl Remote {
     /// Fetches a manifest by tag or digest, refuses it unless it hashes to
     /// the digest asked for (and the one the upstream announced), and
     /// records it as a version, tagged `tag` if given.
-    async fn fetch_manifest(
+    pub(super) async fn fetch_manifest(
         &self,
         reference: String,
         expected: Option<Digest>,

@@ -266,6 +266,14 @@ pub struct ServeArgs {
     #[arg(help_heading = "Outbound requests", long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
     pub outbound_allow_cidrs: Vec<IpNet>,
 
+    /// A Sigstore trusted_root.json to verify keyless signatures against,
+    /// replacing the public-good root built into Gantry: a private Sigstore
+    /// deployment's (`cosign trusted-root create`), or a newer public-good
+    /// root from Sigstore's TUF repository. Read at startup; verification never
+    /// makes network calls. A registry's signature policy may carry its own.
+    #[arg(help_heading = "Signatures", long, env = "GANTRY_SIGNATURE_TRUSTED_ROOT")]
+    pub signature_trusted_root: Option<PathBuf>,
+
     /// How long a webhook delivery is retried after it is enqueued (or
     /// redelivered) before it is given up as failed.
     #[arg(help_heading = "Webhooks", long, env = "GANTRY_WEBHOOK_RETRY_FOR", default_value = "24h")]

@@ -146,8 +146,16 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         let interval = audit_export::interval(args.audit_export_roll_after.0);
         workers.push(tokio::spawn(Exporter::new(gantry.clone(), sinks).run(interval, draining.clone())));
     }
+    let signatures = match &args.signature_trusted_root {
+        Some(path) => {
+            let root = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            gantry_oci::Signatures::new(Some(&root)).with_context(|| format!("loading {}", path.display()))?
+        }
+        None => gantry_oci::Signatures::default(),
+    };
     let settings = Settings {
         dashboard_origins: args.dashboard_origins,
+        signatures: Arc::new(signatures),
         encryption_key,
         gc,
         cloud,
