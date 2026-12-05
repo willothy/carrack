@@ -13,8 +13,8 @@ export const Route = createFileRoute('/account/')({
 })
 
 /**
- * Who the person is, as their identity provider says: Gantry Cloud (from GitHub, Google, an email link, or company
- * SSO) or, self-hosted, the org's single sign-on. Gantry does not edit any of it.
+ * Who the person is, as their identity provider says: Carrack Cloud (from GitHub, Google, an email link, or company
+ * SSO) or, self-hosted, the org's single sign-on. Carrack does not edit any of it.
  */
 function Profile() {
   const target = useTarget()
@@ -28,7 +28,7 @@ function Profile() {
   const source =
     target.mode === 'self-hosted'
       ? 'Your name and email come from your organization’s single sign-on.'
-      : 'Your name, email, and picture come from how you sign in to Gantry Cloud: GitHub, an email link, or your company’s single sign-on.'
+      : 'Your name, email, and picture come from how you sign in to Carrack Cloud: GitHub, an email link, or your company’s single sign-on.'
   return (
     <>
       <PageHeader title="Profile" description={source} />

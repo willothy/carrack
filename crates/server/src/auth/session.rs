@@ -3,14 +3,14 @@
 //! in, and `POST /auth/logout` revokes the calling session.
 
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::{Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::{Actor, AuditRecord},
     auth::{TokenKind, hash_secret},
     service::NewToken,
 };
-use gantry_oidc::pkce_challenge;
+use carrack_oidc::pkce_challenge;
+use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ pub struct Inspect {
 /// browser in as them. Codes a dashboard started (with PKCE) are refused;
 /// the code stays redeemable until it expires.
 pub async fn inspect(State(state): State<ApiState>, Json(body): Json<Inspect>) -> Result<Json<Value>, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let unknown = || Error::invalid("the code is invalid, expired, or already used");
     let code = meta.take_sso_code(&hash_secret(&body.code)).await?.ok_or_else(unknown)?;
     meta.create_sso_code(&code).await?;
@@ -60,7 +60,7 @@ pub async fn redeem(
     Client(ctx): Client,
     Json(body): Json<Redeem>,
 ) -> Result<Json<Value>, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let code = meta
         .take_sso_code(&hash_secret(&body.code))
         .await?
@@ -78,7 +78,7 @@ pub async fn redeem(
         org_id: code.org_id.clone(),
         user_id: Some(user.id.clone()),
         name: user.email.clone(),
-        description: Some(if code.org_id.is_some() { "SSO session" } else { "Gantry Cloud session" }.to_owned()),
+        description: Some(if code.org_id.is_some() { "SSO session" } else { "Carrack Cloud session" }.to_owned()),
         grants: Vec::new(),
         instance_admin: false,
         allowed_cidrs: Vec::new(),
@@ -88,7 +88,7 @@ pub async fn redeem(
         actor: Actor::user(&user),
         ..ctx.audit(code.org_id.as_deref(), "auth.login", "", json!({ "email": user.email, "expires_at": expires_at }))
     };
-    let (token, session) = state.gantry.mint_token(new, Some(user.id.clone()), audit).await?;
+    let (token, session) = state.carrack.mint_token(new, Some(user.id.clone()), audit).await?;
     if let Some(sign_in) = &code.sign_in {
         meta.put_session_sign_in(&token.id, sign_in).await?;
     }
@@ -101,6 +101,6 @@ pub async fn logout(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<St
         return Err(Error::invalid("logout ends sign-in sessions; revoke API tokens through the tokens API").into());
     }
     let audit = ctx.audit(token.org_id.as_deref(), "auth.logout", &token.id, json!({}));
-    state.gantry.meta.revoke_token(&token.id, &audit).await?;
+    state.carrack.meta.revoke_token(&token.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }

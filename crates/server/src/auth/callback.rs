@@ -1,4 +1,4 @@
-//! `GET /auth/callback`: the IdP sends the browser back here. Gantry redeems
+//! `GET /auth/callback`: the IdP sends the browser back here. Carrack redeems
 //! the IdP's code, verifies the ID token, provisions the user, and hands the
 //! dashboard a one-time code of its own.
 
@@ -7,12 +7,12 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     identity::normalize_email,
     identity::{SignIn, SsoState, User},
 };
-use gantry_oidc::{Claims, Expected};
+use carrack_oidc::{Claims, Expected};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -36,7 +36,7 @@ pub async fn callback(
     Query(params): Query<CallbackParams>,
 ) -> Result<Response, ApiError> {
     let pending = match (&params.state, browser_binding(&headers)) {
-        (Some(idp_state), Some(binding)) => state.gantry.meta.take_sso_state(&bound_id(idp_state, binding)).await?,
+        (Some(idp_state), Some(binding)) => state.carrack.meta.take_sso_state(&bound_id(idp_state, binding)).await?,
         _ => None,
     };
     let pending = pending.ok_or_else(|| {
@@ -75,20 +75,20 @@ async fn org_sign_in(
     org_id: &str,
     code: &str,
 ) -> Result<(User, SignIn), Failure> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let org = meta.org_by_id(org_id).await?.ok_or_else(|| Error::not_found("org"))?;
     let connection = meta
         .sso_connection(&org.id)
         .await?
         .ok_or_else(|| Failure { code: "sso_not_configured", description: "this org has no SSO connection".into() })?;
     let key =
-        state.settings.encryption_key.as_ref().ok_or_else(|| Error::internal("GANTRY_ENCRYPTION_KEY is not set"))?;
+        state.settings.encryption_key.as_ref().ok_or_else(|| Error::internal("CARRACK_ENCRYPTION_KEY is not set"))?;
     let secret = String::from_utf8(key.decrypt(&org.id, &connection.client_secret)?).map_err(Error::internal)?;
 
     let client = (connection.client_id.as_str(), secret.as_str());
     let id_token = state
         .oidc
-        .exchange_code(&connection.issuer, client, code, &callback_url(&state.gantry), &pending.idp_verifier)
+        .exchange_code(&connection.issuer, client, code, &callback_url(&state.carrack), &pending.idp_verifier)
         .await
         .map_err(Failure::denied)?;
     let expected = Expected { audience: &connection.client_id, nonce: Some(&pending.nonce) };
@@ -97,7 +97,7 @@ async fn org_sign_in(
     allowed_domain(state, &org, &connection.allowed_domains, &profile.email).await?;
     let sign_in = SignIn { method: "oidc".into(), connection: Some(connection.issuer.clone()), ..Default::default() };
     let user = super::provision::provision(
-        &state.gantry,
+        &state.carrack,
         ctx,
         &org,
         &connection.issuer,
@@ -109,16 +109,16 @@ async fn org_sign_in(
     Ok((user, sign_in))
 }
 
-/// A sign-in through Gantry Cloud: the user, and the orgs their verified
+/// A sign-in through Carrack Cloud: the user, and the orgs their verified
 /// email domain auto-joins, but no other membership.
 async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &str) -> Result<(User, SignIn), Failure> {
     let cloud = state.settings.cloud.as_ref().ok_or_else(|| Error::internal("cloud sign-in without cloud mode"))?;
     let client = cloud.client().ok_or_else(|| Failure {
         code: "temporarily_unavailable",
-        description: "this server is not registered with Gantry Cloud".into(),
+        description: "this server is not registered with Carrack Cloud".into(),
     })?;
     let id_token = client
-        .exchange_code(&cloud.oidc, code, &callback_url(&state.gantry), &pending.idp_verifier)
+        .exchange_code(&cloud.oidc, code, &callback_url(&state.carrack), &pending.idp_verifier)
         .await
         .map_err(Failure::denied)?;
     let expected = Expected { audience: &client.client_id, nonce: Some(&pending.nonce) };
@@ -141,7 +141,7 @@ async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &s
     };
     let cloud_session = claims.get("sid").and_then(Value::as_str).map(str::to_owned);
     let sign_in = SignIn { method: "cloud".into(), connection: None, sso_domains, amr, cloud_session };
-    let user = super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, &sign_in, profile).await?;
+    let user = super::provision::provision_cloud(&state.carrack, ctx, &client.issuer, &sign_in, profile).await?;
     Ok((user, sign_in))
 }
 

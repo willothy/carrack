@@ -1,5 +1,5 @@
 //! Which address a request comes from, behind proxies that cannot be
-//! bypassed. Only a header the proxy in front of Gantry sets itself can be
+//! bypassed. Only a header the proxy in front of Carrack sets itself can be
 //! trusted: `X-Forwarded-For` arrives with whatever the client put in it, and
 //! a proxy appends to it, so only its last entry (the one that proxy added) is
 //! the client's address.
@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderName};
 const FORWARDED_FOR: &str = "x-forwarded-for";
 const FLY_CLIENT_IP: &str = "fly-client-ip";
 
-/// Where client addresses come from (`GANTRY_CLIENT_IP_HEADER`).
+/// Where client addresses come from (`CARRACK_CLIENT_IP_HEADER`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ClientIp {
     /// The TCP peer: no proxy in front.
@@ -31,7 +31,7 @@ pub enum ClientIp {
 impl ClientIp {
     /// The configured source, else `Fly-Client-IP` on Fly.io (`FLY_APP_NAME`
     /// is set), else the last `X-Forwarded-For` entry when proxy headers are
-    /// trusted (`GANTRY_TRUST_PROXY_HEADERS`), else the peer.
+    /// trusted (`CARRACK_TRUST_PROXY_HEADERS`), else the peer.
     pub fn configured(header: Option<ClientIp>, trust_proxy_headers: bool) -> Self {
         let on_fly = std::env::var_os("FLY_APP_NAME").is_some();
         Self::choose(header, on_fly, trust_proxy_headers)

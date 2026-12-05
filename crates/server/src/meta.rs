@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use gantry_core::{blob::Bucket, meta::MetaStore};
-use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_turso::{AuthToken, BucketLog, TursoMeta, TursoSync};
-use gantry_server::observability::InstrumentedMeta;
+use carrack_core::{blob::Bucket, meta::MetaStore};
+use carrack_meta_postgres::PostgresMeta;
+use carrack_meta_turso::{AuthToken, BucketLog, TursoMeta, TursoSync};
+use carrack_server::observability::InstrumentedMeta;
 
 use crate::{
     cli::ServeArgs,
@@ -29,7 +29,7 @@ impl Metadata {
 }
 
 /// Opens the metadata store the arguments select. `storage` is the blob
-/// bucket, which `GANTRY_META_LOG=bucket` shares. Rotated database
+/// bucket, which `CARRACK_META_LOG=bucket` shares. Rotated database
 /// credentials and Turso tokens are picked up as their files change.
 pub async fn open(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &str)) -> anyhow::Result<Metadata> {
     let mut metadata = open_backend(args, secrets, storage).await?;
@@ -59,7 +59,7 @@ async fn open_backend(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &s
                     }
                 });
             }
-            let parsed = url::Url::parse(&url.get()).context("parsing GANTRY_DATABASE_URL")?;
+            let parsed = url::Url::parse(&url.get()).context("parsing CARRACK_DATABASE_URL")?;
             let location = format!("postgres://{}{}", parsed.host_str().unwrap_or(""), parsed.path());
             Ok(Metadata::plain(meta, location))
         }
@@ -89,7 +89,7 @@ async fn open_backend(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &s
                     (Bucket::new(bucket.store.clone(), prefix), format!("{}/meta", location.trim_end_matches('/')))
                 }
                 url => {
-                    let opened = storage::open(url).context("opening GANTRY_META_LOG")?;
+                    let opened = storage::open(url).context("opening CARRACK_META_LOG")?;
                     (opened.bucket, opened.location)
                 }
             };
@@ -117,8 +117,8 @@ async fn open_backend(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &s
 mod tests {
     use std::sync::Arc;
 
+    use carrack_core::blob::Bucket;
     use clap::Parser;
-    use gantry_core::blob::Bucket;
     use object_store::memory::InMemory;
 
     use crate::cli::Cli;
@@ -126,7 +126,7 @@ mod tests {
     async fn open(args: &[&str]) -> anyhow::Result<()> {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().to_str().unwrap();
-        let cli = Cli::try_parse_from(["gantry", "--data-dir", data_dir].iter().chain(args)).unwrap();
+        let cli = Cli::try_parse_from(["carrack", "--data-dir", data_dir].iter().chain(args)).unwrap();
         let bucket = Bucket::new(Arc::new(InMemory::new()), "");
         let secrets = crate::settings::check(&cli.serve)?;
         super::open(&cli.serve, &secrets, (&bucket, "memory:///")).await.map(|_| ())
@@ -134,7 +134,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_bucket_log_refuses_other_backends() {
-        for other in [["--database-url", "postgres://localhost/gantry"], ["--turso-database-url", "http://localhost:1"]]
+        for other in
+            [["--database-url", "postgres://localhost/carrack"], ["--turso-database-url", "http://localhost:1"]]
         {
             let err = open(&[&["--meta-log", "bucket"][..], &other[..]].concat()).await.unwrap_err().to_string();
             assert!(err.contains("cannot be combined"), "{err}");

@@ -57,5 +57,5 @@ export function slugify(name: string): string {
 /** Org and server short names: lowercase letters, digits, and inner dashes. */
 export const slugPattern = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
 
-/** Gantry Cloud tenant slugs are 3 to 40 characters. */
+/** Carrack Cloud tenant slugs are 3 to 40 characters. */
 export const tenantSlugPattern = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/

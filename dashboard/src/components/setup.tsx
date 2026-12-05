@@ -13,7 +13,7 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
   const cargoName = `${org.slug}-${registry.slug}`
   const steps: { title: string; text?: string; label?: string; code: string }[] = {
     oci: [
-      { title: 'Sign in', text: 'Use any username; the password is a Gantry token.', code: `docker login ${url.host} -u ci` },
+      { title: 'Sign in', text: 'Use any username; the password is a Carrack token.', code: `docker login ${url.host} -u ci` },
       {
         title: 'Push',
         text: 'Image names are the org, the registry, then any repository path.',
@@ -24,14 +24,14 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
     npm: [
       {
         title: 'Configure .npmrc',
-        text: 'Add this to the project or ~/.npmrc. npm login is not used; GANTRY_TOKEN holds a Gantry token.',
+        text: 'Add this to the project or ~/.npmrc. npm login is not used; CARRACK_TOKEN holds a Carrack token.',
         label: '.npmrc',
-        code: `registry=${url.origin}/npm/${path}/\n//${url.host}/npm/${path}/:_authToken=\${GANTRY_TOKEN}`,
+        code: `registry=${url.origin}/npm/${path}/\n//${url.host}/npm/${path}/:_authToken=\${CARRACK_TOKEN}`,
       },
       {
-        title: 'Or send only one scope to Gantry',
+        title: 'Or send only one scope to Carrack',
         label: '.npmrc',
-        code: `@${org.slug}:registry=${url.origin}/npm/${path}/\n//${url.host}/npm/${path}/:_authToken=\${GANTRY_TOKEN}`,
+        code: `@${org.slug}:registry=${url.origin}/npm/${path}/\n//${url.host}/npm/${path}/:_authToken=\${CARRACK_TOKEN}`,
       },
       { title: 'Publish and install', code: `npm publish\nnpm install @${org.slug}/my-package` },
     ],
@@ -44,7 +44,7 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
       },
       {
         title: 'Sign in and publish',
-        text: 'Paste a Gantry token with read and write on this registry when cargo asks.',
+        text: 'Paste a Carrack token with read and write on this registry when cargo asks.',
         code: `cargo login --registry ${cargoName}\ncargo publish --registry ${cargoName}`,
       },
       { title: 'Depend on a crate', label: 'Cargo.toml', code: `[dependencies]\nmy-crate = { version = "0.1", registry = "${cargoName}" }` },

@@ -2,17 +2,17 @@
 //! syncing: a replacement replica on an empty disk comes back with
 //! everything acknowledged before the old one went away.
 
-use gantry_core::{
+use carrack_core::{
     Digest,
     audit::{Actor, AuditQuery, AuditRecord, GENESIS_HASH, verify_events},
     meta::MetaStore,
     model::{Org, Publish, RefKind, Registry, RegistryFormat, VersionRef, Visibility, new_id},
 };
-use gantry_meta_tests::fixtures;
-use gantry_meta_turso::TursoMeta;
+use carrack_meta_tests::fixtures;
+use carrack_meta_turso::TursoMeta;
 use serde_json::json;
 
-gantry_meta_tests::suite!(fixtures::turso_synced);
+carrack_meta_tests::suite!(fixtures::turso_synced);
 
 fn record(org_id: Option<&str>, action: &str) -> AuditRecord {
     AuditRecord {
@@ -26,7 +26,7 @@ fn record(org_id: Option<&str>, action: &str) -> AuditRecord {
     }
 }
 
-async fn chain(meta: &dyn MetaStore, org_id: Option<&str>) -> Vec<gantry_core::audit::AuditEvent> {
+async fn chain(meta: &dyn MetaStore, org_id: Option<&str>) -> Vec<carrack_core::audit::AuditEvent> {
     let query = AuditQuery { org_id: org_id.map(str::to_owned), limit: 1000, ascending: true, ..Default::default() };
     meta.list_audit(&query).await.unwrap()
 }

@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
-import { gantry, instanceToken, seeded, signIn } from './support'
+import { carrack, instanceToken, seeded, signIn } from './support'
 
 /** Captures the shell, account, instance, org Security, and registry deletion screens in both themes into SCREENSHOTS_DIR. */
 const dir = process.env.SCREENSHOTS_DIR
@@ -62,8 +62,8 @@ for (const theme of ['light', 'dark'] as const) {
 
     const slug = `old-${theme}`
     const auth = { authorization: `Bearer ${instanceToken()}` }
-    await request.delete(`${gantry}/api/v1/orgs/acme/registries/${slug}`, { headers: auth })
-    await request.post(`${gantry}/api/v1/orgs/acme/registries`, { headers: auth, data: { slug, format: 'npm', visibility: 'private' } })
+    await request.delete(`${carrack}/api/v1/orgs/acme/registries/${slug}`, { headers: auth })
+    await request.post(`${carrack}/api/v1/orgs/acme/registries`, { headers: auth, data: { slug, format: 'npm', visibility: 'private' } })
     await page.goto(`/acme/registries/${slug}?tab=settings`)
     await expect(page.getByText('Danger zone')).toBeVisible()
     await shot('12-registry-settings')

@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::{
+use carrack_core::{
     Digest,
     digest::{Algorithm, Hasher},
     model::{BlobLink, Publish, RefKind, Version, VersionRef},
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::{Handler, INDEX_MEDIA_TYPE, OciError, Reference, Result, names, signatures::artifact_tag_subject};
 
 /// The largest manifest read from an upstream; pushes are limited by
-/// `GANTRY_MANIFEST_BODY_LIMIT`.
+/// `CARRACK_MANIFEST_BODY_LIMIT`.
 pub(crate) const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The content a manifest points at: config and layers, index entries, and its subject.
@@ -77,9 +77,9 @@ impl Handler<'_> {
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
         let by_digest = matches!(reference, Reference::Digest(_));
         let version = match reference {
-            Reference::Digest(digest) => self.gantry.meta.version(&package.id, digest.as_str()).await?,
-            Reference::Tag(tag) => match self.gantry.meta.tag(&package.id, tag).await? {
-                Some(tag) => self.gantry.meta.version(&package.id, &tag.version).await?,
+            Reference::Digest(digest) => self.carrack.meta.version(&package.id, digest.as_str()).await?,
+            Reference::Tag(tag) => match self.carrack.meta.tag(&package.id, tag).await? {
+                Some(tag) => self.carrack.meta.version(&package.id, &tag.version).await?,
                 None => None,
             },
         };
@@ -93,7 +93,7 @@ impl Handler<'_> {
     pub(crate) async fn manifest_response(&self, version: &Version, head: bool) -> Result<Response> {
         let digest = version.digest.clone().ok_or_else(OciError::manifest_unknown)?;
         let media_type = version.metadata.get("mediaType").and_then(Value::as_str).unwrap_or(INDEX_MEDIA_TYPE);
-        let body = if head { Body::empty() } else { Body::from(self.gantry.blobs.read(&digest).await?) };
+        let body = if head { Body::empty() } else { Body::from(self.carrack.blobs.read(&digest).await?) };
         Ok(Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, media_type)
@@ -104,7 +104,7 @@ impl Handler<'_> {
     }
 
     pub(crate) async fn put_manifest(&self, reference: Reference<'_>, body: Body) -> Result<Response> {
-        let limit = self.gantry.body_limits.manifest;
+        let limit = self.carrack.body_limits.manifest;
         let bytes = to_bytes(body, limit).await.map_err(|_| {
             OciError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -151,7 +151,7 @@ impl Handler<'_> {
             .map(|r| r.digest.clone())
             .collect();
         let linked = match &package {
-            Some(p) => self.gantry.meta.touch_blob_links(&p.id, &blobs).await?,
+            Some(p) => self.carrack.meta.touch_blob_links(&p.id, &blobs).await?,
             None => Vec::new(),
         };
         for reference in &refs {
@@ -160,7 +160,7 @@ impl Handler<'_> {
                 (_, RefKind::Blob) => !blobs.contains(&reference.digest) || linked.contains(&reference.digest),
                 (None, RefKind::Manifest) => false,
                 (Some(p), RefKind::Manifest) => {
-                    self.gantry.meta.version(&p.id, reference.digest.as_str()).await?.is_some()
+                    self.carrack.meta.version(&p.id, reference.digest.as_str()).await?.is_some()
                 }
             };
             if !known {
@@ -169,9 +169,9 @@ impl Handler<'_> {
         }
 
         let size = bytes.len() as i64;
-        self.gantry.blobs.put_bytes(bytes, algorithm).await?;
+        self.carrack.blobs.put_bytes(bytes, algorithm).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some(media_type.clone()) };
-        self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
+        self.carrack.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
 
         let subject = doc.get("subject").and_then(|s| s.get("digest")).and_then(Value::as_str).map(str::to_owned);
         let metadata = manifest_metadata(&doc, &media_type);
@@ -191,7 +191,7 @@ impl Handler<'_> {
             tags: tag.clone().into_iter().collect(),
             created_by: self.ctx.actor_id(),
         };
-        let published = self.gantry.meta.publish(&publish, &audit).await?;
+        let published = self.carrack.meta.publish(&publish, &audit).await?;
         let signed = subject.as_deref().and_then(|s| s.parse::<Digest>().ok());
         if let Some(signed) = signed.or_else(|| tag.as_deref().and_then(artifact_tag_subject)) {
             self.signatures_changed(&published.package, Some(&signed)).await;
@@ -212,14 +212,14 @@ impl Handler<'_> {
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
         match reference {
             Reference::Digest(digest) => {
-                let version: Option<_> = self.gantry.meta.version(&package.id, digest.as_str()).await?;
+                let version: Option<_> = self.carrack.meta.version(&package.id, digest.as_str()).await?;
                 let version = version.ok_or_else(OciError::manifest_unknown)?;
                 let audit = self.audit("version.delete", &format!("@{digest}"), json!({}));
-                self.gantry.meta.delete_version(&version.id, &audit).await?;
+                self.carrack.meta.delete_version(&version.id, &audit).await?;
             }
             Reference::Tag(tag) => {
                 let audit = self.audit("tag.delete", &format!(":{tag}"), json!({}));
-                if !self.gantry.meta.delete_tag(&package.id, tag, &audit).await? {
+                if !self.carrack.meta.delete_tag(&package.id, tag, &audit).await? {
                     return Err(OciError::manifest_unknown());
                 }
             }

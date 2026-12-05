@@ -31,23 +31,23 @@ use crate::{
     security::{CloudSessions, OrgSecurity, SecurityBlock},
     upstream::Upstreams,
 };
-use gantry_outbound::Policy;
+use carrack_outbound::Policy;
 
 #[derive(Clone, Debug)]
-pub struct GantryConfig {
+pub struct CarrackConfig {
     /// The externally reachable base URL, used in auth challenges and links.
     pub public_url: Url,
     /// Trust the last `X-Forwarded-For` entry for client IPs; enable only
-    /// behind a proxy. [`Gantry::with_client_ip`] chooses another source.
+    /// behind a proxy. [`Carrack::with_client_ip`] chooses another source.
     pub trust_proxy_headers: bool,
 }
 
 /// Shared state every format and the management API build on.
-pub struct Gantry {
+pub struct Carrack {
     pub meta: Arc<dyn MetaStore>,
     pub blobs: BlobStore,
     pub sessions: SessionSigner,
-    pub config: GantryConfig,
+    pub config: CarrackConfig,
     /// Which addresses requests to user-configured URLs may reach.
     pub outbound: Policy,
     /// What pull-through cache registries share: see [`crate::upstream`].
@@ -63,7 +63,7 @@ pub struct Gantry {
     /// Names this process when it takes leases.
     pub(crate) instance_id: String,
     pub(crate) session_keys_reloaded: Mutex<Option<std::time::Instant>>,
-    /// The linked Gantry Cloud, asked whether cloud sessions are still live.
+    /// The linked Carrack Cloud, asked whether cloud sessions are still live.
     cloud_sessions: OnceLock<Arc<dyn CloudSessions>>,
 }
 
@@ -105,10 +105,10 @@ pub struct NewToken {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-impl Gantry {
-    pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: GantryConfig) -> Result<Self> {
+impl Carrack {
+    pub async fn new(meta: Arc<dyn MetaStore>, blobs: BlobStore, config: CarrackConfig) -> Result<Self> {
         let client_ip = if config.trust_proxy_headers { ClientIp::ForwardedFor } else { ClientIp::Peer };
-        let gantry = Self {
+        let carrack = Self {
             meta,
             blobs,
             sessions: SessionSigner::from_keys(Vec::new()),
@@ -123,40 +123,40 @@ impl Gantry {
             session_keys_reloaded: Mutex::default(),
             cloud_sessions: OnceLock::new(),
         };
-        gantry.load_session_keys().await?;
-        Ok(gantry)
+        carrack.load_session_keys().await?;
+        Ok(carrack)
     }
 
-    /// Sets the key upstream passwords are sealed with (`GANTRY_ENCRYPTION_KEY`).
+    /// Sets the key upstream passwords are sealed with (`CARRACK_ENCRYPTION_KEY`).
     pub fn with_encryption_key(mut self, key: EncryptionKey) -> Self {
         self.upstream = Upstreams::new(Some(key), &self.outbound);
         self
     }
 
     /// Lets requests to user-configured URLs reach the policy's allowed
-    /// ranges (`GANTRY_OUTBOUND_ALLOW_CIDRS`) besides public addresses.
+    /// ranges (`CARRACK_OUTBOUND_ALLOW_CIDRS`) besides public addresses.
     pub fn with_outbound(mut self, policy: Policy) -> Self {
         self.upstream = Upstreams::new(self.upstream.key.take(), &policy);
         self.outbound = policy;
         self
     }
 
-    /// Sets the body limits (`GANTRY_MANIFEST_BODY_LIMIT`,
-    /// `GANTRY_NPM_DOCUMENT_BODY_LIMIT`) and upload slots
-    /// (`GANTRY_UPLOAD_CONCURRENCY`).
+    /// Sets the body limits (`CARRACK_MANIFEST_BODY_LIMIT`,
+    /// `CARRACK_NPM_DOCUMENT_BODY_LIMIT`) and upload slots
+    /// (`CARRACK_UPLOAD_CONCURRENCY`).
     pub fn with_limits(mut self, body_limits: BodyLimits, uploads: UploadSlots) -> Self {
         self.body_limits = body_limits;
         self.uploads = uploads;
         self
     }
 
-    /// Ends sessions signed in through Gantry Cloud once the cloud session
+    /// Ends sessions signed in through Carrack Cloud once the cloud session
     /// that opened them is signed out there. Set once, by cloud mode.
     pub fn set_cloud_sessions(&self, cloud: Arc<dyn CloudSessions>) {
         let _ = self.cloud_sessions.set(cloud);
     }
 
-    /// Sets where client addresses come from (`GANTRY_CLIENT_IP_HEADER`).
+    /// Sets where client addresses come from (`CARRACK_CLIENT_IP_HEADER`).
     pub fn with_client_ip(mut self, client_ip: ClientIp) -> Self {
         self.client_ip = client_ip;
         self
@@ -342,7 +342,7 @@ impl Gantry {
     }
 
     /// What the org's sign-in rules keep out, when the org has any: see
-    /// [`Gantry::security_blocks`].
+    /// [`Carrack::security_blocks`].
     pub async fn org_security_blocks(
         &self,
         org_id: &str,
@@ -355,7 +355,7 @@ impl Gantry {
         }
     }
 
-    /// Whether `security` keeps a session out of its org. Only Gantry Cloud
+    /// Whether `security` keeps a session out of its org. Only Carrack Cloud
     /// sessions (which act in every membership) are held to sign-in rules:
     /// per-org SSO sessions answer to the org's IdP, and API tokens are not
     /// sign-ins. `sign_in` caches the session's record across orgs.
@@ -372,7 +372,7 @@ impl Gantry {
     }
 
     /// Whether SSO enforcement keeps a session or user-bound token out of an
-    /// org: the org enforces SSO and [`Gantry::sso_required`] says the
+    /// org: the org enforces SSO and [`Carrack::sso_required`] says the
     /// credential did not come through it. `sign_in` caches the
     /// credential's record across orgs.
     pub async fn sso_blocks(
@@ -391,7 +391,7 @@ impl Gantry {
     /// Whether the org's SSO enforcement, when on, would keep this session
     /// out: the user's email is at one of the org's verified domains and the
     /// session was not signed in through the org's SSO (its current
-    /// connection, or for a Gantry Cloud session, the SSO of the company that
+    /// connection, or for a Carrack Cloud session, the SSO of the company that
     /// verified the domain at the cloud). Sessions with no record of how they
     /// were signed in count as signed in some other way. A user-bound token
     /// carries the record of the session that created or last authorized it,
@@ -428,7 +428,7 @@ impl Gantry {
     }
 
     /// Whether a sign-in came through the org's SSO for someone at `domain`:
-    /// its current connection, or the Gantry Cloud company SSO that verified
+    /// its current connection, or the Carrack Cloud company SSO that verified
     /// the domain.
     async fn sign_in_satisfies(&self, org_id: &str, domain: &str, record: Option<&SignIn>) -> Result<bool> {
         let Some(record) = record else { return Ok(false) };
@@ -560,12 +560,12 @@ impl Gantry {
         self.ensure_bootstrap_token_until(full, None).await
     }
 
-    /// Like [`Gantry::ensure_bootstrap_token`], creating it to expire at
+    /// Like [`Carrack::ensure_bootstrap_token`], creating it to expire at
     /// `expires_at`. A token that exists keeps its expiry: revoked or
     /// expired, it stays so.
     pub async fn ensure_bootstrap_token_until(&self, full: &str, expires_at: Option<DateTime<Utc>>) -> Result<()> {
         let (id, secret) = parse_token(full)
-            .ok_or_else(|| Error::invalid("the bootstrap token must come from `gantry token generate`"))?;
+            .ok_or_else(|| Error::invalid("the bootstrap token must come from `carrack token generate`"))?;
         if let Some((token, hash)) = self.meta.token(id).await? {
             if !secret_matches(secret, &hash) {
                 return Err(Error::conflict("a different token already uses the bootstrap token's id"));
@@ -584,7 +584,7 @@ impl Gantry {
                 org_id: None,
                 user_id: None,
                 name: "bootstrap".to_owned(),
-                description: Some("Instance administrator token from GANTRY_BOOTSTRAP_TOKEN".to_owned()),
+                description: Some("Instance administrator token from CARRACK_BOOTSTRAP_TOKEN".to_owned()),
                 grants: Vec::new(),
                 instance_admin: true,
                 allowed_cidrs: Vec::new(),

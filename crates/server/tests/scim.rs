@@ -4,13 +4,13 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditRecord},
     auth::{Action, Grant, TokenKind},
     blob::{BlobStore, Bucket},
     identity::UserIdentity,
-    service::{GantryConfig, NewToken},
+    service::{CarrackConfig, NewToken},
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header};
@@ -24,22 +24,22 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), gantry, _meta: guard };
+    let server = Server { base, admin, http: Client::new(), carrack, _meta: guard };
     for slug in ["acme", "other"] {
         server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": slug }))).await;
     }
@@ -116,7 +116,7 @@ impl Server {
 
     /// A user-bound credential minted for `user_id` as if they had created it.
     async fn credential(&self, user_id: &str, kind: TokenKind) -> String {
-        let org = self.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+        let org = self.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
         let new = NewToken {
             kind,
             org_id: Some(org.id.clone()),
@@ -141,7 +141,7 @@ impl Server {
             ip: None,
             user_agent: None,
         };
-        self.gantry.mint_token(new, None, audit).await.unwrap().1
+        self.carrack.mint_token(new, None, audit).await.unwrap().1
     }
 
     /// Links the user to an identity, as their first sign-in does.
@@ -161,7 +161,7 @@ impl Server {
             ip: None,
             user_agent: None,
         };
-        self.gantry.meta.add_user_identity(&identity, &audit).await.unwrap();
+        self.carrack.meta.add_user_identity(&identity, &audit).await.unwrap();
     }
 }
 
@@ -181,7 +181,7 @@ async fn scim_tokens_are_shown_once_rotated_and_scoped() {
     assert_eq!((settings["token"].clone(), settings["served_by"].clone()), (Value::Null, json!("server")));
 
     let first = server.scim_token("acme").await;
-    assert!(first.starts_with("gty_"));
+    assert!(first.starts_with("cky_"));
     server.ok(&first, Method::GET, "/Users", None).await;
     let settings = server.api(Method::GET, "/api/v1/orgs/acme/scim", None).await;
     assert!(settings["token"]["id"].is_string() && settings.get("secret").is_none());
@@ -451,7 +451,7 @@ async fn entra_provisioning_flow() {
 async fn errors_follow_rfc_7644() {
     let server = start().await;
     let token = server.scim_token("acme").await;
-    let (status, body) = server.scim("gty_nope", Method::GET, "/Users", None).await;
+    let (status, body) = server.scim("cky_nope", Method::GET, "/Users", None).await;
     assert_error(status, &body, StatusCode::UNAUTHORIZED, None);
     let response = server.http.get(format!("{}/scim/v2/acme/Users", server.base)).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

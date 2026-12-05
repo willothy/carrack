@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
-use gantry_core::{
+use carrack_core::{
     Digest,
     auth::Action,
     model::{Version, Visibility},
@@ -46,7 +46,7 @@ pub async fn file(access: Access, Path(IndexPath { path }): Path<IndexPath>, hea
         return upstream::index_file(&access, name, &path, &headers).await;
     }
     let package = access.find_crate(name, Action::Read).await?;
-    let versions = access.gantry.meta.list_versions(&package.id).await?;
+    let versions = access.carrack.meta.list_versions(&package.id).await?;
     if versions.is_empty() {
         return Err(CargoError::not_found(format!("crate `{name}`")));
     }

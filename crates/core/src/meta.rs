@@ -445,7 +445,7 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Creates or replaces a team's SCIM record; deleting the team deletes it.
     async fn put_scim_group(&self, group: &ScimGroup, audit: &AuditRecord) -> Result<()>;
 
-    /// This server's Gantry Cloud registration, if it has one.
+    /// This server's Carrack Cloud registration, if it has one.
     async fn cloud_link(&self) -> Result<Option<CloudLink>>;
     /// Creates or replaces the registration.
     async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()>;

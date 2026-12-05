@@ -3,19 +3,19 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "gantry.dashboard.fullname" . }}
+  name: {{ include "carrack.dashboard.fullname" . }}
   labels:
-    {{- include "gantry.labels" . | nindent 4 }}
+    {{- include "carrack.labels" . | nindent 4 }}
     app.kubernetes.io/component: dashboard
 spec:
   replicas: {{ $d.replicaCount }}
   selector:
     matchLabels:
-      {{- include "gantry.dashboard.selectorLabels" . | nindent 6 }}
+      {{- include "carrack.dashboard.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "gantry.dashboard.selectorLabels" . | nindent 8 }}
+        {{- include "carrack.dashboard.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: dashboard
       {{- with $d.podAnnotations }}
       annotations:
@@ -40,9 +40,9 @@ spec:
           env:
             - name: PORT
               value: "3000"
-            # Browsers call Gantry at this URL directly; the dashboard's CSP allows only it.
-            - name: GANTRY_API_URL
-              value: {{ include "gantry.publicUrl" . | quote }}
+            # Browsers call Carrack at this URL directly; the dashboard's CSP allows only it.
+            - name: CARRACK_API_URL
+              value: {{ include "carrack.publicUrl" . | quote }}
           livenessProbe:
             httpGet: { path: /, port: http }
             periodSeconds: 15
@@ -69,9 +69,9 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "gantry.dashboard.fullname" . }}
+  name: {{ include "carrack.dashboard.fullname" . }}
   labels:
-    {{- include "gantry.labels" . | nindent 4 }}
+    {{- include "carrack.labels" . | nindent 4 }}
     app.kubernetes.io/component: dashboard
 spec:
   type: {{ $d.service.type }}
@@ -80,5 +80,5 @@ spec:
       port: {{ $d.service.port }}
       targetPort: http
   selector:
-    {{- include "gantry.dashboard.selectorLabels" . | nindent 4 }}
+    {{- include "carrack.dashboard.selectorLabels" . | nindent 4 }}
 {{- end }}

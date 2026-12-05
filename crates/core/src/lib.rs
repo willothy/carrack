@@ -1,4 +1,4 @@
-//! Format-independent core of Gantry.
+//! Format-independent core of Carrack.
 //!
 //! Every registry format (OCI, npm, cargo) is a thin protocol layer over the
 //! same model: an org owns registries, a registry holds packages of one format,
@@ -28,7 +28,7 @@ pub mod signing;
 pub mod upstream;
 pub mod webhook;
 
+pub use carrack_outbound as outbound;
 pub use digest::Digest;
 pub use error::{Error, Result};
-pub use gantry_outbound as outbound;
-pub use service::{Ctx, Gantry};
+pub use service::{Carrack, Ctx};

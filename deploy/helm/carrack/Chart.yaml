@@ -1,9 +1,9 @@
 apiVersion: v2
-name: gantry
+name: carrack
 description: A package and container registry (OCI, npm, cargo) on object storage
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-home: https://github.com/willothy/gantry
-sources: [https://github.com/willothy/gantry]
+home: https://github.com/willothy/carrack
+sources: [https://github.com/willothy/carrack]
 keywords: [registry, oci, npm, cargo]

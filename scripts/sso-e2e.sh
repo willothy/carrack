@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Signs in to a fresh Gantry through a real OIDC provider: Dex in Docker with a
+# Signs in to a fresh Carrack through a real OIDC provider: Dex in Docker with a
 # static password user and a static client. The browser's part is played by
-# curl: start the sign-in at Gantry, log in on Dex's password form, follow the
+# curl: start the sign-in at Carrack, log in on Dex's password form, follow the
 # redirects back to the (pretend) dashboard, and redeem the code with the PKCE
 # verifier. The session then reads /api/v1/me, npm whoami, and logs out.
-# Needs docker, jq, openssl, and a built `gantry` (cargo build -p gantry-server).
+# Needs docker, jq, openssl, and a built `carrack` (cargo build -p carrack-server).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5089}
 dex_port=${DEX_PORT:-5590}
 dex_image=${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}
 work=$(mktemp -d)
-dex=${DEX_CONTAINER:-gantry-sso-e2e-$$}
+dex=${DEX_CONTAINER:-carrack-sso-e2e-$$}
 trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 issuer="http://localhost:$dex_port/dex"
@@ -38,21 +38,21 @@ staticPasswords:
     username: ada
     userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
 staticClients:
-  - id: gantry
-    name: Gantry
-    secret: gantry-client-secret
+  - id: carrack
+    name: Carrack
+    secret: carrack-client-secret
     redirectURIs: ["$base/auth/callback"]
 EOF
 docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$work/dex.yaml:/etc/dex/config.yaml:ro" \
   "$dex_image" dex serve /etc/dex/config.yaml >/dev/null
 for _ in $(seq 100); do curl -sf "$issuer/.well-known/openid-configuration" >/dev/null && break; sleep 0.2; done
 
-step "start Gantry at $base"
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$gantry" >"$work/gantry.log" 2>&1 &
+step "start Carrack at $base"
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_DASHBOARD_ORIGINS="$dashboard" \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -63,7 +63,7 @@ api() {
 }
 
 step "configure the org's SSO connection and a team"
-api "$token" PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"gantry\",\"client_secret\":\"gantry-client-secret\",\"allowed_domains\":[\"example.com\"]}" | jq -c .
+api "$token" PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"carrack\",\"client_secret\":\"carrack-client-secret\",\"allowed_domains\":[\"example.com\"]}" | jq -c .
 api "$token" POST /orgs/acme/registries '{"slug":"js","format":"npm"}' >/dev/null
 api "$token" POST /orgs/acme/teams '{"slug":"web","grants":[{"registries":"js","actions":["read","write"]}]}' >/dev/null
 test "$(curl -sf "$base/auth/acme/sso" | jq -r .enabled)" = true
@@ -80,9 +80,9 @@ case $next in "$issuer"/*) ;; *) echo "expected a redirect to Dex, got: $next"; 
 # Dex sends the browser on to its password connector's form; post to it.
 form=$(curl -s -o /dev/null -L -b "$jar" -c "$jar" -w '%{url_effective}' "$next")
 next=$(redirect --data-urlencode login=ada@example.com --data-urlencode password=password "$form")
-# Back through Dex's approval redirect and Gantry's callback, stopping at the dashboard.
+# Back through Dex's approval redirect and Carrack's callback, stopping at the dashboard.
 while [[ $next != "$dashboard"* ]]; do
-  [[ -n $next ]] || { echo "the sign-in stopped before reaching the dashboard"; cat "$work/gantry.log"; exit 1; }
+  [[ -n $next ]] || { echo "the sign-in stopped before reaching the dashboard"; cat "$work/carrack.log"; exit 1; }
   next=$(redirect "$next")
 done
 echo "dashboard callback: ${next%%code=*}code=…"
@@ -91,7 +91,7 @@ test "$(sed -E 's/.*[?&]state=([^&]+).*/\1/' <<<"$next")" = dashboard-state
 
 session=$(curl -sf "$base/auth/token" -H 'content-type: application/json' \
   -d "{\"code\":\"$code\",\"code_verifier\":\"$verifier\"}" | jq -r .token)
-[[ $session == gtu_* ]] || { echo "no session"; exit 1; }
+[[ $session == cku_* ]] || { echo "no session"; exit 1; }
 if curl -sf "$base/auth/token" -H 'content-type: application/json' \
   -d "{\"code\":\"$code\",\"code_verifier\":\"$verifier\"}" >/dev/null; then
   echo "a sign-in code worked twice"; exit 1

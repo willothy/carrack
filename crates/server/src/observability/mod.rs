@@ -1,6 +1,6 @@
-//! Prometheus metrics, served at `/metrics` on `GANTRY_METRICS_LISTEN`: the
+//! Prometheus metrics, served at `/metrics` on `CARRACK_METRICS_LISTEN`: the
 //! recorder, and the instrumentation of HTTP requests, the metadata store,
-//! and the bucket. Formats and `gantry-core` record through the `metrics`
+//! and the bucket. Formats and `carrack-core` record through the `metrics`
 //! facade too (uploads, upstream requests, garbage collection). See
 //! docs/operations.md for every series.
 
@@ -44,7 +44,7 @@ pub fn install() -> PrometheusHandle {
                     }
                 })
                 .expect("spawning the metrics upkeep thread");
-            metrics::gauge!("gantry_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+            metrics::gauge!("carrack_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
             handle
         })
         .clone()

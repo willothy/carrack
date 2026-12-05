@@ -1,4 +1,4 @@
--- A server registered with Gantry Cloud signs client assertions with its own
+-- A server registered with Carrack Cloud signs client assertions with its own
 -- key instead of holding a client secret.
 ALTER TABLE cloud_link ADD COLUMN private_key BYTEA;
 

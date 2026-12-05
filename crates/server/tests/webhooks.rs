@@ -18,21 +18,21 @@ use axum::{
     routing::post,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use chrono::TimeDelta;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     encryption::EncryptionKey,
     meta::MetaStore,
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
     webhook::verify_signature,
 };
-use gantry_server::{
+use carrack_server::{
     Settings,
     health::Draining,
     webhooks::{Deliverer, WebhookConfig},
 };
+use chrono::TimeDelta;
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -70,10 +70,10 @@ impl Receiver {
                     let mut received = state.received.lock().unwrap();
                     received.push(Received {
                         at: Instant::now(),
-                        event: header("gantry-event"),
-                        event_id: header("gantry-event-id"),
-                        delivery: header("gantry-delivery"),
-                        signature: header("gantry-signature"),
+                        event: header("carrack-event"),
+                        event_id: header("carrack-event-id"),
+                        delivery: header("carrack-delivery"),
+                        signature: header("carrack-signature"),
                         body,
                     });
                     if received.len() <= state.fail_first.load(Ordering::SeqCst) {
@@ -124,7 +124,7 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
@@ -134,7 +134,7 @@ fn key() -> EncryptionKey {
 
 /// A server whose webhook worker runs with `config`.
 async fn start(config: WebhookConfig) -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     start_on(meta, guard, config, None).await
 }
 
@@ -146,22 +146,22 @@ async fn start_on(
 ) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let gantry_config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let carrack_config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Gantry::new(meta, blobs, gantry_config)
+    let carrack = Carrack::new(meta, blobs, carrack_config)
         .await
         .unwrap()
         .with_outbound(Policy::new(vec!["127.0.0.0/8".parse().unwrap()]))
         .with_encryption_key(key());
-    let gantry = Arc::new(gantry);
+    let carrack = Arc::new(carrack);
     let first = admin.is_none();
-    let admin = admin.unwrap_or_else(|| gantry_core::auth::generate_token().2);
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    tokio::spawn(Arc::new(Deliverer::new(gantry.clone(), Some(key()), config.clone())).run(Draining::default()));
+    let admin = admin.unwrap_or_else(|| carrack_core::auth::generate_token().2);
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    tokio::spawn(Arc::new(Deliverer::new(carrack.clone(), Some(key()), config.clone())).run(Draining::default()));
     let settings = Settings { encryption_key: Some(key()), webhooks: config, ..Settings::default() };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), gantry, _meta: guard };
+    let server = Server { base, admin, http: Client::new(), carrack, _meta: guard };
     if first {
         server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
         for slug in ["containers", "charts"] {
@@ -272,7 +272,7 @@ async fn deliveries_are_signed_and_carry_the_audit_event() {
     let published = server.audit("version.publish").await;
     let push = received.iter().find(|r| r.event == "version.publish").unwrap();
     assert!(verify_signature(&push.signature, &secret, &push.body, now(), 300), "{}", push.signature);
-    assert!(!verify_signature(&push.signature, "gtw_wrong", &push.body, now(), 300));
+    assert!(!verify_signature(&push.signature, "ckw_wrong", &push.body, now(), 300));
     let payload: Value = serde_json::from_slice(&push.body).unwrap();
     assert_eq!(payload["id"], published[0]["id"]);
     assert_eq!(push.event_id, payload["id"].as_str().unwrap());
@@ -422,7 +422,7 @@ async fn redelivery_pings_and_secret_rotation() {
 }
 
 /// Webhooks are for org administrators, refuse unknown events and URLs
-/// Gantry may not reach, and need the keyring.
+/// Carrack may not reach, and need the keyring.
 #[tokio::test]
 async fn webhook_settings_are_validated() {
     let server = start(config()).await;
@@ -457,15 +457,15 @@ async fn webhook_settings_are_validated() {
 
 /// Replicas sharing one database each run a worker: every event is
 /// delivered exactly once while their claims last. On Postgres
-/// (`GANTRY_TEST_POSTGRES_URL`) these are separate connection pools, as
+/// (`CARRACK_TEST_POSTGRES_URL`) these are separate connection pools, as
 /// separate processes would have.
 #[tokio::test]
 async fn replicas_deliver_each_event_once() {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
-    let second_meta: Arc<dyn MetaStore> = match std::env::var(gantry_meta_tests::fixtures::POSTGRES_URL) {
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
+    let second_meta: Arc<dyn MetaStore> = match std::env::var(carrack_meta_tests::fixtures::POSTGRES_URL) {
         Ok(_) => {
-            let schema = guard.downcast_ref::<gantry_meta_tests::fixtures::Schema>().unwrap();
-            Arc::new(gantry_meta_postgres::PostgresMeta::connect(&schema.url(), 8).await.unwrap())
+            let schema = guard.downcast_ref::<carrack_meta_tests::fixtures::Schema>().unwrap();
+            Arc::new(carrack_meta_postgres::PostgresMeta::connect(&schema.url(), 8).await.unwrap())
         }
         Err(_) => meta.clone(),
     };
@@ -474,7 +474,7 @@ async fn replicas_deliver_each_event_once() {
     let mut replicas = vec![first];
     for _ in 0..2 {
         let admin = replicas[0].admin.clone();
-        let meta = if replicas.len() == 1 { second_meta.clone() } else { replicas[0].gantry.meta.clone() };
+        let meta = if replicas.len() == 1 { second_meta.clone() } else { replicas[0].carrack.meta.clone() };
         replicas.push(start_on(meta, Box::new(()), config.clone(), Some(admin)).await);
     }
     let receiver = Receiver { delay: Duration::from_millis(30), ..Receiver::default() };
@@ -503,7 +503,7 @@ async fn the_worker_stops_when_the_drain_starts() {
     server.webhook(&url, &["token.create"], None).await;
     let draining = Draining::default();
     let worker =
-        tokio::spawn(Arc::new(Deliverer::new(server.gantry.clone(), Some(key()), config())).run(draining.clone()));
+        tokio::spawn(Arc::new(Deliverer::new(server.carrack.clone(), Some(key()), config())).run(draining.clone()));
     let body = json!({ "name": "ci", "grants": [{ "registry": "*", "actions": ["read"] }], "user_bound": false });
     server.api(Method::POST, "/api/v1/orgs/acme/tokens", Some(body)).await;
     receiver.wait_for(1).await;

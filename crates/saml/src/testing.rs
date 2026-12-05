@@ -42,7 +42,7 @@ where
     Sig: x509_cert::spki::SignatureBitStringEncoding,
 {
     let subject =
-        Name::from_str(&format!("CN={},O=Gantry Test,C=US", name.replace(|c: char| !c.is_ascii_alphanumeric(), " ")))
+        Name::from_str(&format!("CN={},O=Carrack Test,C=US", name.replace(|c: char| !c.is_ascii_alphanumeric(), " ")))
             .expect("a valid name");
     let profile = profile::cabf::Root::new(false, subject).expect("a root profile");
     let validity = Validity::from_now(StdDuration::from_secs(10 * 365 * 86_400)).expect("a validity");

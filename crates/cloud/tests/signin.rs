@@ -1,25 +1,25 @@
 //! Signing in to the cloud with each method, and the cloud as an OpenID
-//! Connect provider, verified with gantry-oidc as the client (as registry
+//! Connect provider, verified with carrack-oidc as the client (as registry
 //! servers use it).
 
 mod support;
 
-use gantry_cloud::{GitHub, Google};
-use gantry_oidc::{Expected, Oidc, random_secret};
+use carrack_cloud::{GitHub, Google};
+use carrack_oidc::{Expected, Oidc, random_secret};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{Browser, FakeGitHub, Idp, Options, PRIMARY_API, PRIMARY_CLIENT, PRIMARY_SECRET, TestCloud, query};
 
-/// Runs the code flow as the hosted server would (gantry-oidc, PKCE, nonce)
+/// Runs the code flow as the hosted server would (carrack-oidc, PKCE, nonce)
 /// for the signed-in browser, and returns the verified ID token's claims and
 /// the access token.
 async fn server_sign_in(cloud: &TestCloud, browser: &mut Browser) -> (serde_json::Map<String, Value>, String) {
-    let oidc = Oidc::new(&gantry_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
+    let oidc = Oidc::new(&carrack_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
     let issuer = cloud.url.clone();
     let redirect = format!("{PRIMARY_API}/auth/callback");
     let (state, nonce, verifier) = (random_secret(), random_secret(), random_secret());
     let scopes = ["openid", "email", "profile"].map(str::to_owned);
-    let request = gantry_oidc::AuthorizationRequest {
+    let request = carrack_oidc::AuthorizationRequest {
         client_id: PRIMARY_CLIENT,
         redirect_uri: &redirect,
         scopes: &scopes,
@@ -91,7 +91,7 @@ async fn email_links_sign_in_and_the_provider_verifies() {
     let mut browser = Browser::new();
     let page = browser.follow_to_page(&format!("{}/", cloud.url)).await;
     let html = page.text().await.unwrap();
-    assert!(html.contains("Sign in to Gantry") && html.contains(r#"<label for="email">"#));
+    assert!(html.contains("Sign in to Carrack") && html.contains(r#"<label for="email">"#));
 
     cloud.sign_in_by_email(&mut browser, "Ada@Example.test").await;
     let token = query(&cloud.link_for("ada@example.test"), "token").unwrap();
@@ -148,14 +148,14 @@ async fn unknown_clients_and_redirects_are_refused() {
     assert_eq!(elsewhere.status(), StatusCode::BAD_REQUEST);
     assert!(elsewhere.headers().get("location").is_none());
     let dashboard =
-        browser.get(&format!("{base}&client_id=gantry-dashboard&redirect_uri=https://evil.test/cloud/callback")).await;
+        browser.get(&format!("{base}&client_id=carrack-dashboard&redirect_uri=https://evil.test/cloud/callback")).await;
     assert_eq!(dashboard.status(), StatusCode::BAD_REQUEST);
     // The dashboard must use PKCE; registry servers may not ask for the cloud scope.
     let no_pkce = format!(
-        "{}/oauth/authorize?response_type=code&scope=cloud&client_id=gantry-dashboard&redirect_uri=https://app.gantry.test/cloud/callback",
+        "{}/oauth/authorize?response_type=code&scope=cloud&client_id=carrack-dashboard&redirect_uri=https://app.carrack.test/cloud/callback",
         cloud.url
     );
-    let landed = browser.follow(&no_pkce, "https://app.gantry.test").await;
+    let landed = browser.follow(&no_pkce, "https://app.carrack.test").await;
     assert_eq!(query(&landed, "error").as_deref(), Some("invalid_request"));
     let cloud_scope = format!(
         "{}/oauth/authorize?response_type=code&scope=openid%20cloud&client_id={PRIMARY_CLIENT}&redirect_uri={PRIMARY_API}/auth/callback",
@@ -259,7 +259,7 @@ async fn company_sso_needs_a_verified_domain() {
     let domains = company["domains"].as_array().unwrap();
     assert_eq!(domains.len(), 2);
     let record = domains.iter().find(|d| d["domain"] == "acme.test").unwrap()["txt_record"].clone();
-    assert_eq!(record["name"], "_gantry-verification.acme.test");
+    assert_eq!(record["name"], "_carrack-verification.acme.test");
 
     // Until the domain is verified, nobody signs in through the company.
     let mut alice = Browser::new();
@@ -273,7 +273,7 @@ async fn company_sso_needs_a_verified_domain() {
         .dns
         .lock()
         .await
-        .insert("_gantry-verification.acme.test".into(), vec![record["value"].as_str().unwrap().into()]);
+        .insert("_carrack-verification.acme.test".into(), vec![record["value"].as_str().unwrap().into()]);
     let (status, company) =
         cloud.api(Method::POST, &format!("/v1/companies/{id}/domains/acme.test/verify"), &token, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -307,7 +307,7 @@ async fn company_sso_needs_a_verified_domain() {
     cloud.api(Method::PUT, &format!("/v1/companies/{other_id}/sso"), &token, Some(sso)).await;
     let (_, other) = cloud.api(Method::GET, &format!("/v1/companies/{other_id}"), &token, None).await;
     let value = other["domains"][0]["txt_record"]["value"].as_str().unwrap().to_owned();
-    cloud.dns.lock().await.get_mut("_gantry-verification.acme.test").unwrap().push(value);
+    cloud.dns.lock().await.get_mut("_carrack-verification.acme.test").unwrap().push(value);
     let (status, _) =
         cloud.api(Method::POST, &format!("/v1/companies/{other_id}/domains/acme.test/verify"), &token, None).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -407,11 +407,11 @@ async fn sign_ups_are_limited_to_the_allowlist() {
     let mut eve = Browser::new();
     let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
-    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
+    assert!(page.text().await.unwrap().contains("on the Carrack early-access list yet"));
     google.set_user("g-2", "mallory@example.test", true);
     let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
-    assert!(page.text().await.unwrap().contains("on the Gantry early-access list yet"));
+    assert!(page.text().await.unwrap().contains("on the Carrack early-access list yet"));
     google.set_user("g-3", "dave@corp.test", false);
     let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
@@ -452,7 +452,7 @@ async fn dashboards_go_straight_to_a_sign_in_method() {
     let (_, challenge) = support::pkce();
     let authorize = |method: &str| {
         format!(
-            "{}/oauth/authorize?response_type=code&client_id=gantry-dashboard&redirect_uri=http://localhost:3000/cloud/callback&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256&login_method={method}",
+            "{}/oauth/authorize?response_type=code&client_id=carrack-dashboard&redirect_uri=http://localhost:3000/cloud/callback&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256&login_method={method}",
             cloud.url
         )
     };
@@ -486,7 +486,7 @@ async fn dashboards_go_straight_to_a_sign_in_method() {
 /// the proxy sets itself (Fly-Client-IP).
 #[tokio::test]
 async fn spoofed_forwarded_for_neither_dodges_link_limits_nor_fakes_audit_ips() {
-    use gantry_core::client_ip::ClientIp;
+    use carrack_core::client_ip::ClientIp;
     let shapes = [
         (ClientIp::ForwardedFor, "x-forwarded-for", "203.0.113.7"),
         ("fly-client-ip".parse().unwrap(), "fly-client-ip", "203.0.113.7"),

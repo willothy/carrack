@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Drives the real cargo CLI against a fresh Gantry: publish two crates where one
+# Drives the real cargo CLI against a fresh Carrack: publish two crates where one
 # depends on the other through the registry, build a project that uses them,
 # yank and unyank, refuse a deleted version's number, and check that a
 # read-only token cannot publish.
-# Needs jq and a built gantry binary (cargo build -p gantry-server).
+# Needs jq and a built carrack binary (cargo build -p carrack-server).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5077}
 work=$(mktemp -d)
 trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -15,9 +15,9 @@ trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"'
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="http://localhost:$port" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="http://localhost:$port" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "localhost:$port/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -53,31 +53,31 @@ base_crate() {
   mkdir -p "$work/base/src"
   cat >"$work/base/Cargo.toml" <<EOF
 [package]
-name = "gantry-e2e-base"
+name = "carrack-e2e-base"
 version = "$version"
 edition = "2021"
 license = "MIT"
-description = "Gantry cargo e2e base crate"
+description = "Carrack cargo e2e base crate"
 EOF
   echo "pub fn version() -> &'static str { \"$version\" }" >"$work/base/src/lib.rs"
 }
 
-step "publish gantry-e2e-base 0.1.0"
+step "publish carrack-e2e-base 0.1.0"
 base_crate 0.1.0
 (cd "$work/base" && cargo publish --registry acme)
 
-step "publish gantry_e2e_app 0.1.0, depending on the base crate through the registry under a renamed key"
+step "publish carrack_e2e_app 0.1.0, depending on the base crate through the registry under a renamed key"
 mkdir -p "$work/app/src"
 cat >"$work/app/Cargo.toml" <<EOF
 [package]
-name = "gantry_e2e_app"
+name = "carrack_e2e_app"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Gantry cargo e2e app crate"
+description = "Carrack cargo e2e app crate"
 
 [dependencies]
-base = { package = "gantry-e2e-base", version = "0.1", registry = "acme" }
+base = { package = "carrack-e2e-base", version = "0.1", registry = "acme" }
 
 [features]
 default = ["loud"]
@@ -86,7 +86,7 @@ EOF
 echo 'pub fn describe() -> String { format!("app uses base {}", base::version()) }' >"$work/app/src/lib.rs"
 (cd "$work/app" && cargo publish --registry acme)
 
-step "publish gantry-e2e-base 0.1.1"
+step "publish carrack-e2e-base 0.1.1"
 base_crate 0.1.1
 (cd "$work/base" && cargo publish --registry acme)
 
@@ -106,9 +106,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
-gantry_e2e_app = { version = "0.1", registry = "acme" }
+carrack_e2e_app = { version = "0.1", registry = "acme" }
 EOF
-  echo 'fn main() { println!("{}", gantry_e2e_app::describe()); }' >"$work/consumer/src/main.rs"
+  echo 'fn main() { println!("{}", carrack_e2e_app::describe()); }' >"$work/consumer/src/main.rs"
   (cd "$work/consumer" && cargo run -q)
 }
 
@@ -118,8 +118,8 @@ out=$(consumer); echo "$out"
 cp "$work/consumer/Cargo.lock" "$work/locked.lock"
 
 step "yank 0.1.1: new resolution skips it"
-cargo yank --registry acme gantry-e2e-base --version 0.1.1
-curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ga/nt/gantry-e2e-base"
+cargo yank --registry acme carrack-e2e-base --version 0.1.1
+curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ca/rr/carrack-e2e-base"
 out=$(consumer); echo "$out"
 [ "$out" = "app uses base 0.1.0" ] || fail "expected the yanked 0.1.1 to be skipped"
 
@@ -130,24 +130,24 @@ out=$(cd "$work/consumer" && cargo run -q --locked); echo "$out"
 [ "$out" = "app uses base 0.1.1" ] || fail "expected the locked, yanked 0.1.1"
 
 step "unyank 0.1.1: new resolution picks it again"
-cargo yank --registry acme gantry-e2e-base --version 0.1.1 --undo
+cargo yank --registry acme carrack-e2e-base --version 0.1.1 --undo
 out=$(consumer); echo "$out"
 [ "$out" = "app uses base 0.1.1" ] || fail "expected base 0.1.1 after unyank"
 
 step "cargo search"
 cargo search --registry acme e2e_BASE | tee "$work/search.out"
-grep -q 'gantry-e2e-base = "0.1.1"' "$work/search.out" || fail "search missed the base crate"
+grep -q 'carrack-e2e-base = "0.1.1"' "$work/search.out" || fail "search missed the base crate"
 
-step "cargo owner explains that owners are Gantry token grants"
-if cargo owner --registry acme --list gantry-e2e-base 2>"$work/owner.err"; then fail "owner --list succeeded"; fi
+step "cargo owner explains that owners are Carrack token grants"
+if cargo owner --registry acme --list carrack-e2e-base 2>"$work/owner.err"; then fail "owner --list succeeded"; fi
 cat "$work/owner.err"
 grep -q "token grants" "$work/owner.err" || fail "unexpected owner error"
 
 step "a deleted version's number cannot be published again"
 base_crate 0.1.3
 (cd "$work/base" && cargo publish --registry acme)
-api -X DELETE "localhost:$port/api/v1/orgs/acme/registries/crates/packages/gantry-e2e-base/versions/0.1.3"
-curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ga/nt/gantry-e2e-base" |
+api -X DELETE "localhost:$port/api/v1/orgs/acme/registries/crates/packages/carrack-e2e-base/versions/0.1.3"
+curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ca/rr/carrack-e2e-base" |
   grep -q '"vers":"0.1.3"' && fail "the deleted 0.1.3 is still in the index"
 if (cd "$work/base" && cargo publish --registry acme 2>"$work/deleted.err"); then fail "a deleted version was published again"; fi
 cat "$work/deleted.err"

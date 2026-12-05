@@ -24,25 +24,25 @@ use std::{
 };
 
 use bytes::Bytes;
+use carrack_outbound::{Policy, describe};
 use chrono::{DateTime, Utc};
 use futures::{
     FutureExt, StreamExt,
     future::{BoxFuture, Shared},
     stream::BoxStream,
 };
-use gantry_outbound::{Policy, describe};
 use reqwest::{StatusCode, header};
 use tracing::Instrument;
 
 use crate::{
-    Digest, Error, Gantry, Result,
+    Carrack, Digest, Error, Result,
     digest::Algorithm,
     encryption::EncryptionKey,
     model::{Registry, RegistryFormat},
 };
 
 /// The response header that says how a proxied response was served.
-pub const CACHE_HEADER: &str = "x-gantry-cache";
+pub const CACHE_HEADER: &str = "x-carrack-cache";
 
 /// What a pull-through cache last learned from its upstream for one key: a
 /// document stored as the blob `digest`, or (for an OCI tag) the manifest
@@ -58,7 +58,7 @@ pub struct UpstreamEntry {
     pub fetched_at: DateTime<Utc>,
 }
 
-/// How a proxied response was served, as the `x-gantry-cache` header says.
+/// How a proxied response was served, as the `x-carrack-cache` header says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheStatus {
     /// From the cache, within its TTL.
@@ -93,9 +93,9 @@ type Flight = Shared<BoxFuture<'static, std::result::Result<Arc<dyn Any + Send +
 
 /// The HTTP client, credential decryption, auth token cache, and in-flight
 /// fetches every proxy registry shares. The client only reaches what the
-/// outbound policy permits (see `gantry_outbound`).
+/// outbound policy permits (see `carrack_outbound`).
 pub struct Upstreams {
-    pub http: gantry_outbound::Client,
+    pub http: carrack_outbound::Client,
     pub(crate) key: Option<EncryptionKey>,
     tokens: Mutex<HashMap<String, (String, Instant)>>,
     flights: Arc<Mutex<HashMap<String, Flight>>>,
@@ -106,7 +106,7 @@ pub struct Upstreams {
 impl Upstreams {
     pub fn new(key: Option<EncryptionKey>, outbound: &Policy) -> Self {
         let builder = reqwest::Client::builder()
-            .user_agent(concat!("gantry/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("carrack/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60));
         Self {
@@ -119,7 +119,7 @@ impl Upstreams {
     }
 
     fn key(&self) -> Result<&EncryptionKey> {
-        self.key.as_ref().ok_or_else(|| Error::invalid("upstream passwords need GANTRY_ENCRYPTION_KEY to be set"))
+        self.key.as_ref().ok_or_else(|| Error::invalid("upstream passwords need CARRACK_ENCRYPTION_KEY to be set"))
     }
 
     /// Encrypts an upstream password for the registry `registry_id`.
@@ -229,7 +229,7 @@ fn duplicate(err: &Error) -> Error {
 }
 
 /// Sends a request to a pull-through cache's upstream in a span, timing it by
-/// format and outcome (`gantry_upstream_request_duration_seconds`) until the
+/// format and outcome (`carrack_upstream_request_duration_seconds`) until the
 /// response headers arrive.
 pub async fn send(format: RegistryFormat, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     let (client, request) = request.build_split();
@@ -255,7 +255,7 @@ pub async fn send(format: RegistryFormat, request: reqwest::RequestBuilder) -> R
         }
         Err(_) => "error",
     };
-    metrics::histogram!("gantry_upstream_request_duration_seconds", "format" => format.as_str(), "outcome" => outcome)
+    metrics::histogram!("carrack_upstream_request_duration_seconds", "format" => format.as_str(), "outcome" => outcome)
         .record(started.elapsed().as_secs_f64());
     result.map_err(|err| Error::upstream(describe(err)))
 }
@@ -272,14 +272,14 @@ pub struct Document {
 /// GET; revalidation adds `If-None-Match` when the upstream sent an `ETag`.
 /// Returns `None` when the upstream does not have the document. When the
 /// upstream fails and the document is cached, the cached one is served stale.
-pub async fn document<R>(gantry: &Arc<Gantry>, registry: &Registry, key: &str, request: R) -> Result<Option<Document>>
+pub async fn document<R>(carrack: &Arc<Carrack>, registry: &Registry, key: &str, request: R) -> Result<Option<Document>>
 where
-    R: FnOnce(&gantry_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
+    R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder> + Send + 'static,
 {
     let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
-    let entry = gantry.meta.upstream_entry(&registry.id, key).await?;
+    let entry = carrack.meta.upstream_entry(&registry.id, key).await?;
     let cached = match &entry {
-        Some(entry) => match gantry.blobs.read(&entry.digest).await {
+        Some(entry) => match carrack.blobs.read(&entry.digest).await {
             Ok(body) => Some(body),
             Err(Error::NotFound(_)) => None,
             Err(err) => return Err(err),
@@ -291,10 +291,10 @@ where
     {
         return Ok(Some(Document { body: body.clone(), status: CacheStatus::Hit }));
     }
-    let (gantry_, format, registry_id, key_) = (gantry.clone(), registry.format, registry.id.clone(), key.to_owned());
+    let (carrack_, format, registry_id, key_) = (carrack.clone(), registry.format, registry.id.clone(), key.to_owned());
     let previous = entry.clone().filter(|_| cached.is_some());
-    let (_, flight) = gantry.upstream.single_flight(format!("{}/document/{key}", registry.id), move || {
-        refresh(gantry_, format, registry_id, key_, previous, request)
+    let (_, flight) = carrack.upstream.single_flight(format!("{}/document/{key}", registry.id), move || {
+        refresh(carrack_, format, registry_id, key_, previous, request)
     });
     match (flight.await, cached) {
         (Err(Error::Upstream(message)), Some(body)) => {
@@ -306,7 +306,7 @@ where
 }
 
 async fn refresh<R>(
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     format: RegistryFormat,
     registry_id: String,
     key: String,
@@ -314,9 +314,9 @@ async fn refresh<R>(
     request: R,
 ) -> Result<Option<Document>>
 where
-    R: FnOnce(&gantry_outbound::Client) -> Result<reqwest::RequestBuilder>,
+    R: FnOnce(&carrack_outbound::Client) -> Result<reqwest::RequestBuilder>,
 {
-    let mut request = request(&gantry.upstream.http)?;
+    let mut request = request(&carrack.upstream.http)?;
     if let Some(etag) = previous.as_ref().and_then(|e| e.etag.as_deref()) {
         request = request.header(header::IF_NONE_MATCH, etag);
     }
@@ -327,8 +327,8 @@ where
     if let (StatusCode::NOT_MODIFIED, Some(previous)) = (status, previous.as_ref()) {
         tracing::info!(registry = registry_id, key, "revalidated a document with the upstream");
         let entry = UpstreamEntry { fetched_at: now, ..previous.clone() };
-        gantry.meta.put_upstream_entry(&entry).await?;
-        let body = gantry.blobs.read(&entry.digest).await?;
+        carrack.meta.put_upstream_entry(&entry).await?;
+        let body = carrack.blobs.read(&entry.digest).await?;
         return Ok(Some(Document { body, status: CacheStatus::Revalidated }));
     }
     if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
@@ -340,12 +340,12 @@ where
     tracing::info!(registry = registry_id, key, %status, "fetched a document from the upstream");
     let etag = response.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let body = response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
-    let digest = gantry.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
+    let digest = carrack.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let entry = UpstreamEntry { registry_id, key, digest, size: body.len() as i64, etag, fetched_at: now };
-    gantry.meta.put_upstream_entry(&entry).await?;
+    carrack.meta.put_upstream_entry(&entry).await?;
     // A sweep may have collected an identical, unreferenced object between
     // the write and the entry; now that the entry references it, put it back.
-    gantry.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
+    carrack.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
     let unchanged = previous.is_some_and(|p| p.digest == entry.digest);
     Ok(Some(Document { body, status: if unchanged { CacheStatus::Revalidated } else { CacheStatus::Miss } }))
 }
@@ -371,7 +371,7 @@ pub enum Fetched {
 /// `check` verifies the digest and size before the blob becomes visible, and
 /// `record` links it (and publishes its version) once it has.
 pub async fn fetch_blob<O, OF, C, R, RF>(
-    gantry: &Arc<Gantry>,
+    carrack: &Arc<Carrack>,
     key: String,
     algorithm: Algorithm,
     open: O,
@@ -387,8 +387,8 @@ where
 {
     let (chunks, receiver) = tokio::sync::mpsc::channel::<Result<Bytes>>(8);
     let (opened, on_open) = tokio::sync::oneshot::channel::<Result<Option<u64>>>();
-    let (gantry_, flight_key) = (gantry.clone(), key.clone());
-    let (leader, flight) = gantry.upstream.single_flight(key, move || async move {
+    let (carrack_, flight_key) = (carrack.clone(), key.clone());
+    let (leader, flight) = carrack.upstream.single_flight(key, move || async move {
         let source = match open().await {
             Ok(source) => source,
             Err(err) => {
@@ -421,7 +421,7 @@ where
             })
             .boxed();
         let result = async {
-            let (digest, size) = match gantry_.blobs.write_checked(algorithm, body, check).await {
+            let (digest, size) = match carrack_.blobs.write_checked(algorithm, body, check).await {
                 Err(err) => {
                     let failed = failed.lock().expect("failure poisoned").take();
                     return Err(failed.map(Error::upstream).unwrap_or(err));

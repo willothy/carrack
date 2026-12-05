@@ -8,9 +8,9 @@ mod telemetry;
 
 use clap::CommandFactory;
 
-use gantry_core::audit::Actor;
+use carrack_core::audit::Actor;
 
-use gantry_server::cloud::{Credentials, stored_credentials};
+use carrack_server::cloud::{Credentials, stored_credentials};
 
 use crate::cli::{AuditCommand, Cli, CloudCommand, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
 
@@ -19,7 +19,7 @@ async fn main() -> anyhow::Result<()> {
     let (cli, loaded) = LAYOUT.parse::<Cli>();
     match cli.command {
         Some(Command::Token(TokenCommand::Generate)) => {
-            println!("{}", gantry_core::auth::generate_token().2);
+            println!("{}", carrack_core::auth::generate_token().2);
             Ok(())
         }
         Some(Command::Config(ConfigCommand::Check(args))) => {
@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
             telemetry::init_logs(args.log_json, true);
             let opened = serve::open(&args).await?;
             let key = opened.encryption_key.ok_or_else(|| anyhow::anyhow!("no encryption keyring is configured"))?;
-            let rotation = gantry_server::keys::rotate(opened.metadata.store.as_ref(), &key, &Actor::system()).await?;
+            let rotation = carrack_server::keys::rotate(opened.metadata.store.as_ref(), &key, &Actor::system()).await?;
             println!("{}", serde_json::to_string_pretty(&rotation)?);
             Ok(())
         }
@@ -56,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
                 .store
                 .cloud_link()
                 .await?
-                .ok_or_else(|| anyhow::anyhow!("not registered with Gantry Cloud"))?;
+                .ok_or_else(|| anyhow::anyhow!("not registered with Carrack Cloud"))?;
             let Credentials::Key(client_key) = stored_credentials(&link, &key)? else {
                 anyhow::bail!("this server still authenticates with a client secret; start it once to roll to a key");
             };
@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Audit(AuditCommand::VerifyExport { path, json })) => {
-            let reports = gantry_server::audit_export::verify_export(&path)?;
+            let reports = carrack_server::audit_export::verify_export(&path)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&reports)?);
             }
@@ -98,10 +98,10 @@ mod tests {
     use super::*;
 
     /// docs/configuration.md holds the generated reference between markers;
-    /// `GANTRY_UPDATE_DOCS=1 cargo test` rewrites it.
+    /// `CARRACK_UPDATE_DOCS=1 cargo test` rewrites it.
     #[test]
     fn the_configuration_reference_is_current() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/configuration.md");
-        gantry_config::file::check_reference(path, "gantry", &LAYOUT.reference(&Cli::command()));
+        carrack_config::file::check_reference(path, "carrack", &LAYOUT.reference(&Cli::command()));
     }
 }

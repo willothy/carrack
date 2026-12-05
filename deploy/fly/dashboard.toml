@@ -1,18 +1,18 @@
-# The dashboard as its own Fly.io app, pointed at a Gantry registry app. Optional: the dashboard can also run on
+# The dashboard as its own Fly.io app, pointed at a Carrack registry app. Optional: the dashboard can also run on
 # Vercel (deploy/vercel) or not at all. See deploy/fly/README.md, then
 #   fly deploy -c deploy/fly/dashboard.toml
 
-app = "gantry-dashboard"
+app = "carrack-dashboard"
 primary_region = "iad"
 
 [build]
-  image = "ghcr.io/willothy/gantry-dashboard:latest"
+  image = "ghcr.io/willothy/carrack-dashboard:latest"
 
 [env]
   PORT = "3000"
   # The registry's public URL. Browsers call it directly, and the registry must list this dashboard's URL in
-  # GANTRY_DASHBOARD_ORIGINS.
-  GANTRY_API_URL = "https://gantry-registry.fly.dev"
+  # CARRACK_DASHBOARD_ORIGINS.
+  CARRACK_API_URL = "https://carrack-registry.fly.dev"
 
 [http_service]
   internal_port = 3000

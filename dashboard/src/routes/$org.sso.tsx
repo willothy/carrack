@@ -24,7 +24,7 @@ import { queries } from '@/lib/queries'
 type Search = { sso_test?: string; email?: string; name?: string; name_id?: string; groups?: string; error_description?: string }
 
 export const Route = createFileRoute('/$org/sso')({
-  head: () => ({ meta: [{ title: 'Single sign-on · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Single sign-on · Carrack' }] }),
   validateSearch: (search: Record<string, unknown>): Search => {
     const pick = (key: string) => (typeof search[key] === 'string' ? (search[key] as string) : undefined)
     return {
@@ -65,7 +65,7 @@ function SsoPage() {
       <>
         <PageHeader
           title="Single sign-on"
-          description="Everyone signs in to this server through Gantry Cloud, where companies connect their OIDC or SAML identity provider. Set up your company's here, then require that people at your verified domains signed in through it to reach this org."
+          description="Everyone signs in to this server through Carrack Cloud, where companies connect their OIDC or SAML identity provider. Set up your company's here, then require that people at your verified domains signed in through it to reach this org."
         />
         <div className="flex flex-col gap-10">
           {testResult && <TestResultCard result={testResult} onDismiss={dismiss} />}
@@ -121,7 +121,7 @@ function Connection({ config }: { config: SsoConnection | null }) {
           <p className="text-sm text-muted-foreground">
             {saved && saved !== protocol
               ? `Saving replaces the ${saved === 'saml' ? 'SAML' : 'OpenID Connect'} connection.`
-              : 'How Gantry talks to your identity provider.'}
+              : 'How Carrack talks to your identity provider.'}
           </p>
         </div>
         <Choice
@@ -246,7 +246,7 @@ function SsoForm({ config }: { config: SsoConfig | null }) {
           <Field className="md:col-span-2">
             <FieldLabel htmlFor={ids.issuer}>Issuer URL</FieldLabel>
             <Input id={ids.issuer} type="url" required value={issuer} onChange={(e) => setIssuer(e.target.value)} placeholder="https://acme.okta.com" spellCheck={false} />
-            <FieldDescription>Gantry reads its discovery document from /.well-known/openid-configuration when you save.</FieldDescription>
+            <FieldDescription>Carrack reads its discovery document from /.well-known/openid-configuration when you save.</FieldDescription>
           </Field>
           <Field>
             <FieldLabel htmlFor={ids.client}>Client ID</FieldLabel>

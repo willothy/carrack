@@ -7,8 +7,8 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
 };
-use gantry_core::identity::avatar_seed;
-use gantry_oidc::random_secret;
+use carrack_core::identity::avatar_seed;
+use carrack_oidc::random_secret;
 
 /// Escapes text for HTML content and attribute values.
 pub fn escape(text: &str) -> String {
@@ -133,7 +133,7 @@ pub async fn blobatar_js() -> Response {
 }
 
 /// The avatar of the cloud user `user_id`: a blobatar seeded like on every
-/// server linked to the cloud (`gantry_core::identity::avatar_seed` of the
+/// server linked to the cloud (`carrack_core::identity::avatar_seed` of the
 /// subject, which is the user id), drawn by a module script the page adds.
 pub fn avatar(user_id: &str) -> String {
     format!(r#"<span class="avatar" data-blobatar="{}" aria-hidden="true"></span>"#, avatar_seed(user_id))
@@ -186,7 +186,7 @@ pub fn scripted(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="same-origin">
-<title>{title} · Gantry</title>
+<title>{title} · Carrack</title>
 <style nonce="{nonce}">{STYLE}</style>
 </head>
 <body>

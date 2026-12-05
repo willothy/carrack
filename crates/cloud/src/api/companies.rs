@@ -10,9 +10,9 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use carrack_core::{Error, model::new_id};
+use carrack_oidc::random_secret;
 use chrono::{DateTime, Utc};
-use gantry_core::{Error, model::new_id};
-use gantry_oidc::random_secret;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -20,7 +20,7 @@ use sqlx::PgConnection;
 use crate::{Cloud, accounts::Caller, audit, db::db_err, error::ApiError};
 
 /// Where a domain's verification record goes.
-const TXT_LABEL: &str = "_gantry-verification";
+const TXT_LABEL: &str = "_carrack-verification";
 
 /// Associated data for a company's sealed client secret.
 pub fn secret_context(company_id: &str) -> String {
@@ -48,7 +48,7 @@ pub(super) async fn view(cloud: &Cloud, id: &str, name: &str, created_at: DateTi
                 "domain": domain,
                 "verified": verified_at.is_some(),
                 "verified_at": verified_at,
-                "txt_record": { "name": format!("{TXT_LABEL}.{domain}"), "value": format!("gantry-verification={token}") },
+                "txt_record": { "name": format!("{TXT_LABEL}.{domain}"), "value": format!("carrack-verification={token}") },
             })
         })
         .collect();
@@ -356,7 +356,7 @@ pub async fn verify_domain(
     let (token, verified_at) = token.ok_or_else(|| Error::not_found(format!("domain {domain}")))?;
     if verified_at.is_none() {
         let name = format!("{TXT_LABEL}.{domain}");
-        let expected = format!("gantry-verification={token}");
+        let expected = format!("carrack-verification={token}");
         if !cloud.config.dns.txt(&name).await.map_err(Error::upstream)?.iter().any(|value| value.trim() == expected) {
             return Err(Error::invalid(format!("no TXT record at {name} says {expected} yet")).into());
         }

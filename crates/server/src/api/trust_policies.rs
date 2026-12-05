@@ -1,5 +1,5 @@
 //! Trust policies for trusted publishing: which CI workloads may exchange
-//! their OIDC token for a short-lived Gantry token, and with which grants.
+//! their OIDC token for a short-lived Carrack token, and with which grants.
 
 use std::collections::BTreeMap;
 
@@ -9,8 +9,8 @@ use axum::{
     http::StatusCode,
     routing::{delete, get},
 };
+use carrack_core::{Error, auth::Grant, identity::TrustPolicy, model::new_id};
 use chrono::Utc;
-use gantry_core::{Error, auth::Grant, identity::TrustPolicy, model::new_id};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -33,7 +33,7 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<TrustPolicy>>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(state.gantry.meta.list_trust_policies(&org.id).await?))
+    Ok(Json(state.carrack.meta.list_trust_policies(&org.id).await?))
 }
 
 #[derive(Deserialize)]
@@ -87,7 +87,7 @@ async fn create(
         "ttl_seconds": policy.ttl_seconds,
     });
     let audit = ctx.audit(Some(&org.id), "trust_policy.create", &policy.name, details);
-    state.gantry.meta.create_trust_policy(&policy, &audit).await?;
+    state.carrack.meta.create_trust_policy(&policy, &audit).await?;
     Ok((StatusCode::CREATED, Json(policy)))
 }
 
@@ -149,13 +149,13 @@ async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     let policy = state
-        .gantry
+        .carrack
         .meta
         .trust_policy(&org.id, &id)
         .await?
         .ok_or_else(|| Error::not_found(format!("trust policy {id}")))?;
     let audit = ctx.audit(Some(&org.id), "trust_policy.delete", &policy.name, json!({ "id": policy.id }));
-    state.gantry.meta.delete_trust_policy(&policy.id, &audit).await?;
+    state.carrack.meta.delete_trust_policy(&policy.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

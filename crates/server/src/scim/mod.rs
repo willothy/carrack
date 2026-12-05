@@ -3,7 +3,7 @@
 //! administrator creates the org's bearer token (`api::scim`); it is a
 //! `TokenKind::Scim` row in `tokens` that works here and nowhere else.
 //!
-//! In cloud mode the IdP talks to Gantry Cloud, which relays each request to
+//! In cloud mode the IdP talks to Carrack Cloud, which relays each request to
 //! this server unchanged; the token is still checked here, and resource
 //! locations name the cloud's URL. See docs/architecture.md ("SCIM").
 
@@ -24,12 +24,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Ctx,
     auth::{Credential, Principal, TokenKind, parse_token, secret_matches},
     model::Org,
 };
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,7 +71,7 @@ impl IntoResponse for Scim {
     }
 }
 
-/// The base URL clients use for the org's SCIM endpoint: on Gantry Cloud in
+/// The base URL clients use for the org's SCIM endpoint: on Carrack Cloud in
 /// cloud mode (once registered), else on this server.
 pub(crate) fn base_url(state: &ApiState, org: &str) -> String {
     if let Some(cloud) = &state.settings.cloud
@@ -79,19 +79,19 @@ pub(crate) fn base_url(state: &ApiState, org: &str) -> String {
     {
         return format!("{}/scim/v2/{}/{org}", cloud.config.url.as_str().trim_end_matches('/'), client.client_id);
     }
-    format!("{}/scim/v2/{org}", state.gantry.config.public_url.as_str().trim_end_matches('/'))
+    format!("{}/scim/v2/{org}", state.carrack.config.public_url.as_str().trim_end_matches('/'))
 }
 
 /// The issuers whose identities are trusted to assert an email for the org,
 /// so that SCIM may add an existing user with that email instead of
-/// provisioning a new one: Gantry Cloud in cloud mode, else the org's own SSO
+/// provisioning a new one: Carrack Cloud in cloud mode, else the org's own SSO
 /// connection (an OIDC issuer, or a SAML IdP's entity ID).
 pub(crate) async fn trusted_issuers(state: &ApiState, org: &Org) -> Result<Vec<String>, ScimError> {
     if let Some(cloud) = &state.settings.cloud {
         let issuer = cloud.client().map_or_else(|| crate::cloud::issuer(&cloud.config.url), |c| c.issuer);
         return Ok(vec![issuer]);
     }
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let oidc = meta.sso_connection(&org.id).await?.map(|c| c.issuer);
     let saml = meta.saml_connection(&org.id).await?.map(|c| crate::auth::identity_issuer(org, &c));
     Ok(oidc.into_iter().chain(saml).collect())
@@ -116,9 +116,9 @@ impl FromRequestParts<ApiState> for ScimAuth {
             _ => header,
         };
         let (id, secret) = parse_token(credential).ok_or_else(ScimError::unauthorized)?;
-        let meta = &state.gantry.meta;
+        let meta = &state.carrack.meta;
         let (token, hash) = meta.token(id).await?.ok_or_else(ScimError::unauthorized)?;
-        let ip = state.gantry.client_ip(&parts.headers, &parts.extensions);
+        let ip = state.carrack.client_ip(&parts.headers, &parts.extensions);
         let now = Utc::now();
         if token.kind != TokenKind::Scim || !secret_matches(secret, &hash) || !token.is_usable(now, ip) {
             return Err(ScimError::unauthorized());

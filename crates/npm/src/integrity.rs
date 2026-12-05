@@ -3,7 +3,7 @@
 //! tarballs are checked as they stream.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::Error;
+use carrack_core::Error;
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};

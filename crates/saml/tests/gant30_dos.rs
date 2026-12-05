@@ -4,11 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+use carrack_saml::{Expected, MAX_RESPONSE_BYTES, testing::TestIdp, verify_response};
 use chrono::Utc;
-use gantry_saml::{Expected, MAX_RESPONSE_BYTES, testing::TestIdp, verify_response};
 
-const SP: &str = "https://gantry.test/auth/acme/saml/metadata";
-const ACS: &str = "https://gantry.test/auth/acme/saml/acs";
+const SP: &str = "https://carrack.test/auth/acme/saml/metadata";
+const ACS: &str = "https://carrack.test/auth/acme/saml/acs";
 
 /// The largest decoded response the ACS accepts.
 const MAX_XML: usize = MAX_RESPONSE_BYTES / 4 * 3;

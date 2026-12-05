@@ -16,7 +16,7 @@ import { useAdmin } from '@/lib/context'
 import { formatBytes } from '@/lib/format'
 
 export const Route = createFileRoute('/admin/gc')({
-  head: () => ({ meta: [{ title: 'Garbage collection · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Garbage collection · Carrack' }] }),
   component: GarbageCollection,
 })
 

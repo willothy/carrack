@@ -10,13 +10,13 @@ use axum::{
     http::StatusCode,
     routing::{post, put},
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::{TokenKind, parse_token, secret_matches},
     identity::Role,
     security::{AdminRevoke, InstanceAdmin},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -51,7 +51,7 @@ struct AdminView {
 }
 
 async fn admins(state: &ApiState) -> Result<Vec<AdminView>, ApiError> {
-    let admins = state.gantry.meta.instance_admins().await?;
+    let admins = state.carrack.meta.instance_admins().await?;
     let seeds = avatars::seeds(state, admins.iter().map(|a| a.user.id.clone()).collect()).await?;
     Ok(admins
         .into_iter()
@@ -83,7 +83,7 @@ async fn grant(
     Path(user_id): Path<String>,
 ) -> Result<(StatusCode, Json<AdminView>), ApiError> {
     instance_admin(&ctx)?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let user = meta.user(&user_id).await?.ok_or_else(|| Error::NotFound(format!("user {user_id}")))?;
     let by = ctx.principal.user().map(|u| u.id.clone()).or_else(|| ctx.actor_id());
     let audit = ctx.audit(None, "instance_admin.grant", &user.id, json!({ "email": user.email }));
@@ -101,7 +101,7 @@ async fn revoke(
     Path(user_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     instance_admin(&ctx)?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let email = meta.user(&user_id).await?.map(|u| u.email);
     let audit = ctx.audit(None, "instance_admin.revoke", &user_id, json!({ "email": email }));
     match meta.revoke_instance_admin_unless_last(&user_id, &audit).await? {
@@ -131,7 +131,7 @@ async fn claim(
     if token.kind != TokenKind::Session {
         return Err(Error::forbidden("sign in through single sign-on to claim").into());
     }
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let refused = || Error::forbidden("this claim is invalid, expired, or already used");
     let (id, secret) = parse_token(body.claim.trim()).ok_or_else(refused)?;
     let (stored, hash) = meta.token(id).await?.ok_or_else(refused)?;

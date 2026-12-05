@@ -1,6 +1,6 @@
 //! SAML sign-in against a test IdP that signs with its own keys, SSO
 //! enforcement for verified domains, and the replay cache across two
-//! replicas sharing one metadata store. The crate `gantry-saml` holds the
+//! replicas sharing one metadata store. The crate `carrack-saml` holds the
 //! attack vectors against verification itself; scripts/saml-e2e.sh signs in
 //! through Keycloak.
 
@@ -10,16 +10,16 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
 };
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditRecord},
     auth::TokenKind,
     blob::{BlobStore, Bucket},
-    service::{GantryConfig, NewToken},
+    service::{CarrackConfig, NewToken},
 };
-use gantry_outbound::dns::Dns;
-use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
-use gantry_server::Settings;
+use carrack_outbound::dns::Dns;
+use carrack_saml::testing::{ResponseTemplate, TestIdp, encode};
+use carrack_server::Settings;
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header, redirect::Policy};
 use serde_json::{Value, json};
@@ -38,39 +38,39 @@ struct Harness {
     http: Client,
     dns: Arc<Mutex<HashMap<String, Vec<String>>>>,
     idp: TestIdp,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn serve(
-    meta: Arc<dyn gantry_core::meta::MetaStore>,
+    meta: Arc<dyn carrack_core::meta::MetaStore>,
     public_url: Option<&str>,
     dns: Dns,
-) -> (String, Arc<Gantry>) {
+) -> (String, Arc<Carrack>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let public_url = public_url.unwrap_or(&base).parse().unwrap();
-    let config = GantryConfig { public_url, trust_proxy_headers: false };
+    let config = CarrackConfig { public_url, trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
     let settings = Settings {
         dashboard_origins: vec![DASHBOARD.parse().unwrap()],
         encryption_key: Some(STANDARD.encode([42u8; 32]).parse().unwrap()),
         dns,
         ..Default::default()
     };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (base, gantry)
+    (base, carrack)
 }
 
 async fn start() -> Harness {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let dns = Arc::new(Mutex::new(HashMap::new()));
-    let (base, gantry) = serve(meta.clone(), None, Dns::Static(dns.clone())).await;
+    let (base, carrack) = serve(meta.clone(), None, Dns::Static(dns.clone())).await;
     let (replica, _) = serve(meta, Some(&base), Dns::Static(dns.clone())).await;
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
     let harness = Harness {
         base,
         replica,
@@ -78,7 +78,7 @@ async fn start() -> Harness {
         http: Client::builder().redirect(Policy::none()).cookie_store(true).build().unwrap(),
         dns,
         idp: TestIdp::rsa("https://idp.acme.test"),
-        gantry: gantry.clone(),
+        carrack: carrack.clone(),
         _meta: guard,
     };
     for (path, body) in [
@@ -155,7 +155,7 @@ impl Harness {
     /// Mints a credential for `user_id` with no record of how it came to
     /// be, as tokens created before sign-ins were recorded have.
     async fn unrecorded(&self, kind: TokenKind, user_id: &str) -> (String, String) {
-        let org = self.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+        let org = self.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
         let new = NewToken {
             kind,
             org_id: Some(org.id.clone()),
@@ -176,7 +176,7 @@ impl Harness {
             ip: None,
             user_agent: None,
         };
-        let (token, secret) = self.gantry.mint_token(new, None, audit).await.unwrap();
+        let (token, secret) = self.carrack.mint_token(new, None, audit).await.unwrap();
         (token.id, secret)
     }
 
@@ -184,10 +184,10 @@ impl Harness {
         (format!("{}/auth/acme/saml/metadata", self.base), format!("{}/auth/acme/saml/acs", self.base))
     }
 
-    /// Starts a sign-in at Gantry; returns the RelayState, the AuthnRequest
+    /// Starts a sign-in at Carrack; returns the RelayState, the AuthnRequest
     /// ID, and the PKCE verifier.
     async fn start_sign_in(&self) -> (String, String, String) {
-        let verifier = gantry_oidc::random_secret();
+        let verifier = carrack_oidc::random_secret();
         let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
         let mut url = Url::parse(&format!("{}/auth/acme/login", self.base)).unwrap();
         url.query_pairs_mut()
@@ -421,7 +421,7 @@ async fn enforcement_shuts_out_sessions_signed_in_another_way() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (name, value) =
         (domain["txt_record"]["name"].as_str().unwrap(), domain["txt_record"]["value"].as_str().unwrap());
-    assert_eq!(name, "_gantry-verification.acme.test");
+    assert_eq!(name, "_carrack-verification.acme.test");
     h.dns.lock().await.insert(name.to_owned(), vec!["v=spf1 -all".into(), value.to_owned()]);
     let (status, domain) = h.api(Method::POST, verify, &h.admin, None).await;
     assert_eq!((status, domain["verified"].as_bool()), (StatusCode::OK, Some(true)));

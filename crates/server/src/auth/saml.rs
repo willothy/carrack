@@ -1,9 +1,9 @@
 //! SAML sign-in through an org's SAML connection: `/auth/{org}/login` sends
 //! the browser to the IdP with an AuthnRequest, the IdP posts its Response to
 //! `POST /auth/{org}/saml/acs`, and `GET /auth/{org}/saml/metadata` describes
-//! Gantry to the IdP.
+//! Carrack to the IdP.
 //!
-//! The Response is verified by `gantry_saml` against the connection's
+//! The Response is verified by `carrack_saml` against the connection's
 //! certificates, the AuthnRequest this sign-in sent (stored with the sign-in,
 //! found by `RelayState`), and this org's entity id and ACS URL. Its
 //! assertion ID is recorded in the metadata store, so it is accepted once
@@ -15,8 +15,7 @@ use axum::{
     http::{HeaderMap, header},
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::hash_secret,
     identity::normalize_email,
@@ -24,8 +23,9 @@ use gantry_core::{
     limits::cpu_bound,
     model::Org,
 };
-use gantry_oidc::random_secret;
-use gantry_saml::{Assertion, Certificate, Expected, authn_request, decode_response, verify_response};
+use carrack_oidc::random_secret;
+use carrack_saml::{Assertion, Certificate, Expected, authn_request, decode_response, verify_response};
+use chrono::Utc;
 use serde::Deserialize;
 use url::Url;
 
@@ -38,7 +38,7 @@ use crate::api::{ApiState, error::ApiError};
 /// `GET /auth/{org}/saml/metadata`: the SP metadata to import at the IdP. It
 /// depends only on the URL, so it exists for every slug and reveals nothing.
 pub async fn metadata(State(state): State<ApiState>, Path(org): Path<String>) -> Response {
-    let xml = saml_sp(&state.gantry, &org).metadata();
+    let xml = saml_sp(&state.carrack, &org).metadata();
     ([(header::CONTENT_TYPE, "application/samlmetadata+xml")], xml).into_response()
 }
 
@@ -59,8 +59,8 @@ pub(crate) async fn start(
     binding: Option<&str>,
 ) -> Result<Url, Error> {
     let relay_state = random_secret();
-    let request =
-        authn_request(&saml_sp(&state.gantry, &org.slug), &connection.sso_url, &relay_state).map_err(Error::invalid)?;
+    let request = authn_request(&saml_sp(&state.carrack, &org.slug), &connection.sso_url, &relay_state)
+        .map_err(Error::invalid)?;
     let test = binding.is_none();
     let pending = SsoState {
         id: binding.map_or_else(|| hash_secret(&relay_state), |binding| bound_id(&relay_state, binding)),
@@ -73,7 +73,7 @@ pub(crate) async fn start(
         test,
         expires_at: Utc::now() + SIGN_IN_TTL,
     };
-    state.gantry.meta.create_sso_state(&pending).await?;
+    state.carrack.meta.create_sso_state(&pending).await?;
     Ok(request.url)
 }
 
@@ -96,7 +96,7 @@ pub async fn acs(
     headers: HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Result<Response, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let org = meta.org_by_slug(&slug).await?.ok_or_else(|| Error::not_found(format!("org {slug}")))?;
     let connection =
         meta.saml_connection(&org.id).await?.ok_or_else(|| Error::invalid("this org has no SAML connection"))?;
@@ -121,7 +121,7 @@ pub async fn acs(
             .ok_or_else(|| Error::invalid("IdP-initiated sign-in has no allowed redirect URI configured"))?,
         None => {
             return Err(Error::invalid(
-                "this sign-in is unknown, expired, or was started in another browser; start it again from Gantry \
+                "this sign-in is unknown, expired, or was started in another browser; start it again from Carrack \
                  (IdP-initiated sign-in is off)",
             )
             .into());
@@ -179,7 +179,7 @@ async fn verify(
         .map(|cert| Certificate::from_base64(cert))
         .collect::<Result<Vec<_>, _>>()
         .map_err(Error::internal)?;
-    let sp = saml_sp(&state.gantry, &org.slug);
+    let sp = saml_sp(&state.carrack, &org.slug);
     let (response, idp_entity_id, request_id) =
         (response.to_owned(), connection.idp_entity_id.clone(), request_id.map(str::to_owned));
     let assertion = cpu_bound(move || {
@@ -197,7 +197,7 @@ async fn verify(
     .await?
     .map_err(Failure::denied)?;
     let replay_key = identity_issuer(org, connection);
-    if !state.gantry.meta.record_saml_assertion(&replay_key, &assertion.id, assertion.replay_until).await? {
+    if !state.carrack.meta.record_saml_assertion(&replay_key, &assertion.id, assertion.replay_until).await? {
         return Err(Failure::denied("this assertion was already used"));
     }
     profile(connection, &assertion)
@@ -245,7 +245,7 @@ async fn finish(
         SignIn { method: "saml".into(), connection: Some(connection.idp_entity_id.clone()), ..Default::default() };
     let issuer = identity_issuer(org, connection);
     let user =
-        super::provision::provision(&state.gantry, ctx, org, &issuer, &sign_in, connection.default_role, profile)
+        super::provision::provision(&state.carrack, ctx, org, &issuer, &sign_in, connection.default_role, profile)
             .await?;
     let challenge = pending.map_or("", |p| p.code_challenge.as_str());
     Ok(issue_code(state, Some(org.id.clone()), &user, challenge, sign_in).await?)

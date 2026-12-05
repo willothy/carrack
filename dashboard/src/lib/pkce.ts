@@ -1,17 +1,17 @@
 /**
- * PKCE (RFC 7636) code flows started from the browser: sign-in to a Gantry server (its /auth endpoints), and on the
- * hosted dashboard, connecting to Gantry Cloud itself for the Self-host area.
+ * PKCE (RFC 7636) code flows started from the browser: sign-in to a Carrack server (its /auth endpoints), and on the
+ * hosted dashboard, connecting to Carrack Cloud itself for the Self-host area.
  */
 
-const pendingKey = 'gantry.sso'
-const cloudPendingKey = 'gantry.cloud-connect'
+const pendingKey = 'carrack.sso'
+const cloudPendingKey = 'carrack.cloud-connect'
 
-/** `org` is null for an org-independent Gantry Cloud sign-in on a cloud-mode server. */
+/** `org` is null for an org-independent Carrack Cloud sign-in on a cloud-mode server. */
 export type PendingSignIn = { state: string; verifier: string; org: string | null; apiUrl: string }
 export type PendingCloudConnect = { state: string; verifier: string; cloudUrl: string; returnTo: string }
 
-/** The dashboard's public OAuth client at Gantry Cloud. */
-export const cloudClientId = 'gantry-dashboard'
+/** The dashboard's public OAuth client at Carrack Cloud. */
+export const cloudClientId = 'carrack-dashboard'
 
 function random(bytes: number): string {
   return base64url(crypto.getRandomValues(new Uint8Array(bytes)))
@@ -44,7 +44,7 @@ export function takePendingSignIn(state: string | undefined): PendingSignIn | nu
   return take<PendingSignIn>(pendingKey, state)
 }
 
-/** Starts Gantry Cloud's own authorization code flow for a cloud API token; returns the authorize URL. */
+/** Starts Carrack Cloud's own authorization code flow for a cloud API token; returns the authorize URL. */
 /** `method` sends the person straight to one of the cloud's sign-in methods when they have no cloud session yet. */
 export async function beginCloudConnect(cloudUrl: string, returnTo: string, method?: string): Promise<string> {
   const verifier = random(32)

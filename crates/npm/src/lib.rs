@@ -1,4 +1,4 @@
-//! The npm registry protocol on Gantry's package model.
+//! The npm registry protocol on Carrack's package model.
 //!
 //! A registry is mounted at `/npm/<org>/<registry>/`, which is what users put
 //! in `.npmrc`. Each npm package is a package, each published version is a
@@ -29,8 +29,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use gantry_core::{
-    Ctx, Gantry,
+use carrack_core::{
+    Carrack, Ctx,
     audit::AuditRecord,
     auth::{Action, Principal},
     format::{Format, MatchedRoute},
@@ -53,12 +53,12 @@ impl Format for Npm {
         RegistryFormat::Npm
     }
 
-    fn router(&self, gantry: Arc<Gantry>) -> Router {
-        Router::new().route("/npm/{org}/{registry}/{*path}", any(dispatch)).with_state(gantry)
+    fn router(&self, carrack: Arc<Carrack>) -> Router {
+        Router::new().route("/npm/{org}/{registry}/{*path}", any(dispatch)).with_state(carrack)
     }
 }
 
-async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
+async fn dispatch(State(carrack): State<Arc<Carrack>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let mut path = parts.uri.path().strip_prefix("/npm/").unwrap_or_default().splitn(3, '/');
     let (org, registry, rest) =
@@ -69,10 +69,10 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
     let template = route.as_ref().ok().map(Route::template);
     let result = async {
         let route = route?;
-        let ctx = gantry.context(&parts.headers, &parts.extensions).await?;
-        let registry = auth::registry(&gantry, &ctx, org, registry).await?;
+        let ctx = carrack.context(&parts.headers, &parts.extensions).await?;
+        let registry = auth::registry(&carrack, &ctx, org, registry).await?;
         let h =
-            Handler { gantry: &gantry, ctx: &ctx, org, registry: &registry, headers: &parts.headers, query: &query };
+            Handler { carrack: &carrack, ctx: &ctx, org, registry: &registry, headers: &parts.headers, query: &query };
         if let Some(name) = route.package() {
             h.require(name, Action::Read)?;
         }
@@ -89,7 +89,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         match (&parts.method, route) {
             (_, Route::Ping) => Ok(Json(json!({})).into_response()),
             (&Method::GET, Route::Login) => Err(access::owners(&h)),
-            (_, Route::Login) => Err(auth::login_unsupported(&gantry, org, &registry)),
+            (_, Route::Login) => Err(auth::login_unsupported(&carrack, org, &registry)),
             (&Method::GET, Route::Whoami) => h.whoami(),
             (&Method::GET, Route::Search) => h.search().await,
             (&Method::POST, Route::Advisories) => h.audit_packages(security::ADVISORIES, body).await,
@@ -106,7 +106,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
             (&Method::GET, Route::DistTags(name, None)) if proxy => h.proxy_dist_tags(&name).await,
             (&Method::GET, Route::Packument(name, _)) => h.get_packument(&name).await,
             (&Method::PUT, Route::Packument(name, rev)) => {
-                let _slot = gantry.uploads.try_acquire(RegistryFormat::Npm).ok_or_else(NpmError::uploads_busy)?;
+                let _slot = carrack.uploads.try_acquire(RegistryFormat::Npm).ok_or_else(NpmError::uploads_busy)?;
                 h.put_packument(&name, rev.as_deref(), body).await
             }
             (&Method::DELETE, Route::Packument(name, rev)) => h.delete_package(&name, rev.as_deref()).await,
@@ -130,7 +130,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
 /// A request against one npm registry. Each route module adds its handlers
 /// to this type.
 struct Handler<'a> {
-    gantry: &'a Arc<Gantry>,
+    carrack: &'a Arc<Carrack>,
     ctx: &'a Ctx,
     org: &'a str,
     registry: &'a Registry,
@@ -166,11 +166,11 @@ impl Handler<'_> {
     }
 
     async fn package(&self, name: &str) -> Result<Package> {
-        self.gantry.meta.package(&self.registry.id, name).await?.ok_or_else(|| NpmError::not_found(name))
+        self.carrack.meta.package(&self.registry.id, name).await?.ok_or_else(|| NpmError::not_found(name))
     }
 
     fn tarball_url(&self, name: &str, version: &str) -> String {
-        let base = self.gantry.config.public_url.as_str().trim_end_matches('/');
+        let base = self.carrack.config.public_url.as_str().trim_end_matches('/');
         format!("{base}/npm/{}/{}/{name}/-/{}", self.org, self.registry.slug, names::tarball_file(name, version))
     }
 }

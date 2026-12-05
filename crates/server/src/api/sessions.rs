@@ -7,11 +7,11 @@ use axum::{
     http::StatusCode,
     routing::{delete, get, post},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::{Token, TokenKind},
 };
+use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::{ApiState, auth::Auth, error::ApiError};
@@ -29,7 +29,7 @@ async fn sessions(state: &ApiState, ctx: &Ctx) -> Result<(Vec<Token>, String), A
     let user = ctx.principal.user().ok_or_else(|| Error::forbidden("sessions belong to people; sign in"))?;
     let now = Utc::now();
     let live = state
-        .gantry
+        .carrack
         .meta
         .user_tokens(&user.id)
         .await?
@@ -41,7 +41,7 @@ async fn sessions(state: &ApiState, ctx: &Ctx) -> Result<(Vec<Token>, String), A
 
 async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<Value>>, ApiError> {
     let (live, current) = sessions(&state, &ctx).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let mut views = Vec::with_capacity(live.len());
     for session in live.into_iter().rev() {
         let org = match &session.org_id {
@@ -67,7 +67,7 @@ async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec
 async fn revoke_one(state: &ApiState, ctx: &Ctx, session: &Token) -> Result<bool, ApiError> {
     let audit =
         ctx.audit(session.org_id.as_deref(), "token.revoke", &session.id, json!({ "reason": "session.revoke" }));
-    Ok(state.gantry.meta.revoke_token(&session.id, &audit).await?)
+    Ok(state.carrack.meta.revoke_token(&session.id, &audit).await?)
 }
 
 /// Signs out one of the caller's other sessions.

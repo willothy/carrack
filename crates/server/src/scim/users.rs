@@ -15,12 +15,12 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     identity::{Role, User},
     model::new_id,
     scim::{NewScimMember, ScimMember, ScimMemberFilter, ScimUser},
 };
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -29,7 +29,7 @@ use super::{
 };
 use crate::api::ApiState;
 
-/// Attributes Gantry derives or never stores; the rest of a body is kept.
+/// Attributes Carrack derives or never stores; the rest of a body is kept.
 const DERIVED: &[&str] = &["schemas", "id", "meta", "externalid", "username", "active", "groups", "password"];
 
 /// What a user body says, read and checked.
@@ -97,7 +97,7 @@ fn parse(body: &Value) -> Result<UserInput, ScimError> {
 
 /// The teams of every member, as (team id, team name), for `groups`.
 async fn memberships(state: &ApiState, org_id: &str) -> Result<HashMap<String, Vec<(String, String)>>, ScimError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let mut teams: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for team in meta.list_teams(org_id).await? {
         for member in meta.team_members(&team.id).await? {
@@ -158,7 +158,7 @@ pub(super) fn resource_id(member: &ScimMember) -> &str {
 
 async fn member(state: &ApiState, org_id: &str, id: &str) -> Result<ScimMember, ScimError> {
     state
-        .gantry
+        .carrack
         .meta
         .scim_members(org_id, &ScimMemberFilter::ResourceId(id.to_owned()))
         .await?
@@ -199,7 +199,7 @@ pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListPa
                 .or_else(|| f.equality("id").map(|v| ScimMemberFilter::ResourceId(v.to_owned())))
         })
         .unwrap_or(ScimMemberFilter::All);
-    let members = state.gantry.meta.scim_members(&auth.org.id, &lookup).await?;
+    let members = state.carrack.meta.scim_members(&auth.org.id, &lookup).await?;
     let teams = if params.projection.wants("groups") || filter.is_some() {
         memberships(state, &auth.org.id).await?
     } else {
@@ -243,7 +243,7 @@ pub(super) async fn create(
     let body = body(&bytes)?;
     require_schema(&body, schemas::USER)?;
     let input = parse(&body)?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let org = &auth.org;
     if !meta.scim_members(&org.id, &ScimMemberFilter::UserName(input.user_name.clone())).await?.is_empty() {
         return Err(ScimError::uniqueness(format!("a member with userName {:?} exists", input.user_name)));
@@ -296,7 +296,7 @@ pub(super) async fn create(
 /// they are pending (a pending user belongs to this org alone), and their
 /// suspension.
 async fn apply(state: &ApiState, auth: &ScimAuth, member: &ScimMember, input: UserInput) -> Result<(), ScimError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let org = &auth.org;
     let user = &member.user;
     let clash = meta.scim_members(&org.id, &ScimMemberFilter::UserName(input.user_name.clone())).await?;
@@ -388,7 +388,7 @@ pub(super) async fn remove(
     let user_id = &member.user.id;
     let details = json!({ "email": member.user.email, "source": "scim" });
     let audit = auth.ctx.audit(Some(&auth.org.id), "member.remove", user_id, details);
-    if !state.gantry.meta.remove_membership(&auth.org.id, user_id, &audit).await? {
+    if !state.carrack.meta.remove_membership(&auth.org.id, user_id, &audit).await? {
         return Err(ScimError::not_found(format!("user {id} not found")));
     }
     Ok(StatusCode::NO_CONTENT)

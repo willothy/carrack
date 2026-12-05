@@ -3,7 +3,7 @@
 //! cached verdicts when a repository's signatures change.
 
 use axum::http::StatusCode;
-use gantry_core::{
+use carrack_core::{
     Digest,
     auth::Action,
     model::{Package, Version},
@@ -33,13 +33,13 @@ impl Handler<'_> {
     /// is audited as `signature.bypass`. Pulls by tag are held to the policy
     /// whoever makes them.
     pub(crate) async fn check_signature(&self, package: &Package, version: &Version, by_digest: bool) -> Result<()> {
-        let Some(policy) = self.gantry.meta.signature_policy(&self.repo.registry.id).await? else {
+        let Some(policy) = self.carrack.meta.signature_policy(&self.repo.registry.id).await? else {
             return Ok(());
         };
         if !policy.covers(self.repo.name.package) {
             return Ok(());
         }
-        let verdict = self.signatures.verdict(self.gantry, &self.repo.registry, &policy, package, version).await?;
+        let verdict = self.signatures.verdict(self.carrack, &self.repo.registry, &policy, package, version).await?;
         if verdict.status.allowed() {
             return Ok(());
         }
@@ -62,7 +62,7 @@ impl Handler<'_> {
                 "verdict": verdict.details,
             });
             let audit = self.audit(action, &format!("@{}", verdict.digest), details);
-            if let Err(err) = self.gantry.meta.record_audit(&audit).await {
+            if let Err(err) = self.carrack.meta.record_audit(&audit).await {
                 tracing::warn!(error = %err, "could not audit a signature policy violation");
             }
         }
@@ -94,20 +94,20 @@ impl Handler<'_> {
     /// as cheap as any other.
     pub(crate) async fn signatures_changed(&self, package: &Package, subject: Option<&Digest>) {
         let result = async {
-            let Some(policy) = self.gantry.meta.signature_policy(&self.repo.registry.id).await? else {
+            let Some(policy) = self.carrack.meta.signature_policy(&self.repo.registry.id).await? else {
                 return Ok(());
             };
-            self.gantry.meta.delete_signature_verdicts(&package.id, None).await?;
+            self.carrack.meta.delete_signature_verdicts(&package.id, None).await?;
             if let Some(subject) = subject
                 && policy.covers(&package.name)
-                && let Some(version) = self.gantry.meta.version(&package.id, subject.as_str()).await?
+                && let Some(version) = self.carrack.meta.version(&package.id, subject.as_str()).await?
             {
                 let verdict =
-                    self.signatures.verdict(self.gantry, &self.repo.registry, &policy, package, &version).await?;
+                    self.signatures.verdict(self.carrack, &self.repo.registry, &policy, package, &version).await?;
                 tracing::info!(repository = self.repo.name.full, %subject, status = verdict.status.as_str(),
                     "verified a manifest after a signature push");
             }
-            Ok::<_, gantry_core::Error>(())
+            Ok::<_, carrack_core::Error>(())
         }
         .await;
         if let Err(err) = result {

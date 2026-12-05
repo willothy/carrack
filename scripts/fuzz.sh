@@ -18,7 +18,7 @@ targets=("$@")
 if [ "$(uname)" = Darwin ]; then
   export RUSTFLAGS="${RUSTFLAGS:-} -Clink-arg=-Wl,-undefined,dynamic_lookup"
 fi
-# Without sanitizers (Gantry is safe Rust; panics and overflow are what the targets look for), with debug
+# Without sanitizers (Carrack is safe Rust; panics and overflow are what the targets look for), with debug
 # assertions so integer overflow panics, for the toolchain's own host (a static cargo-fuzz build would otherwise
 # pick musl).
 flags=(-s none -a --target "$(rustc -vV | sed -n 's/^host: //p')")

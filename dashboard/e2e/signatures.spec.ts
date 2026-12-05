@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { type APIRequestContext, expect, test } from '@playwright/test'
-import { gantry, instanceToken, seeded, signIn, unique } from './support'
+import { carrack, instanceToken, seeded, signIn, unique } from './support'
 
 const digest = (data: Buffer | string) => `sha256:${createHash('sha256').update(data).digest('hex')}`
 
@@ -10,7 +10,7 @@ async function pushImage(request: APIRequestContext, registry: string, repo: str
   const config = Buffer.from(JSON.stringify({ architecture: 'arm64', os: 'linux', created: new Date().toISOString() }))
   const layer = Buffer.from(`layer of ${repo}:${tag} at ${Date.now()}`)
   for (const blob of [config, layer]) {
-    const response = await request.post(`${gantry}/v2/acme/${registry}/${repo}/blobs/uploads/?digest=${digest(blob)}`, { headers, data: blob })
+    const response = await request.post(`${carrack}/v2/acme/${registry}/${repo}/blobs/uploads/?digest=${digest(blob)}`, { headers, data: blob })
     expect(response.status()).toBe(201)
   }
   const manifest = JSON.stringify({
@@ -19,7 +19,7 @@ async function pushImage(request: APIRequestContext, registry: string, repo: str
     config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: digest(config), size: config.length },
     layers: [{ mediaType: 'application/vnd.oci.image.layer.v1.tar', digest: digest(layer), size: layer.length }],
   })
-  const put = await request.put(`${gantry}/v2/acme/${registry}/${repo}/manifests/${tag}`, {
+  const put = await request.put(`${carrack}/v2/acme/${registry}/${repo}/manifests/${tag}`, {
     headers: { ...headers, 'content-type': 'application/vnd.oci.image.manifest.v1+json' },
     data: manifest,
   })
@@ -31,7 +31,7 @@ test.beforeAll(seeded)
 
 test('edits a signature policy, lists violations, and badges image versions', async ({ page, request }) => {
   const registry = unique('signed')
-  const created = await request.post(`${gantry}/api/v1/orgs/acme/registries`, {
+  const created = await request.post(`${carrack}/api/v1/orgs/acme/registries`, {
     headers: { authorization: `Bearer ${instanceToken()}` },
     data: { slug: registry, format: 'oci' },
   })
@@ -65,7 +65,7 @@ test('edits a signature policy, lists violations, and badges image versions', as
   await page.getByRole('button', { name: 'Save policy' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Enforce' }).click()
   await expect(page.getByText('Signature policy saved')).toBeVisible()
-  const policy = await request.get(`${gantry}/api/v1/orgs/acme/registries/${registry}/signature-policy`, {
+  const policy = await request.get(`${carrack}/api/v1/orgs/acme/registries/${registry}/signature-policy`, {
     headers: { authorization: `Bearer ${instanceToken()}` },
   })
   expect(await policy.json()).toMatchObject({ mode: 'enforce', keys: [{ name: 'ci' }], identities: [] })

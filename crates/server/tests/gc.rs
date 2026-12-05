@@ -5,16 +5,16 @@
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use chrono::{TimeDelta, Utc};
-use futures::TryStreamExt;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     digest::Algorithm,
     gc::GcConfig,
     model::BlobLink,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
+use chrono::{TimeDelta, Utc};
+use futures::TryStreamExt;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, memory::InMemory, path::Path};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ struct Server {
     admin: String,
     http: Client,
     store: Arc<InMemory>,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
@@ -40,19 +40,19 @@ fn digest(data: &[u8]) -> String {
 const NO_GRACE: GcConfig = GcConfig { grace: TimeDelta::zero(), upload_ttl: TimeDelta::zero() };
 
 async fn start(gc: GcConfig) -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let store = Arc::new(InMemory::new());
     let blobs = BlobStore::new(Bucket::new(store.clone(), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let settings = gantry_server::Settings { gc, ..Default::default() };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let settings = carrack_server::Settings { gc, ..Default::default() };
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), store, gantry, _meta: guard };
+    let server = Server { base, admin, http: Client::new(), store, carrack, _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
     server
 }
@@ -316,8 +316,8 @@ async fn orphans_and_stale_uploads() {
 async fn links_racing_the_sweep() {
     let server = start(NO_GRACE).await;
     server.registry("c", "oci").await;
-    let meta = &server.gantry.meta;
-    let registry = server.gantry.resolve("acme", "c").await.unwrap().1;
+    let meta = &server.carrack.meta;
+    let registry = server.carrack.resolve("acme", "c").await.unwrap().1;
     let layer: &[u8] = b"layer racing the sweep";
     let config = br#"{"os":"linux"}"#;
     let (_, config_digest) = server.push_blob("c/app", config).await;
@@ -352,12 +352,13 @@ async fn links_racing_the_sweep() {
 
     // 3. An uploader writes the object, the sweep collects it as an orphan,
     //    then the uploader links it: the link notices and is undone.
-    let late = server.gantry.blobs.put_bytes(bytes::Bytes::from_static(b"late link"), Algorithm::Sha256).await.unwrap();
+    let late =
+        server.carrack.blobs.put_bytes(bytes::Bytes::from_static(b"late link"), Algorithm::Sha256).await.unwrap();
     let report = server.gc(false).await;
     assert_eq!(report["run"]["stats"]["orphans_deleted"], 1, "{report}");
     let link = BlobLink { digest: late.clone(), size: 9, media_type: None };
-    let linked = server.gantry.link_blob(&registry, "app", &link).await;
-    assert!(matches!(linked, Err(gantry_core::Error::Conflict(_))), "{linked:?}");
+    let linked = server.carrack.link_blob(&registry, "app", &link).await;
+    assert!(matches!(linked, Err(carrack_core::Error::Conflict(_))), "{linked:?}");
     let package = meta.package(&registry.id, "app").await.unwrap().unwrap();
     assert!(meta.package_blob(&package.id, &late).await.unwrap().is_none());
     let head = server.oci(Method::HEAD, &format!("c/app/blobs/{late}")).await.send().await.unwrap();
@@ -702,7 +703,7 @@ async fn one_run_at_a_time_and_instance_admins_only() {
     assert_eq!(server.request(Method::POST, "/api/v1/gc", &token, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(server.request(Method::GET, "/api/v1/gc/runs", &token, None).await.0, StatusCode::FORBIDDEN);
 
-    let meta = &server.gantry.meta;
+    let meta = &server.carrack.meta;
     assert!(meta.acquire_lease("gc", "another-replica", TimeDelta::minutes(5)).await.unwrap());
     assert_eq!(server.request(Method::POST, "/api/v1/gc", &server.admin, None).await.0, StatusCode::CONFLICT);
     meta.release_lease("gc", "another-replica").await.unwrap();

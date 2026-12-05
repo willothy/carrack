@@ -7,13 +7,13 @@ use axum::{
     http::StatusCode,
     routing::{get, put},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Error,
     auth::Grant,
     identity::{Team, TeamMember, TeamSource},
     model::{new_id, validate_slug},
 };
+use chrono::Utc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 
@@ -53,7 +53,7 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<Team>>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    Ok(Json(state.gantry.meta.list_teams(&org.id).await?))
+    Ok(Json(state.carrack.meta.list_teams(&org.id).await?))
 }
 
 #[derive(Deserialize)]
@@ -91,12 +91,12 @@ async fn create(
     };
     let details = json!({ "name": team.name, "idp_group": team.idp_group, "grants": team.grants });
     let audit = ctx.audit(Some(&org.id), "team.create", format!("{}/{}", org.slug, team.slug), details);
-    state.gantry.meta.create_team(&team, &audit).await?;
+    state.carrack.meta.create_team(&team, &audit).await?;
     Ok((StatusCode::CREATED, Json(team)))
 }
 
 async fn find(state: &ApiState, org_id: &str, slug: &str) -> Result<Team, ApiError> {
-    Ok(state.gantry.meta.team(org_id, slug).await?.ok_or_else(|| Error::not_found(format!("team {slug}")))?)
+    Ok(state.carrack.meta.team(org_id, slug).await?.ok_or_else(|| Error::not_found(format!("team {slug}")))?)
 }
 
 async fn show(
@@ -106,7 +106,7 @@ async fn show(
 ) -> Result<Json<TeamView>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
     let team = find(&state, &org.id, &team).await?;
-    let members = state.gantry.meta.team_members(&team.id).await?;
+    let members = state.carrack.meta.team_members(&team.id).await?;
     let seeds = avatars::seeds(&state, members.iter().map(|m| m.user.id.clone()).collect()).await?;
     let members = members
         .into_iter()
@@ -149,7 +149,7 @@ async fn update(
     team.updated_at = Utc::now();
     let details = json!({ "name": team.name, "idp_group": team.idp_group, "grants": team.grants });
     let audit = ctx.audit(Some(&org.id), "team.update", format!("{}/{}", org.slug, team.slug), details);
-    state.gantry.meta.update_team(&team, &audit).await?;
+    state.carrack.meta.update_team(&team, &audit).await?;
     Ok(Json(team))
 }
 
@@ -161,7 +161,7 @@ async fn remove(
     let org = member_org(&state, &ctx, &org, true).await?;
     let team = find(&state, &org.id, &team).await?;
     let audit = ctx.audit(Some(&org.id), "team.delete", format!("{}/{}", org.slug, team.slug), json!({}));
-    state.gantry.meta.delete_team(&team.id, &audit).await?;
+    state.carrack.meta.delete_team(&team.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -173,7 +173,7 @@ async fn add_member(
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     let team = find(&state, &org.id, &team).await?;
-    if state.gantry.meta.membership(&org.id, &user_id).await?.is_none() {
+    if state.carrack.meta.membership(&org.id, &user_id).await?.is_none() {
         return Err(Error::invalid(format!("user {user_id} is not a member of {}", org.slug)).into());
     }
     let target = format!("{}/{}", org.slug, team.slug);
@@ -183,7 +183,7 @@ async fn add_member(
         target,
         json!({ "user_id": user_id, "source": TeamSource::Manual }),
     );
-    state.gantry.meta.add_team_member(&team.id, &user_id, TeamSource::Manual, &audit).await?;
+    state.carrack.meta.add_team_member(&team.id, &user_id, TeamSource::Manual, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -196,7 +196,7 @@ async fn remove_member(
     let team = find(&state, &org.id, &team).await?;
     let target = format!("{}/{}", org.slug, team.slug);
     let audit = ctx.audit(Some(&org.id), "team.member.remove", target, json!({ "user_id": user_id }));
-    if !state.gantry.meta.remove_team_member(&team.id, &user_id, &audit).await? {
+    if !state.carrack.meta.remove_team_member(&team.id, &user_id, &audit).await? {
         return Err(Error::not_found(format!("team member {user_id}")).into());
     }
     Ok(StatusCode::NO_CONTENT)

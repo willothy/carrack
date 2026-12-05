@@ -1,4 +1,4 @@
-//! Two-factor authentication for Gantry Cloud accounts: an authenticator app
+//! Two-factor authentication for Carrack Cloud accounts: an authenticator app
 //! (TOTP, RFC 6238), passkeys and security keys (WebAuthn), and single-use
 //! recovery codes.
 //!
@@ -9,9 +9,9 @@
 //! there. Wrong codes and failed assertions are counted per account and
 //! rate limited, and every attempt is audited.
 
+use carrack_core::{Error, Result, auth::hash_secret};
+use carrack_oidc::random_secret;
 use chrono::{DateTime, Duration, Utc};
-use gantry_core::{Error, Result, auth::hash_secret};
-use gantry_oidc::random_secret;
 use rand::Rng;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -298,7 +298,7 @@ fn totp_for(secret: Vec<u8>, email: &str) -> Result<Totp> {
     Builder::new()
         .with_secret(secret)
         .with_account_name(email)
-        .with_issuer(Some("Gantry"))
+        .with_issuer(Some("Carrack"))
         .build()
         .map_err(|e| Error::internal(format!("TOTP: {e}")))
 }
@@ -460,6 +460,8 @@ pub async fn remove(cloud: &Cloud, attempt: &Attempt<'_>, passkey: Option<&str>)
 
 /// WebAuthn's user handle: stable per account, and not its id.
 fn user_handle(user_id: &str) -> Uuid {
+    // The label is historical (from before the rename to Carrack): registered passkeys hold handles derived
+    // with it, so it must not change.
     let digest = Sha256::digest(format!("gantry-webauthn:{user_id}").as_bytes());
     Uuid::from_bytes(digest[..16].try_into().expect("16 bytes"))
 }

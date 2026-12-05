@@ -1,5 +1,5 @@
 [package]
-name = "gantry-fuzz"
+name = "carrack-fuzz"
 version = "0.0.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -20,10 +20,10 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env", "string"] }
-gantry-config = { path = "../crates/config" }
-gantry-core = { path = "../crates/core" }
-gantry-meta-turso = { path = "../crates/meta-turso" }
-gantry-server = { path = "../crates/server" }
+carrack-config = { path = "../crates/config" }
+carrack-core = { path = "../crates/core" }
+carrack-meta-turso = { path = "../crates/meta-turso" }
+carrack-server = { path = "../crates/server" }
 ipnet = { version = "2", features = ["serde"] }
 libfuzzer-sys = "0.4"
 object_store = "0.14"

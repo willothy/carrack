@@ -1,0 +1,52 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "outputDirectory": "public",
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "gantry.willothy.dev"
+        }
+      ],
+      "destination": "https://carrack.dev/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "console.gantry.willothy.dev"
+        }
+      ],
+      "destination": "https://console.carrack.dev/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.gantry.willothy.dev"
+        }
+      ],
+      "destination": "https://auth.carrack.dev/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "registry.gantry.willothy.dev"
+        }
+      ],
+      "destination": "https://registry.carrack.dev/:path*",
+      "statusCode": 301
+    }
+  ]
+}

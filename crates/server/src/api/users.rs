@@ -7,8 +7,8 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+use carrack_core::{Ctx, Error, identity::Role, model::Org};
 use chrono::{DateTime, Utc};
-use gantry_core::{Ctx, Error, identity::Role, model::Org};
 use serde::Serialize;
 use serde_json::json;
 
@@ -52,11 +52,11 @@ struct UserDetail {
 
 async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<UserView>>, ApiError> {
     instance_admin(&ctx)?;
-    Ok(Json(avatars::views(&state, state.gantry.meta.list_users().await?).await?))
+    Ok(Json(avatars::views(&state, state.carrack.meta.list_users().await?).await?))
 }
 
 async fn detail(state: &ApiState, user_id: &str) -> Result<UserDetail, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let user = meta.user(user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
     let mut memberships = Vec::new();
     for membership in meta.user_memberships(user_id).await? {
@@ -89,10 +89,10 @@ async fn set_suspended(
     suspended: bool,
 ) -> Result<Json<UserDetail>, ApiError> {
     instance_admin(ctx)?;
-    let user = state.gantry.meta.user(user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
+    let user = state.carrack.meta.user(user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
     let action = if suspended { "user.suspend" } else { "user.reactivate" };
     let audit = ctx.audit(None, action, user_id, json!({ "email": user.email }));
-    if !state.gantry.meta.set_user_suspended(user_id, suspended, &audit).await? {
+    if !state.carrack.meta.set_user_suspended(user_id, suspended, &audit).await? {
         return Err(Error::not_found(format!("user {user_id}")).into());
     }
     Ok(Json(detail(state, user_id).await?))
@@ -126,9 +126,9 @@ async fn remove(
     Path(user_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     instance_admin(&ctx)?;
-    let user = state.gantry.meta.user(&user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
+    let user = state.carrack.meta.user(&user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
     let audit = ctx.audit(None, "user.delete", &user_id, json!({ "email": user.email }));
-    if !state.gantry.meta.delete_user(&user_id, &audit).await? {
+    if !state.carrack.meta.delete_user(&user_id, &audit).await? {
         return Err(Error::not_found(format!("user {user_id}")).into());
     }
     Ok(StatusCode::NO_CONTENT)

@@ -10,8 +10,8 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
-use gantry_core::Error;
-use gantry_oidc::{AuthorizationRequest, Claims, Expected, random_secret};
+use carrack_core::Error;
+use carrack_oidc::{AuthorizationRequest, Claims, Expected, random_secret};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -20,14 +20,14 @@ use crate::{Cloud, Origin, accounts::Verified, db::db_err, pages};
 
 const SCOPES: [&str; 3] = ["openid", "email", "profile"];
 
-/// The IdP behind a sign-in method: its issuer and Gantry Cloud's client.
+/// The IdP behind a sign-in method: its issuer and Carrack Cloud's client.
 struct Provider {
     issuer: String,
     client_id: String,
     client_secret: String,
 }
 
-async fn provider(cloud: &Cloud, method: &str, company_id: Option<&str>) -> gantry_core::Result<Provider> {
+async fn provider(cloud: &Cloud, method: &str, company_id: Option<&str>) -> carrack_core::Result<Provider> {
     match (method, company_id) {
         ("google", _) => {
             let google = cloud.config.google.as_ref().ok_or_else(|| Error::invalid("Google is not configured"))?;
@@ -104,7 +104,7 @@ pub struct CompanyForm {
 
 /// Finds the company that verified the email's domain and has SSO.
 pub async fn company(State(cloud): State<Arc<Cloud>>, Form(form): Form<CompanyForm>) -> Response {
-    let email = gantry_core::identity::normalize_email(&form.email).unwrap_or_default();
+    let email = carrack_core::identity::normalize_email(&form.email).unwrap_or_default();
     let Some((_, domain)) = email.rsplit_once('@') else {
         return pages::error(StatusCode::BAD_REQUEST, "Enter your work email address.");
     };
@@ -169,7 +169,7 @@ pub async fn callback(
     }
 }
 
-async fn verify(cloud: &Cloud, login: &LoginState, code: &str) -> gantry_core::Result<Verified> {
+async fn verify(cloud: &Cloud, login: &LoginState, code: &str) -> carrack_core::Result<Verified> {
     let provider = provider(cloud, &login.method, login.company_id.as_deref()).await?;
     let client = (provider.client_id.as_str(), provider.client_secret.as_str());
     let redirect_uri = callback_url(cloud, &login.method);

@@ -1,11 +1,11 @@
-use chrono::{Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     auth::{Action, Grant},
     identity::{AutoJoinDomain, CloudLink, Invitation, Role, Team, TeamSource},
     meta::MetaStore,
     model::new_id,
 };
+use chrono::{Duration, Utc};
 
 use crate::support::{actions, audit, events, org, setup, user};
 
@@ -116,15 +116,15 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
     assert!(meta.cloud_link().await.unwrap().is_none());
     let registered_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
     let link = CloudLink {
-        cloud_url: "https://cloud.gantry.dev".into(),
+        cloud_url: "https://cloud.carrack.dev".into(),
         token_hash: "h1".into(),
         public_url: "https://registry.acme.dev".into(),
         tenant: "acme".into(),
-        issuer: "https://cloud.gantry.dev".into(),
+        issuer: "https://cloud.carrack.dev".into(),
         client_id: "c1".into(),
         client_secret: vec![1, 2, 3],
         private_key: None,
-        dashboard_origin: Some("https://acme.gantry.dev".into()),
+        dashboard_origin: Some("https://acme.carrack.dev".into()),
         registered_at,
     };
     meta.put_cloud_link(&link, &audit(None, "cloud.register")).await.unwrap();
@@ -132,7 +132,7 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
     assert_eq!((stored.client_id.as_str(), stored.client_secret.as_slice()), ("c1", &[1u8, 2, 3][..]));
     assert_eq!(
         (stored.registered_at, stored.dashboard_origin.as_deref()),
-        (registered_at, Some("https://acme.gantry.dev"))
+        (registered_at, Some("https://acme.carrack.dev"))
     );
     assert_eq!(stored.private_key, None);
     let rotated = CloudLink {
@@ -155,7 +155,7 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
 pub async fn orgs_are_created_with_their_admin(meta: &dyn MetaStore) {
     let existing = org(meta, "acme").await;
     let ada = user(meta, &existing, "ada@acme.dev").await;
-    let fresh = |slug: &str| gantry_core::model::Org {
+    let fresh = |slug: &str| carrack_core::model::Org {
         id: new_id(),
         slug: slug.into(),
         name: slug.to_uppercase(),

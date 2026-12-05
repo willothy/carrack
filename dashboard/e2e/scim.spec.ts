@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { gantry, seeded, signIn, unique } from './support'
+import { carrack, seeded, signIn, unique } from './support'
 
 /** SCIM settings, and suspending, reactivating, and removing a member a SCIM client provisioned. */
 
@@ -11,7 +11,7 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
   await signIn(page)
   await page.goto('/acme/scim')
   await expect(page.getByRole('heading', { name: 'Provisioning' })).toBeVisible()
-  await expect(page.getByTestId('scim-endpoint')).toHaveValue(`${gantry}/scim/v2/acme`)
+  await expect(page.getByTestId('scim-endpoint')).toHaveValue(`${carrack}/scim/v2/acme`)
 
   const rotate = page.getByRole('button', { name: /^(Create|Rotate) token$/ })
   if ((await rotate.textContent())?.includes('Rotate')) {
@@ -21,14 +21,14 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
     await rotate.click()
   }
   const secretInput = page.getByTestId('scim-secret')
-  await expect(secretInput).toHaveValue(/^gty_/)
+  await expect(secretInput).toHaveValue(/^cky_/)
   const secret = await secretInput.inputValue()
   await page.screenshot({ path: 'test-results/scim-token.png' })
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByText('Enabled', { exact: true })).toBeVisible()
 
   const email = `${unique('scim')}@example.com`
-  const created = await request.post(`${gantry}/scim/v2/acme/Users`, {
+  const created = await request.post(`${carrack}/scim/v2/acme/Users`, {
     headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/scim+json' },
     data: JSON.stringify({ schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: email, displayName: 'Provisioned Person' }),
   })
@@ -50,7 +50,7 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
   await dialog.getByRole('button', { name: 'Suspend member' }).click()
   await expect(row).toContainText('Suspended')
   await page.screenshot({ path: 'test-results/members-suspended.png', fullPage: true })
-  const scimView = await request.get(`${gantry}/scim/v2/acme/Users?filter=userName%20eq%20%22${encodeURIComponent(email)}%22`, {
+  const scimView = await request.get(`${carrack}/scim/v2/acme/Users?filter=userName%20eq%20%22${encodeURIComponent(email)}%22`, {
     headers: { authorization: `Bearer ${secret}` },
   })
   expect((await scimView.json()).Resources[0].active).toBe(false)
@@ -69,8 +69,8 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
   await page.goto('/acme/scim')
   await page.getByRole('button', { name: 'Rotate token' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Rotate token' }).click()
-  await expect(page.getByTestId('scim-secret')).toHaveValue(/^gty_/)
+  await expect(page.getByTestId('scim-secret')).toHaveValue(/^cky_/)
   await page.getByRole('button', { name: 'Done' }).click()
-  const old = await request.get(`${gantry}/scim/v2/acme/Users`, { headers: { authorization: `Bearer ${secret}` } })
+  const old = await request.get(`${carrack}/scim/v2/acme/Users`, { headers: { authorization: `Bearer ${secret}` } })
   expect(old.status()).toBe(401)
 })

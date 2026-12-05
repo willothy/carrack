@@ -11,7 +11,7 @@ use axum::{
     body::Body,
     http::{Method, header},
 };
-use gantry_fuzz::harness;
+use carrack_fuzz::harness;
 use libfuzzer_sys::fuzz_target;
 
 const NAMES: [&str; 4] = ["seeded", "fresh", "@acme%2fui", "Not_Valid"];

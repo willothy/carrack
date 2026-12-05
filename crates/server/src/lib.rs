@@ -20,12 +20,12 @@ use axum::{
     middleware,
     routing::get,
 };
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     format::Format,
     gc::{Collector, GcConfig},
 };
-use gantry_oidc::Oidc;
+use carrack_oidc::Oidc;
 use opentelemetry::{propagation::Extractor, trace::TraceContextExt};
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -34,7 +34,7 @@ use tower_http::{
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use url::Url;
 
-pub use gantry_core::encryption::EncryptionKey;
+pub use carrack_core::encryption::EncryptionKey;
 
 /// Server settings beyond what the formats need.
 #[derive(Default)]
@@ -46,7 +46,7 @@ pub struct Settings {
     pub encryption_key: Option<EncryptionKey>,
     /// Grace period and upload TTL for API-triggered garbage collection.
     pub gc: GcConfig,
-    /// Sign-in through Gantry Cloud for every org, instead of per-org SSO.
+    /// Sign-in through Carrack Cloud for every org, instead of per-org SSO.
     pub cloud: Option<Arc<cloud::CloudMode>>,
     /// Retries and auto-disabling of webhook deliveries.
     pub webhooks: webhooks::WebhookConfig,
@@ -55,9 +55,9 @@ pub struct Settings {
     /// Set when shutdown starts, failing `/readyz`.
     pub draining: health::Draining,
     /// Answers the TXT lookups that verify an org's email domains.
-    pub dns: gantry_outbound::dns::Dns,
+    pub dns: carrack_outbound::dns::Dns,
     /// The trusted root OCI signature policies verify keyless signatures with.
-    pub signatures: Arc<gantry_oci::Signatures>,
+    pub signatures: Arc<carrack_oci::Signatures>,
 }
 
 impl Settings {
@@ -69,29 +69,29 @@ impl Settings {
     }
 }
 
-pub fn app(gantry: Arc<Gantry>) -> Router {
-    app_with(gantry, Settings::default())
+pub fn app(carrack: Arc<Carrack>) -> Router {
+    app_with(carrack, Settings::default())
 }
 
-pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
+pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
     let formats: Vec<Box<dyn Format>> = vec![
-        Box::new(gantry_oci::Oci::new(settings.signatures.clone())),
-        Box::new(gantry_npm::Npm),
-        Box::new(gantry_cargo::Cargo),
+        Box::new(carrack_oci::Oci::new(settings.signatures.clone())),
+        Box::new(carrack_npm::Npm),
+        Box::new(carrack_cargo::Cargo),
     ];
     if let Some(cloud) = &settings.cloud {
-        gantry.set_cloud_sessions(cloud.clone());
+        carrack.set_cloud_sessions(cloud.clone());
     }
     let health =
-        health::Health { gantry: gantry.clone(), cloud: settings.cloud.clone(), draining: settings.draining.clone() };
-    let limiter = Arc::new(limits::Limiter::new(gantry.clone(), settings.limits.clone()));
+        health::Health { carrack: carrack.clone(), cloud: settings.cloud.clone(), draining: settings.draining.clone() };
+    let limiter = Arc::new(limits::Limiter::new(carrack.clone(), settings.limits.clone()));
     let state = api::ApiState {
-        gantry: gantry.clone(),
+        carrack: carrack.clone(),
         formats: Arc::new(formats.iter().map(|f| f.format()).collect()),
-        oidc: Arc::new(Oidc::new(&gantry.outbound)),
-        collector: Arc::new(Collector::new(gantry.clone(), settings.gc)),
+        oidc: Arc::new(Oidc::new(&carrack.outbound)),
+        collector: Arc::new(Collector::new(carrack.clone(), settings.gc)),
         webhooks: Arc::new(webhooks::Deliverer::new(
-            gantry.clone(),
+            carrack.clone(),
             settings.encryption_key.clone(),
             settings.webhooks.clone(),
         )),
@@ -122,7 +122,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     }
     let mut router = health::routes(health).merge(control);
     for format in formats {
-        router = router.merge(format.router(gantry.clone()));
+        router = router.merge(format.router(carrack.clone()));
     }
     router
         .layer(middleware::from_fn_with_state(limiter, limits::enforce))

@@ -4,13 +4,13 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::{Action, Grant},
     gc::Period,
     model::{Org, Registry, RegistryFormat, Upstream, Visibility, new_id, validate_slug},
 };
+use chrono::{TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use url::Url;
@@ -29,7 +29,7 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<Registry>>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    let registries = state.gantry.meta.list_registries(&org.id).await?;
+    let registries = state.carrack.meta.list_registries(&org.id).await?;
     Ok(Json(registries.into_iter().filter(|r| ctx.principal.can(r, None, Action::Read)).collect()))
 }
 
@@ -69,12 +69,12 @@ async fn upstream(state: &ApiState, registry_id: &str, body: CreateUpstream) -> 
     if body.username.is_some() && body.password.is_none() {
         return Err(Error::invalid("an upstream username needs a password"));
     }
-    state.gantry.outbound.check_url(url.as_str()).await.map_err(Error::invalid)?;
+    state.carrack.outbound.check_url(url.as_str()).await.map_err(Error::invalid)?;
     let ttl = body.ttl.unwrap_or(Period(DEFAULT_TTL));
     if ttl.0 < TimeDelta::zero() {
         return Err(Error::invalid("the upstream ttl cannot be negative"));
     }
-    let password = body.password.map(|password| state.gantry.upstream.seal(registry_id, &password)).transpose()?;
+    let password = body.password.map(|password| state.carrack.upstream.seal(registry_id, &password)).transpose()?;
     Ok(Upstream { url: url.as_str().trim_end_matches('/').to_owned(), username: body.username, password, ttl })
 }
 
@@ -110,7 +110,7 @@ async fn create(
         format!("{}/{}", org.slug, registry.slug),
         json!({ "format": registry.format, "visibility": registry.visibility, "upstream": registry.upstream }),
     );
-    state.gantry.meta.create_registry(&registry, &audit).await?;
+    state.carrack.meta.create_registry(&registry, &audit).await?;
     Ok((StatusCode::CREATED, Json(registry)))
 }
 
@@ -149,7 +149,7 @@ async fn delete(
         "disabled_webhooks": swept.webhooks,
     });
     state
-        .gantry
+        .carrack
         .meta
         .delete_registry(&registry.id, &ctx.audit(Some(&org.id), "registry.delete", target.clone(), details))
         .await?;
@@ -168,7 +168,7 @@ struct Swept {
 /// Cleans up every grant that names the registry `slug` exactly (see
 /// `delete`). Running it again changes only what appeared since.
 async fn sweep(state: &ApiState, ctx: &Ctx, org: &Org, slug: &str, target: &str) -> Result<Swept, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let names = |grants: &[Grant]| grants.iter().any(|g| g.registries == slug);
     let why = json!({ "reason": "registry.delete", "registry": target });
     let mut swept = Swept { tokens: 0, teams: 0, trust_policies: 0, webhooks: 0 };

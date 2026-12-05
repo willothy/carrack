@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     gc::{self, GcReport, GcTrigger, RetentionPolicy, RetentionPreview, RunRequest, Scope},
     model::{Org, Registry},
@@ -30,7 +30,7 @@ async fn administered_registry(
 ) -> Result<(Org, Registry), ApiError> {
     let org = member_org(state, ctx, org, true).await?;
     let registry = state
-        .gantry
+        .carrack
         .meta
         .registry(&org.id, registry)
         .await?
@@ -44,7 +44,7 @@ async fn show(
     Path((org, registry)): Path<(String, String)>,
 ) -> Result<Json<RetentionPolicy>, ApiError> {
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
-    let policy = state.gantry.meta.retention_policy(&registry.id).await?;
+    let policy = state.carrack.meta.retention_policy(&registry.id).await?;
     Ok(Json(policy.ok_or_else(|| Error::not_found(format!("retention policy for {}/{}", org.slug, registry.slug)))?))
 }
 
@@ -57,7 +57,7 @@ async fn put(
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     policy.validate(registry.format)?;
     let audit = ctx.audit(Some(&org.id), "retention.update", format!("{}/{}", org.slug, registry.slug), json!(policy));
-    state.gantry.meta.put_retention_policy(&registry.id, &policy, &audit).await?;
+    state.carrack.meta.put_retention_policy(&registry.id, &policy, &audit).await?;
     Ok(Json(policy))
 }
 
@@ -89,5 +89,5 @@ async fn preview(
 ) -> Result<Json<RetentionPreview>, ApiError> {
     let (_, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     policy.validate(registry.format)?;
-    Ok(Json(gc::preview(&state.gantry, &registry, &policy, 500).await?))
+    Ok(Json(gc::preview(&state.carrack, &registry, &policy, 500).await?))
 }

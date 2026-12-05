@@ -3,8 +3,8 @@
 //! scripts/saml-e2e.sh with SAML_CAPTURE: an independent implementation's
 //! signatures must verify, and any edit must break them.
 
+use carrack_saml::{Expected, parse_idp_metadata, verify_response};
 use chrono::{DateTime, Duration, Utc};
-use gantry_saml::{Expected, parse_idp_metadata, verify_response};
 
 const METADATA: &str = include_str!("fixtures/keycloak/idp-metadata.xml");
 const RESPONSE: &str = include_str!("fixtures/keycloak/response.xml");
@@ -12,7 +12,7 @@ const SP: &str = "http://localhost:5242/auth/acme/saml/metadata";
 const ACS: &str = "http://localhost:5242/auth/acme/saml/acs";
 const REQUEST: &str = "_a7d9457c41d958be3f357b5e35444e450be75745";
 
-fn verify(xml: &str, now: DateTime<Utc>) -> Result<gantry_saml::Assertion, gantry_saml::SamlError> {
+fn verify(xml: &str, now: DateTime<Utc>) -> Result<carrack_saml::Assertion, carrack_saml::SamlError> {
     let idp = parse_idp_metadata(METADATA).unwrap();
     assert_eq!(idp.entity_id, "http://localhost:8481/realms/acme");
     let expected = Expected {

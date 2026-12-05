@@ -8,7 +8,7 @@
 #![no_main]
 
 use axum::{body::Body, http::Method};
-use gantry_fuzz::{frame, harness, index_path};
+use carrack_fuzz::{frame, harness, index_path};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

@@ -1,6 +1,6 @@
 # Architecture
 
-Gantry is one Rust binary that serves several registry protocols over a shared package model. Blob content
+Carrack is one Rust binary that serves several registry protocols over a shared package model. Blob content
 lives in object storage; transactional metadata lives in an embedded Turso database (optionally logged to the
 bucket or synced to Turso Cloud) or in Postgres.
 
@@ -10,9 +10,9 @@ flowchart LR
   dashboard[Dashboard] --> api[Management API]
   dashboard --> signin
   ci[CI jobs] --> signin
-  subgraph gantry[gantry container]
+  subgraph carrack[carrack container]
     formats[Format routers: OCI, npm, cargo] --> core
-    api --> core[gantry-core: model, auth, audit]
+    api --> core[carrack-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Metadata: Turso or Postgres)]
     core --> blobs[Blob store]
@@ -27,21 +27,21 @@ flowchart LR
 
 | Crate | Role |
 | --- | --- |
-| `gantry-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait, encryption at rest, and what pull-through caches share (`upstream`) |
-| `gantry-meta-turso` | `MetaStore` on embedded Turso, optionally logged to a bucket or synced to Turso Cloud |
-| `gantry-meta-postgres` | `MetaStore` on Postgres, for several replicas |
-| `gantry-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
-| `gantry-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
-| `gantry-npm` | The npm registry protocol |
-| `gantry-cargo` | Cargo sparse registry and web API |
-| `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
-| `gantry-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
-| `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
-| `gantry-saml` | A SAML 2.0 service provider: IdP metadata, AuthnRequests, and strict response verification (pure Rust) |
-| `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
-| `gantry-cloud` | The `gantry-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
+| `carrack-core` | Package model, digests, tokens and grants, audit chain, blob store, the `MetaStore` trait, the `Format` trait, encryption at rest, and what pull-through caches share (`upstream`) |
+| `carrack-meta-turso` | `MetaStore` on embedded Turso, optionally logged to a bucket or synced to Turso Cloud |
+| `carrack-meta-postgres` | `MetaStore` on Postgres, for several replicas |
+| `carrack-meta-tests` | The behavioral `MetaStore` suite every backend runs, and test fixtures (not published) |
+| `carrack-oci` | OCI Distribution v1.1, and verifying cosign signatures for signature policies |
+| `carrack-npm` | The npm registry protocol |
+| `carrack-cargo` | Cargo sparse registry and web API |
+| `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
+| `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
+| `carrack-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
+| `carrack-saml` | A SAML 2.0 service provider: IdP metadata, AuthnRequests, and strict response verification (pure Rust) |
+| `carrack-server` | The `carrack` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
+| `carrack-cloud` | The `carrack-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
 
-Formats are crates implementing `Format`, registered in `gantry_server::app`. Downloads read blobs through
+Formats are crates implementing `Format`, registered in `carrack_server::app`. Downloads read blobs through
 `BlobStore`, which can also presign them (see [Redirect downloads](#redirect-downloads)).
 
 ## Package model
@@ -65,35 +65,35 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`. Do
 | Key | Contents |
 | --- | --- |
 | `blobs/sha256/ab/abcd…` | Blob content |
-| `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `GANTRY_UPLOAD_TTL` idle |
-| `meta/…` | The metadata change log, with `GANTRY_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
-| `audit/<chain>/<date>/<first>-<last>.jsonl` | Exported audit events, with `GANTRY_AUDIT_EXPORT_BUCKET` (see [Audit export](#audit-export)) |
-| `gantry-ready` | A marker each server writes at startup and `/readyz` checks with a `HEAD` (see [Operations](#operations)) |
+| `uploads/<id>/<part>` | In-progress chunked uploads, deleted when finalized or after `CARRACK_UPLOAD_TTL` idle |
+| `meta/…` | The metadata change log, with `CARRACK_META_LOG=bucket` (see [Bucket change log](#bucket-change-log)) |
+| `audit/<chain>/<date>/<first>-<last>.jsonl` | Exported audit events, with `CARRACK_AUDIT_EXPORT_BUCKET` (see [Audit export](#audit-export)) |
+| `carrack-ready` | A marker each server writes at startup and `/readyz` checks with a `HEAD` (see [Operations](#operations)) |
 
 ## Redirect downloads
 
-With `GANTRY_STORAGE_REDIRECTS=on`, Gantry answers blob downloads with a redirect to a short-lived presigned URL
-for the object, so clients fetch the bytes from the bucket (or a CDN in front of it) and no Gantry replica carries
+With `CARRACK_STORAGE_REDIRECTS=on`, Carrack answers blob downloads with a redirect to a short-lived presigned URL
+for the object, so clients fetch the bytes from the bucket (or a CDN in front of it) and no Carrack replica carries
 blob bandwidth. The store must presign URLs: S3 and S3-compatible stores (R2, MinIO, Tigris), GCS, and Azure.
 Startup refuses `on` with local disk or memory storage.
 
 ```mermaid
 sequenceDiagram
   participant C as Client
-  participant G as Gantry
+  participant G as Carrack
   participant B as Bucket or CDN
   C->>G: GET blob (with credentials)
   G->>G: authorize as always; check the package links the blob
-  G->>G: presign GET of blobs/<alg>/<xx>/<hex> for GANTRY_STORAGE_REDIRECT_TTL
+  G->>G: presign GET of blobs/<alg>/<xx>/<hex> for CARRACK_STORAGE_REDIRECT_TTL
   G-->>C: 307, Location: presigned URL, Cache-Control: no-store
-  C->>B: GET presigned URL (no Gantry credentials)
+  C->>B: GET presigned URL (no Carrack credentials)
   B-->>C: the bytes
 ```
 
 | Request | Redirected |
 | --- | --- |
 | OCI blob `GET` without a `Range` header | yes (307, as the distribution spec allows), keeping `Docker-Content-Digest` |
-| OCI blob `HEAD`, ranged `GET`, manifests | no: served by Gantry |
+| OCI blob `HEAD`, ranged `GET`, manifests | no: served by Carrack |
 | npm tarball | yes (307) |
 | cargo `.crate` download | yes (307) |
 | Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
@@ -103,16 +103,16 @@ sequenceDiagram
   after the format's permission check and its lookup of what the package links, so a denied, anonymous, or unknown
   request gets the same 401, 403, or 404 as before and never sees a URL.
 - **Scope.** A URL is signed for `GET` of that one object (object_store's `Signer`, SigV4 query signing on S3).
-  Changing its path or query breaks the signature, and the bucket refuses it once the TTL (`GANTRY_STORAGE_REDIRECT_TTL`,
+  Changing its path or query breaks the signature, and the bucket refuses it once the TTL (`CARRACK_STORAGE_REDIRECT_TTL`,
   default `5m`, 1s to 7d) runs out. A URL is a bearer capability while it lives: anyone it is passed to can fetch
   that object. Keep the TTL short; the client follows the redirect at once.
-- **Signing failures** (a credential refresh error, say) are logged and the blob is streamed by Gantry instead.
-- **Missing objects.** Gantry does not check the object before redirecting (that would cost a request per download),
+- **Signing failures** (a credential refresh error, say) are logged and the blob is streamed by Carrack instead.
+- **Missing objects.** Carrack does not check the object before redirecting (that would cost a request per download),
   so a link whose object is gone surfaces as the bucket's 404 rather than `BLOB_UNKNOWN`.
 - **Client credentials.** Clients drop their `Authorization` header when a redirect leaves the registry's host (docker,
   Go, and curl compare host and port; npm compares the host name). A bucket receiving both a header and a presigned
-  query refuses the request, so the bucket endpoint must not share Gantry's host name.
-- **CDN.** `GANTRY_STORAGE_PUBLIC_BASE_URL` replaces the scheme, host, and port of presigned URLs and puts its path
+  query refuses the request, so the bucket endpoint must not share Carrack's host name.
+- **CDN.** `CARRACK_STORAGE_PUBLIC_BASE_URL` replaces the scheme, host, and port of presigned URLs and puts its path
   before theirs, keeping the signed query. The CDN must forward the path and query to the bucket with the bucket
   endpoint's `Host` (what CloudFront does for an S3 origin). Presigned queries differ per request, so a CDN that
   caches by full URL caches nothing; one that caches by path alone serves a cached blob to anyone who knows its
@@ -126,7 +126,7 @@ sequenceDiagram
 
 Deleting a version, unlinking an OCI blob, or unpublishing an npm version only changes metadata. Garbage
 collection (GC) deletes what nothing reaches any more, and retention policies decide which versions to delete
-in the first place. Both live in `gantry_core::gc`; the server runs them every `GANTRY_GC_INTERVAL` and on
+in the first place. Both live in `carrack_core::gc`; the server runs them every `CARRACK_GC_INTERVAL` and on
 request. A version retention deletes from a hosted npm or cargo registry leaves a tombstone, so its number is
 never published again (see [Version tombstones](#version-tombstones)).
 
@@ -137,7 +137,7 @@ by `publish` (for the version's digest and refs), and by `touch_blob_links`. A b
 
 - any version, in any registry, has it as its digest or among its refs (`version_refs`), or
 - a pull-through cache's upstream entry names it (a cached packument or index file), or
-- any package link to it was referenced within the grace period (`GANTRY_GC_GRACE`, default 24h), or
+- any package link to it was referenced within the grace period (`CARRACK_GC_GRACE`, default 24h), or
 - its own `referenced_at` is within the grace period.
 
 A link that no version of its package uses is *stale* once the grace period passes. Stale links have to
@@ -149,7 +149,7 @@ period.
 A run does, under the lease:
 
 1. **Retention** for every registry with an enabled policy (below).
-2. **Uploads**: sessions idle longer than `GANTRY_UPLOAD_TTL` (default 24h) are deleted with all their parts;
+2. **Uploads**: sessions idle longer than `CARRACK_UPLOAD_TTL` (default 24h) are deleted with all their parts;
    parts under `uploads/` whose session no longer exists are deleted once as old.
 3. **Blobs**: each unreferenced blob is claimed, its object deleted, then its row (below).
 4. **Orphans**: objects under `blobs/` with no blob row (a crash between writing an object and linking it)
@@ -190,14 +190,14 @@ cleanly:
 | --- | --- |
 | The link or publish commits before the claim | The claim's re-check sees the reference and refuses. The blob lives. |
 | The claim commits first, the link or publish comes before the row is deleted | The link or publish fails with 409. The client retries and uploads again. |
-| An uploader writes (or finds) the object, the whole claim completes, then it links | The link succeeds on a fresh row, but `Gantry::link_blob` checks the object after linking, finds it gone, undoes the link, and fails the upload with 409. Once a link has committed, no later claim can take the blob, so a present object stays. |
+| An uploader writes (or finds) the object, the whole claim completes, then it links | The link succeeds on a fresh row, but `Carrack::link_blob` checks the object after linking, finds it gone, undoes the link, and fails the upload with 409. Once a link has committed, no later claim can take the blob, so a present object stays. |
 | A manifest push checks its layers, a sweep collects one, then the push publishes | Formats check a version's content with `touch_blob_links`, which refreshes the links it finds, so they cannot be claimed for a grace period. A layer collected before the check is reported missing (`MANIFEST_BLOB_UNKNOWN`). |
 | An index is pushed while retention deletes one of its manifests | `publish` checks in its transaction that every `manifest` ref names a version of the package, and retention deletes only versions nothing references (`delete_version_if_unreferenced`). Whichever commits first wins; the other fails or skips. |
 | A tag moves onto a version retention is deleting | The conditional delete re-checks tags in its transaction and skips the version. |
 
 The grace period is what makes the touch protect a push, and it keeps blobs of uploads in flight (layers
-pushed before their manifest) from being collected. `GANTRY_GC_GRACE` and `GANTRY_UPLOAD_TTL` below an hour
-need `GANTRY_GC_TEST_MODE`: with no grace, pushes running during a sweep fail and are retried
+pushed before their manifest) from being collected. `CARRACK_GC_GRACE` and `CARRACK_UPLOAD_TTL` below an hour
+need `CARRACK_GC_TEST_MODE`: with no grace, pushes running during a sweep fail and are retried
 (`scripts/gc-e2e.sh` and the GC tests use it).
 
 The claim, not the lease, is what keeps GC safe: two overlapping runs would claim and delete the same blobs
@@ -239,10 +239,10 @@ blob storage, but it does lose the package index. Three backends trade operation
 
 | Backend | Select with | Durable when | Replicas |
 | --- | --- | --- | --- |
-| Embedded Turso | default; `GANTRY_DATA_DIR/meta.db` | the data volume survives | one |
-| Embedded Turso logged to the bucket | `GANTRY_META_LOG=bucket` (or a storage URL) | each write is acknowledged | one writer, enforced |
-| Embedded Turso synced to Turso Cloud | `GANTRY_TURSO_DATABASE_URL` (or `TURSO_DATABASE_URL`) and `GANTRY_TURSO_AUTH_TOKEN` (or `TURSO_AUTH_TOKEN`) | each write is acknowledged | one writer |
-| Postgres | `GANTRY_DATABASE_URL=postgres://...` | Postgres commits (its own replication and backups) | many |
+| Embedded Turso | default; `CARRACK_DATA_DIR/meta.db` | the data volume survives | one |
+| Embedded Turso logged to the bucket | `CARRACK_META_LOG=bucket` (or a storage URL) | each write is acknowledged | one writer, enforced |
+| Embedded Turso synced to Turso Cloud | `CARRACK_TURSO_DATABASE_URL` (or `TURSO_DATABASE_URL`) and `CARRACK_TURSO_AUTH_TOKEN` (or `TURSO_AUTH_TOKEN`) | each write is acknowledged | one writer |
+| Postgres | `CARRACK_DATABASE_URL=postgres://...` | Postgres commits (its own replication and backups) | many |
 
 Every backend implements the whole `MetaStore` trait and runs one behavioral suite (`crates/meta-tests`):
 publish, tag, and cascade semantics, audit chain order and verification (including concurrent appends),
@@ -264,7 +264,7 @@ which tracks row changes with CDC and pushes them as logical statements in one r
 - **Startup.** With an empty or missing `meta.db` the replica first downloads the remote database
   (`bootstrap_if_empty`), so losing the volume loses nothing that was acknowledged. With an existing file it
   pushes anything a crash left unpushed, then pulls, and refuses to start if Turso Cloud is unreachable.
-- **One writer.** Nothing is pulled after startup and nothing fences a second writer. Two Gantry replicas
+- **One writer.** Nothing is pulled after startup and nothing fences a second writer. Two Carrack replicas
   pushing to one database would interleave row changes (last write wins per row) and fork audit chains. Run
   exactly one replica per Turso Cloud database (a `Recreate` deployment strategy, not `RollingUpdate`); use
   Postgres for more than one.
@@ -276,7 +276,7 @@ deletes reached the remote. Turso Cloud itself has not been exercised from CI (n
 
 ### Postgres
 
-`gantry-meta-postgres` uses sqlx (pool, rustls, runtime queries, no compile-time database) and its own
+`carrack-meta-postgres` uses sqlx (pool, rustls, runtime queries, no compile-time database) and its own
 migrations, applied under an advisory lock so replicas starting together migrate once. Writes run in
 transactions at read committed, with locks where Turso relies on its single writer:
 
@@ -298,7 +298,7 @@ Data does not move between backends: switching starts from an empty index.
 
 For self-hosters with nothing but a bucket. Each write transaction's row changes, captured by Turso's change data
 capture (CDC) on the writer connection, become one object in the bucket before the write is acknowledged, and
-logical snapshots bound the log. It is Gantry's own format, not a file or WAL copy. `GANTRY_META_LOG=bucket` keeps
+logical snapshots bound the log. It is Carrack's own format, not a file or WAL copy. `CARRACK_META_LOG=bucket` keeps
 it under `meta/` in the storage bucket; a storage URL puts it anywhere else. It cannot be combined with Postgres
 or Turso Cloud sync, and startup refuses the combination.
 
@@ -310,7 +310,7 @@ flowchart LR
   put -->|created| ack[Acknowledge; drop the shipped CDC rows]
   put -->|exists, not ours| fence[Fenced: refuse writes from now on]
   put -->|error| fail[Fail the request; the rows ship with the next segment]
-  ack -.->|every GANTRY_META_LOG_SNAPSHOT_EVERY segments| snap[snap/g/n.snap, then prune]
+  ack -.->|every CARRACK_META_LOG_SNAPSHOT_EVERY segments| snap[snap/g/n.snap, then prune]
 ```
 
 | Key under `meta/` | Contents |
@@ -323,7 +323,7 @@ Segments and snapshots are versioned binary (an 8-byte magic, a format version, 
 refuses a version it does not know. Records are decoded from CDC's after-images in Rust (Turso's
 `bin_record_json_object` cannot format BLOB columns). Cascaded deletes and `REPLACE` conflict deletes appear in
 CDC as deletes of their own, so replay runs with foreign keys off. DDL is not replayed from the log: a restore runs
-Gantry's migrations up to each segment's schema version.
+Carrack's migrations up to each segment's schema version.
 
 - **Writes.** `WriteTx::commit` commits, then ships everything in `turso_cdc` as the next segment while still
   holding the write lock, so segment order is commit order. Only after the create-only PUT succeeds does the
@@ -341,20 +341,20 @@ Gantry's migrations up to each segment's schema version.
   nonzero, telling the operator to remove its `meta.db` so the next start restores. It does not restore on its
   own: a fenced replica that restored automatically would seal its replacement's generation in turn, and two
   replicas would keep fencing each other instead of one staying down.
-- **Snapshots** run in the background every `GANTRY_META_LOG_SNAPSHOT_EVERY` segments (or 64 MiB of segments), and
+- **Snapshots** run in the background every `CARRACK_META_LOG_SNAPSHOT_EVERY` segments (or 64 MiB of segments), and
   once more after a graceful shutdown, so the next restore replays nothing. A
   snapshot takes the write lock only to pin a read transaction at the last shipped segment, then reads, encodes,
   and uploads without blocking writers. It then deletes this generation's covered segments and older snapshots,
   and older generations except each one's last segment, which keeps fencing their writers.
-- **Startup.** With an existing `meta.db` Gantry checks that the log holds this database, ships anything a crash
+- **Startup.** With an existing `meta.db` Carrack checks that the log holds this database, ships anything a crash
   left between commit and PUT, and refuses to start if the bucket is unreachable. An existing database with an empty
-  log becomes the log's first generation. With a missing or empty `meta.db` Gantry restores: the newest
+  log becomes the log's first generation. With a missing or empty `meta.db` Carrack restores: the newest
   generation's newest snapshot, then its segments in order until the first missing one (a gap is logged as an
   error, and the segments after it are not applied), into `meta.db.restore`. It then seals that generation,
   writes snapshot 0 of the next one (create only, so two restorers cannot both win), and moves the file into place.
 - **Exactness.** The shared suite runs on a bucket-logged store in memory and on S3 (MinIO), and after every case
   restores onto an empty disk and compares every table row for row (rowids, `sqlite_sequence` included) and
-  verifies the audit chains. `scripts/meta-log-e2e.sh` deletes the data directory of a gantry that served real
+  verifies the audit chains. `scripts/meta-log-e2e.sh` deletes the data directory of a carrack that served real
   docker, npm, and cargo clients, restarts it, and checks that the API reports the same state and everything
   pulls, installs, and builds.
 - **Cost.** One PUT per write transaction: tens of milliseconds on S3, a few on MinIO or R2 in-region. Reads stay
@@ -369,11 +369,11 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 
 | Credential | Looks like | Acts with |
 | --- | --- | --- |
-| API token | `gty_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
-| User-bound API token | `gty_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
-| User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Gantry Cloud; 12 hours |
-| Trusted publishing token | `gty_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
-| Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake); HMAC-signed with a rotating key, 15 minutes |
+| API token | `cky_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
+| User-bound API token | `cky_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
+| User session | `cku_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Carrack Cloud; 12 hours |
+| Trusted publishing token | `cky_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
+| Protocol session | `cks_…` | Whatever minted it (OCI's bearer handshake); HMAC-signed with a rotating key, 15 minutes |
 
 - **Grants** are a registry glob, a package glob, and actions (`read`, `write`, `delete`, `admin`). `admin` on
   all registries makes an org administrator. Only a SHA-256 of a token's secret is stored. Tokens can expire and
@@ -390,16 +390,16 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
   moment they leave a team or the org.
 - **Sessions are org-scoped** with per-org SSO: a session acts only in the org whose SSO connection issued it, so
   each org's IdP and domain rules govern access to that org. `GET /api/v1/me` lists all of the user's orgs and
-  names the session's org. A session from Gantry Cloud has no org (`session.org` is null) and acts in each org
+  names the session's org. A session from Carrack Cloud has no org (`session.org` is null) and acts in each org
   the user belongs to with their role and teams there: `Credential::orgs` holds that access per org, loaded from
   the current memberships and team grants on every request, so removing a member or a grant cuts a live session
   off at its next request.
 - **Invitations and auto-join domains** are how people join an org besides an administrator adding them. An
   invitation (`email`, `role`, team slugs, seven days) is accepted by a session whose verified email matches and
-  whose IdP is trusted for that org: Gantry Cloud, or the org's own SSO connection, never another org's IdP (its
+  whose IdP is trusted for that org: Carrack Cloud, or the org's own SSO connection, never another org's IdP (its
   administrators control what email it asserts). Signing in through an org's connection accepts that org's open
   invitation, even outside its allowed domains. An auto-join domain adds people at a verified email domain with
-  the domain's role: every sign-in through Gantry Cloud, or, with per-org SSO, new members signing in through that
+  the domain's role: every sign-in through Carrack Cloud, or, with per-org SSO, new members signing in through that
   org's connection (the domain's role replaces the default). Accepting is one transaction
   (`MetaStore::accept_invitation`): the membership (a current member keeps their role), the teams that still
   exist, and the invitation's removal.
@@ -410,18 +410,18 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 
 Each org has at most one OIDC connection (issuer, client id and secret, scopes, an optional groups claim,
 allowed email domains, and the role new users get). The client secret is sealed with the encryption keyring
-(see [Keys and secrets](#keys-and-secrets)), bound to the org id, and never returned. The dashboard and Gantry each run PKCE: the
-dashboard proves it started the sign-in it redeems, and Gantry proves the same to the IdP.
+(see [Keys and secrets](#keys-and-secrets)), bound to the org id, and never returned. The dashboard and Carrack each run PKCE: the
+dashboard proves it started the sign-in it redeems, and Carrack proves the same to the IdP.
 
 ```mermaid
 sequenceDiagram
   participant B as Browser
   participant D as Dashboard
-  participant G as Gantry
+  participant G as Carrack
   participant I as IdP
   D->>B: redirect to /auth/{org}/login?redirect_uri&state&code_challenge
   B->>G: GET /auth/{org}/login
-  G->>G: check redirect_uri against GANTRY_DASHBOARD_ORIGINS, store state, nonce, PKCE verifier
+  G->>G: check redirect_uri against CARRACK_DASHBOARD_ORIGINS, store state, nonce, PKCE verifier
   G->>B: redirect to the IdP (state, nonce, S256 challenge)
   B->>I: sign in
   I->>B: redirect to /auth/callback?code&state
@@ -430,7 +430,7 @@ sequenceDiagram
   G->>G: verify ID token, provision user, sync teams, issue a 60 s one-time code
   G->>B: redirect to redirect_uri?code&state
   D->>G: POST /auth/token {code, code_verifier}
-  G->>D: {token: gtu_…, expires_at, user}
+  G->>D: {token: cku_…, expires_at, user}
 ```
 
 - ID tokens are verified against the issuer's published keys (signature with asymmetric algorithms only, `iss`,
@@ -440,7 +440,7 @@ sequenceDiagram
   refetches the key set at once (the IdP rotated keys), then at most every 30 s.
 - Sign-in states expire after 10 minutes and codes after 60 seconds; both are stored hashed and are single-use.
   Failures after the redirect URI is known go back to the dashboard as `?error=…&error_description=…&state=…`.
-- `gantry-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
+- `carrack-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
   the routes and provisioning.
 
 ### SAML
@@ -448,8 +448,8 @@ sequenceDiagram
 An org's SSO connection is OIDC or SAML 2.0, never both: saving one replaces the other in one transaction
 (`MetaStore::put_saml_connection`, `put_sso_connection`). A SAML connection holds the IdP's entity id, its
 HTTP-Redirect sign-in URL, every signing certificate it lists (so a key rollover keeps working), where its metadata
-came from (a URL, fetched through `gantry_outbound` on every save, or an upload), the attribute mapping (email, name,
-groups), allowed domains, the default role, and whether IdP-initiated sign-in is accepted. Gantry is the service
+came from (a URL, fetched through `carrack_outbound` on every save, or an upload), the attribute mapping (email, name,
+groups), allowed domains, the default role, and whether IdP-initiated sign-in is accepted. Carrack is the service
 provider: its entity id is `{public_url}/auth/{org}/saml/metadata`, which also serves its SP metadata, and its ACS
 is `POST {public_url}/auth/{org}/saml/acs`.
 
@@ -457,7 +457,7 @@ is `POST {public_url}/auth/{org}/saml/acs`.
 sequenceDiagram
   participant B as Browser
   participant D as Dashboard
-  participant G as Gantry
+  participant G as Carrack
   participant I as SAML IdP
   D->>B: redirect to /auth/{org}/login?redirect_uri&state&code_challenge
   B->>G: GET /auth/{org}/login
@@ -471,7 +471,7 @@ sequenceDiagram
   D->>G: POST /auth/token {code, code_verifier}
 ```
 
-Verification (`gantry_saml::verify_response`) treats the XML as hostile and fails closed:
+Verification (`carrack_saml::verify_response`) treats the XML as hostile and fails closed:
 
 - **Parsing.** A linear scan runs before roxmltree and refuses nesting deeper than 64, more than 1,024 namespace
   declarations or 8,192 attributes (256 on one element), and any start tag naming an attribute twice: roxmltree
@@ -479,7 +479,7 @@ Verification (`gantry_saml::verify_response`) treats the XML as hostile and fail
   CPU) and accepts a repeated `xmlns`, which is not well-formed and would let canonicalization and the reader
   disagree on an element's namespace. Then roxmltree with DTDs refused, so no entities of any kind, at most 20,000
   nodes and 512 KiB of base64. Verification and metadata parsing run on the blocking pool behind a small semaphore
-  (`gantry_core::limits::cpu_bound`), so they never stall the runtime. Comments and processing instructions anywhere in the response are refused: they are not covered
+  (`carrack_core::limits::cpu_bound`), so they never stall the runtime. Comments and processing instructions anywhere in the response are refused: they are not covered
   by exclusive canonicalization, so text split by one (`<NameID>ada@acme.com<!---->.evil.com</NameID>`) could read
   differently than it was signed.
 - **Signatures.** Checked only against the connection's certificates (keys in `KeyInfo` are ignored), RSA of 2048
@@ -507,17 +507,17 @@ Verification (`gantry_saml::verify_response`) treats the XML as hostile and fail
   domain label mixing scripts, IDNA ASCII), and the org's IdP is trusted for it as an OIDC IdP is for
   `email_verified`. Groups sync teams exactly as an OIDC groups claim does.
 
-Every sign-in Gantry starts (OIDC and SAML, and through Gantry Cloud) is bound to the browser that started it
+Every sign-in Carrack starts (OIDC and SAML, and through Carrack Cloud) is bound to the browser that started it
 against login CSRF: the pending sign-in is stored under a hash of its `state` or RelayState and a secret in the
-`gantry_sign_in` cookie (`SameSite=None; Secure` over https, since the IdP posts the SAML response cross-site;
-`Lax` in development), so a response finished in another browser finds nothing. Gantry Cloud binds its GitHub,
-Google, company OIDC and SAML sign-ins the same way (`gantry_login`).
+`carrack_sign_in` cookie (`SameSite=None; Secure` over https, since the IdP posts the SAML response cross-site;
+`Lax` in development), so a response finished in another browser finds nothing. Carrack Cloud binds its GitHub,
+Google, company OIDC and SAML sign-ins the same way (`carrack_login`).
 
 IdP-initiated sign-in is off unless the connection opts in. Such a response answers no sign-in started here, so it
-cannot be tied to the browser, and has no dashboard PKCE: Gantry sends it to the connection's
+cannot be tied to the browser, and has no dashboard PKCE: Carrack sends it to the connection's
 `idp_initiated_redirect_uri` (an allowed dashboard origin) with `idp_initiated=true&org=…` and a code that redeems
 without a verifier. Since a link could carry someone else's code, the dashboard first asks `POST
-/auth/token/inspect` whom it signs in and asks "Continue as X to Y?" before redeeming it; Gantry Cloud likewise
+/auth/token/inspect` whom it signs in and asks "Continue as X to Y?" before redeeming it; Carrack Cloud likewise
 shows "Continue as X?" (bound to the browser) before opening a session from an IdP-initiated response. `POST /api/v1/orgs/{org}/sso/test` starts a test sign-in: the response is verified (and its
 assertion consumed) exactly like a real one, then the browser returns to the dashboard with what the IdP asserted
 (`sso_test=ok&email&name&name_id&groups`, or `sso_test=error&error_description`), and nobody is signed in.
@@ -525,21 +525,21 @@ assertion consumed) exactly like a real one, then the browser returns to the das
 AuthnRequests are not signed, so IdPs must not require signed requests. **Why not a library:** the Rust SAML crates
 either verify signatures through libxmlsec1 and libxml2 (samael), which would put C libraries into the musl static
 binary and the distroless image, or are months old with little review behind them, and both match the verified
-element back by ID rather than by reference. `gantry-saml` builds on reviewed parts (roxmltree, RustCrypto's `rsa`,
+element back by ID rather than by reference. `carrack-saml` builds on reviewed parts (roxmltree, RustCrypto's `rsa`,
 `p256`, `sha2`, `x509-cert`) and implements only the subset SAML IdPs use, with test vectors for each attack and a
 response Keycloak signed as an interoperability check.
 
 ### SSO enforcement
 
 An org may require that people at its **verified domains** reach it only through its SSO. A domain is verified with
-a TXT record at `_gantry-verification.<domain>` holding `gantry-verification=<token>` (`GANTRY_DNS_SERVER` points
+a TXT record at `_carrack-verification.<domain>` holding `carrack-verification=<token>` (`CARRACK_DNS_SERVER` points
 lookups at a specific resolver). Several orgs may verify one domain: verification only ever restricts sign-in to the
 org that holds it. Enforcement is opt-in (`PUT /api/v1/orgs/{org}/sso/enforcement`), audited
 (`sso.enforcement.update`, `sso.domain.*`), needs a verified domain and an SSO connection, and is refused to an
 administrator whose own session it would shut out.
 
 Every session records how it signed in (`MetaStore::put_session_sign_in`): the org connection that issued it, or,
-for Gantry Cloud sessions, the `sso_domains` the cloud attested. On every request, `Gantry::sso_blocks` checks a
+for Carrack Cloud sessions, the `sso_domains` the cloud attested. On every request, `Carrack::sso_blocks` checks a
 session in each org it would act in: if the org enforces SSO and the user's email is at a verified domain, the
 session must come from the org's current connection (self-hosted) or name that domain in `sso_domains` (cloud mode),
 or it acts there with no role, as if it were not a member. Sessions with no record (created before this, or whose
@@ -558,10 +558,10 @@ by the org and trusted-publishing tokens are not affected.
 
 ### Sign-in rules and cloud sessions
 
-On a cloud-mode server, an org's sign-in rules (`OrgSecurity`: `require_two_factor`, `allowed_methods`) hold Gantry
+On a cloud-mode server, an org's sign-in rules (`OrgSecurity`: `require_two_factor`, `allowed_methods`) hold Carrack
 Cloud sessions to how they signed in to the cloud. The cloud's ID token says so in `amr` (`github`, `google`,
 `email`, or `sso` for company SSO, then `mfa` with `otp` or `hwk` once a second factor passed), and the server keeps
-it in the session's `SignIn` record next to `sso_domains`. On every request, `Gantry::security_blocks` checks the
+it in the session's `SignIn` record next to `sso_domains`. On every request, `Carrack::security_blocks` checks the
 record against each org's rules, like SSO enforcement: a session that fails them acts in that org with no role, and
 `/me` marks the membership `blocked` (`two_factor_required` is checked after `sign_in_method`). A session with no
 record passes neither rule. Per-org SSO sessions answer to the org's IdP and API tokens are not sign-ins, so neither
@@ -579,8 +579,8 @@ reached, sessions are kept: an outage at the cloud does not sign everyone out of
 People, orgs, and teams get generated avatars ([blobatar](https://github.com/Alain00/blobatar)), drawn in the
 browser from a seed: nothing is stored, uploaded, or fetched from a third party. Orgs and teams are seeded by their
 id. Every user the API returns (users, members, team members, instance administrators, `GET /api/v1/me`) carries
-`avatar_seed`, and audit events carry `actor_avatar_seed` for user actors. For someone with a Gantry Cloud identity
-the seed is `gantry_core::identity::avatar_seed` of their cloud subject, a SHA-256 digest that never reveals the
+`avatar_seed`, and audit events carry `actor_avatar_seed` for user actors. For someone with a Carrack Cloud identity
+the seed is `carrack_core::identity::avatar_seed` of their cloud subject, a SHA-256 digest that never reveals the
 subject; the cloud's own pages draw the same seed, so one person has one face on the cloud and every server linked
 to it. Everyone else is seeded by their user id.
 
@@ -599,8 +599,8 @@ credentials are loaded from the metadata store on every request and never cached
 | Delete an account | Memberships, teams, identities deleted | Revoked | `user.delete`, `member.remove` in each org, `token.revoke` |
 
 - **What is revoked.** Only credentials bound to the user (`tokens.user_id`): their personal (user-bound) API tokens
-  and their sign-in sessions. A server-wide session from Gantry Cloud is kept when one membership is suspended (it
-  simply has no access to that org any more) and revoked when the account is. Protocol sessions (`gts_`) point at
+  and their sign-in sessions. A server-wide session from Carrack Cloud is kept when one membership is suspended (it
+  simply has no access to that org any more) and revoked when the account is. Protocol sessions (`cks_`) point at
   the credential that minted them, so they die with it. Org-owned tokens (`"user_bound": false`) the person
   created, trust policies they created, and the short-lived tokens trusted publishing mints for those policies keep
   working: they belong to the org, not the person. Revocation happens in the same transaction as the suspension
@@ -608,7 +608,7 @@ credentials are loaded from the metadata store on every request and never cached
   `token.revoke` event carrying the cause as `details.reason` and the administrator (or SCIM token) as the actor.
 - **Reactivation** restores the membership, not the tokens: the person signs in again and creates new ones.
 - **Sign-in** refuses a suspended account (`access_denied`, "this account is suspended"), and per-org SSO refuses a
-  member suspended in that org. `Gantry::user_access` treats a suspended membership as no role, and a suspended
+  member suspended in that org. `Carrack::user_access` treats a suspended membership as no role, and a suspended
   user as unauthenticated.
 - An administrator cannot suspend themselves.
 
@@ -630,7 +630,7 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   is the membership's suspension, so deactivating a user in the IdP suspends them here at once (above). `groups` is
   read-only. Members added another way appear too, with their email as `userName`. DELETE removes the member.
 - **Creating a user** adds an existing person when their email is already known through an issuer the org trusts
-  (`scim::trusted_issuers`: the org's own SSO issuer or SAML IdP entity ID, or Gantry Cloud in cloud mode). Otherwise it provisions a
+  (`scim::trusted_issuers`: the org's own SSO issuer or SAML IdP entity ID, or Carrack Cloud in cloud mode). Otherwise it provisions a
   *pending* user with no identity, shown as Pending in the dashboard. A pending user belongs to the org that
   provisioned it and to no other: another org's SCIM provisioning the same email gets its own pending user, an
   administrator cannot add another org's pending user to their org (409 until the person signs in), and only the
@@ -638,8 +638,8 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   an email another org's pending membership waits on.
 - **Claiming.** A sign-in with a verified email claims the pending users it may (`provision::pending`, the one
   place SSO enforcement gates: an enforcing org's pending users at its verified domains are claimed only through
-  its SSO, `Gantry::sso_shuts_out`): through an org's own connection only that org's, since its IdP asserts email
-  for that org alone; through Gantry Cloud (trusted to assert email for every org, as for invitations) every
+  its SSO, `Carrack::sso_shuts_out`): through an org's own connection only that org's, since its IdP asserts email
+  for that org alone; through Carrack Cloud (trusted to assert email for every org, as for invitations) every
   org's. A first sign-in becomes the oldest of them (`user.link`, in that org's chain), so that member keeps their
   user id; every other is merged into the person (`MetaStore::merge_pending_user`, one transaction, `user.claim`
   in the provisioning org's chain): each membership moves with its role, suspension, team memberships, and SCIM
@@ -668,7 +668,7 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   `uniqueness`, and 400 with `invalidFilter`, `invalidSyntax` (no JSON, a missing schema), `invalidValue`,
   `invalidPath`, `noTarget`, or `mutability`. Requests and responses are `application/scim+json` (plain JSON is
   accepted).
-- **Cloud mode.** IdPs use Gantry Cloud's endpoint, `{cloud}/scim/v2/{server client id}/{org}`, which is what
+- **Cloud mode.** IdPs use Carrack Cloud's endpoint, `{cloud}/scim/v2/{server client id}/{org}`, which is what
   `GET .../scim` reports. The cloud relays each request unchanged to that server's `/scim/v2/{org}` (tenant
   servers through the outbound policy) and the answer back, so the server checks the token and applies the change
   before the IdP hears back; resource locations name the cloud URL. The cloud keeps no SCIM state and creates no
@@ -701,15 +701,15 @@ credential they used; trusted publishing exchanges name the workload (`kind: wor
 provisioning, membership and team changes (including IdP syncs), SSO configuration, trust policies, and token
 exchanges are all audited.
 
-## Gantry Cloud
+## Carrack Cloud
 
-`gantry-cloud` is the control plane for the hosted service and for self-hosted servers linked to it. Identity lives
+`carrack-cloud` is the control plane for the hosted service and for self-hosted servers linked to it. Identity lives
 there; authorization stays on each registry server, so the same server code runs in every deployment shape:
 
 | Shape | Registry server | Sign-in |
 | --- | --- | --- |
-| Hosted | Gantry-run, many orgs, `GANTRY_CLOUD_PRIMARY` with static client credentials | Gantry Cloud |
-| Linked self-hosted | The customer's, registered with a tenant's registration token | Gantry Cloud |
+| Hosted | Carrack-run, many orgs, `CARRACK_CLOUD_PRIMARY` with static client credentials | Carrack Cloud |
+| Linked self-hosted | The customer's, registered with a tenant's registration token | Carrack Cloud |
 | Full self-hosted | The customer's, no cloud | Per-org SSO (above) |
 
 ```mermaid
@@ -717,7 +717,7 @@ sequenceDiagram
   participant B as Browser
   participant D as Dashboard
   participant G as Registry server
-  participant C as Gantry Cloud
+  participant C as Carrack Cloud
   participant U as GitHub / Google / company IdP
   D->>B: redirect to G /auth/login (state, PKCE)
   B->>G: GET /auth/login
@@ -730,7 +730,7 @@ sequenceDiagram
   B->>G: GET /auth/callback
   G->>C: redeem code (client secret, PKCE), verify ID token against C's keys
   G->>G: user by (cloud issuer, sub); auto-join domains; one-time code
-  G->>B: redirect to the dashboard; D redeems the code for a gtu_ session
+  G->>B: redirect to the dashboard; D redeems the code for a cku_ session
 ```
 
 ### Accounts and sign-in
@@ -741,29 +741,29 @@ email link (single use, 15 minutes, behind a button so mail scanners do not spen
 email" page whether or not a link went out), or their company's OIDC
 provider. Each upstream account is an identity keyed by provider and subject; an identity seen for the first time
 joins the account with the same verified email, or creates one. Upstream IdPs are reached through
-`gantry_outbound` and verified with `gantry-oidc` (discovery, key rotation, PKCE, nonce), as on the servers. The
+`carrack_outbound` and verified with `carrack-oidc` (discovery, key rotation, PKCE, nonce), as on the servers. The
 cloud's own pages (`/login`) are server-rendered in the dashboard's theme; a browser session is an HttpOnly,
-`SameSite=Lax` cookie (`gcs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
+`SameSite=Lax` cookie (`ccs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
 
 **Company SSO.** A company connects its IdP (`PUT /v1/companies/{id}/sso`), over OIDC or SAML 2.0 (the cloud is
 then the service provider, one per company: entity id `{cloud}/login/saml/{company}/metadata`, ACS
-`{cloud}/login/saml/{company}/acs`, verified with `gantry-saml` as on the servers and with assertion IDs recorded in
-Postgres), and proves each email domain with a TXT record at `_gantry-verification.<domain>`. A verified domain
+`{cloud}/login/saml/{company}/acs`, verified with `carrack-saml` as on the servers and with assertion IDs recorded in
+Postgres), and proves each email domain with a TXT record at `_carrack-verification.<domain>`. A verified domain
 belongs to one company. People at it choose "Continue with company SSO", and the cloud accepts from that IdP only
 emails at the company's verified domains, so a company cannot sign in someone else's address. ID tokens name the
 companies a session signed in through (`companies`) and, when one of them verified the user's email domain, that
 domain (`sso_domains`), which servers enforcing SSO for the domain accept.
 
 **Company setup** happens on a cloud-mode org's SSO page in the hosted dashboard, which calls the cloud with the
-owner's `gtc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
+owner's `ckc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
 /v1/companies/{id}/domains/{domain}`), and a SAML test sign-in (`POST /v1/companies/{id}/sso/test
 {redirect_uri}`, a dashboard page): the response is verified like a real one and the browser returns with
 `sso_test=ok` and the mapped `email`, `name`, and `name_id`, or `sso_test=error`, and nobody is signed in.
 
 **Company enforcement.** With `PUT /v1/companies/{id}/enforcement {enforced: true}` (audited, and refused to an owner
-it would lock out), the company's SSO is the only way into Gantry Cloud for addresses at its verified domains: email
+it would lock out), the company's SSO is the only way into Carrack Cloud for addresses at its verified domains: email
 links are refused before one is sent (the page offers company SSO instead), GitHub and Google sign-ins are refused for
-such an address or for an account it already belongs to, and browser sessions and `gtc_` tokens from any other
+such an address or for an account it already belongs to, and browser sessions and `ckc_` tokens from any other
 sign-in stop working. Servers then only ever see company-SSO sessions for those people.
 
 ### OpenID Connect provider
@@ -772,16 +772,16 @@ Discovery, `/oauth/jwks`, `/oauth/authorize` (authorization code; PKCE S256 requ
 client), `/oauth/token`, `/oauth/userinfo`, and `/oauth/revoke`. Clients are first-party, so signing in is the
 consent. ID tokens are RS256 for ten minutes with `sub` (the cloud user id), `email`, `email_verified`, `name`,
 `picture`, and `companies`. Signing keys are sealed with the encryption key; a new one takes over every
-`GANTRY_CLOUD_KEY_ROTATION` (or on `Cloud::rotate_signing_key`) and replaced keys stay published for a day.
-Access tokens are `gtc_` rows: the dashboard's (scope `cloud`, 12 hours) reach the `/v1` API; others only
+`CARRACK_CLOUD_KEY_ROTATION` (or on `Cloud::rotate_signing_key`) and replaced keys stay published for a day.
+Access tokens are `ckc_` rows: the dashboard's (scope `cloud`, 12 hours) reach the `/v1` API; others only
 `userinfo`. Codes live 60 seconds and are single-use.
 
 ### Tenants and registration
 
-A tenant maps a slug to a linked server. Its owner gets a registration token (`gtr_`, 24 hours, single use,
+A tenant maps a slug to a linked server. Its owner gets a registration token (`ckr_`, 24 hours, single use,
 rotatable). The server posts it with its public URL and a public key set to `/v1/servers/register`; before answering, the cloud calls
 `GET {public_url}/cloud/challenge?nonce=…` and requires `HMAC-SHA256(token, nonce)`, which only the token's holder
-can compute, so a tenant cannot claim a URL it does not serve. The callback goes through `gantry_outbound`, so it
+can compute, so a tenant cannot claim a URL it does not serve. The callback goes through `carrack_outbound`, so it
 cannot reach the cloud's private network or metadata addresses. The server then gets an OIDC client (redirect URI
 `{public_url}/auth/callback`) that authenticates with `private_key_jwt` (RFC 7523): the cloud keeps the public key
 set, the server keeps its ES256 private key sealed with its keyring, and each token request carries an assertion
@@ -793,7 +793,7 @@ retires the secret. Registering again with a rotated token moves the tenant and 
 
 ### The server in cloud mode
 
-`GANTRY_CLOUD_URL` with a registration token (linked) or `GANTRY_CLOUD_PRIMARY` and client credentials (hosted).
+`CARRACK_CLOUD_URL` with a registration token (linked) or `CARRACK_CLOUD_PRIMARY` and client credentials (hosted).
 Registration runs after the listener is bound, retrying with backoff up to five minutes; a stored registration
 for the same cloud, token, and public URL is reused on restart. Every org signs in through the cloud with the
 phase 3 endpoints (`/auth/{org}/login` or the org-independent `/auth/login`), sessions have no org, and per-org
@@ -805,7 +805,7 @@ address. On the hosted server, any person signed in through the cloud may create
 
 Cloud mutations (accounts and identities, sign-ins and sign-outs, tokens, tenants and registrations, companies,
 domain verification, key rotation) are recorded in the same transaction in one hash chain, hashed exactly like a
-server's chains (`gantry_core::audit`); `Cloud::verify_audit` recomputes it.
+server's chains (`carrack_core::audit`); `Cloud::verify_audit` recomputes it.
 
 ## Audit log
 
@@ -818,15 +818,15 @@ chain, readable by instance administrators at `/api/v1/audit`.
 
 For SIEMs, the server streams every chain (each org's, and the instance's) to one or two sinks:
 
-- **The bucket** (`GANTRY_AUDIT_EXPORT_BUCKET=true`): JSON lines, one event per line, in objects
+- **The bucket** (`CARRACK_AUDIT_EXPORT_BUCKET=true`): JSON lines, one event per line, in objects
   `audit/<org id or instance>/<date>/<first seq>-<last seq>.jsonl` (sequence numbers padded to 20 digits so names
-  sort). An object is written once, create-only, when it holds `GANTRY_AUDIT_EXPORT_ROLL_EVENTS` events, reaches an
-  event of a later date, or its oldest event has waited `GANTRY_AUDIT_EXPORT_ROLL_AFTER`. Its date is its first
+  sort). An object is written once, create-only, when it holds `CARRACK_AUDIT_EXPORT_ROLL_EVENTS` events, reaches an
+  event of a later date, or its oldest event has waited `CARRACK_AUDIT_EXPORT_ROLL_AFTER`. Its date is its first
   event's.
-- **An HTTP endpoint** (`GANTRY_AUDIT_EXPORT_URL`): batches of up to 500 events, in order, as `jsonl`
+- **An HTTP endpoint** (`CARRACK_AUDIT_EXPORT_URL`): batches of up to 500 events, in order, as `jsonl`
   (`application/x-ndjson`, `Authorization: Bearer`), `splunk` (HEC events with `time`, `source`, `sourcetype`
-  `gantry:audit`, and the record as `event`; `Authorization: Splunk`), or `datadog` (a JSON array of logs with
-  `ddsource` and `service` `gantry` and the record's fields; `DD-API-KEY`). `GANTRY_AUDIT_EXPORT_TOKEN` is the
+  `carrack:audit`, and the record as `event`; `Authorization: Splunk`), or `datadog` (a JSON array of logs with
+  `ddsource` and `service` `carrack` and the record's fields; `DD-API-KEY`). `CARRACK_AUDIT_EXPORT_TOKEN` is the
   credential, and it reloads. The endpoint is the operator's, so it is reached whatever its address.
 
 Every record is the stored event: `seq`, `id`, `at`, `org_id`, `actor`, `action`, `target`, `details`, `ip`,
@@ -855,7 +855,7 @@ sequenceDiagram
   keyed by the endpoint's URL (without query or credentials), so a new endpoint receives every chain from genesis.
 - **One exporter.** Replicas export under the `audit-export` lease (30 s, renewed every pass), released on a graceful
   shutdown. A failing chain or sink is logged and retried on the next pass (every 1 to 5 seconds); the others go on.
-- **Verifying.** `gantry audit verify-export <dir>` takes a copy of the bucket (or its `audit/` directory, or one
+- **Verifying.** `carrack audit verify-export <dir>` takes a copy of the bucket (or its `audit/` directory, or one
   chain's) and, chain by chain, checks that each object holds the events its name says, dated as its directory, in
   order, with no overlap, and recomputes every hash from genesis, linking objects in sequence. It prints each chain's
   head: compare it with the newest event the API returns to know nothing is missing at the end.
@@ -891,33 +891,33 @@ something and forget its webhooks, and a rolled-back change sends nothing. The d
 event's details.
 
 **Delivery.** Every replica runs a worker that claims up to 32 due deliveries at a time
-(`MetaStore::claim_webhook_deliveries`) and posts them through `gantry_outbound` (no redirects; the same address
+(`MetaStore::claim_webhook_deliveries`) and posts them through `carrack_outbound` (no redirects; the same address
 rules as other user-configured URLs, checked again on save). A claim is a committed lease on the row (the request
 timeout twice, plus 30 s); on Postgres the claim's select takes rows `FOR UPDATE SKIP LOCKED`, so replicas claiming
 at once take different rows, and the lease keeps them apart after it commits. Recording the attempt
 (`record_webhook_attempt`) checks the claim still holds. So each delivery is sent by one replica at a time, and at
 least once: a replica that dies after sending lets the claim expire and another sends it again. Receivers drop
-duplicates by `Gantry-Event-Id`.
+duplicates by `Carrack-Event-Id`.
 
 | Header | Value |
 | --- | --- |
-| `Gantry-Event` | The event type (`ping` for a test) |
-| `Gantry-Event-Id` | The audit event's id: the same for every retry and redelivery |
-| `Gantry-Delivery` | The delivery's id |
-| `Gantry-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, keyed with the secret (the whole `gtw_…` string) |
+| `Carrack-Event` | The event type (`ping` for a test) |
+| `Carrack-Event-Id` | The audit event's id: the same for every retry and redelivery |
+| `Carrack-Delivery` | The delivery's id |
+| `Carrack-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, keyed with the secret (the whole `ckw_…` string) |
 
-- **Retries.** A response other than 2xx, a timeout (`GANTRY_WEBHOOK_TIMEOUT`, 10 s), or a refused address is a
-  failure. The next attempt waits `GANTRY_WEBHOOK_FIRST_RETRY` (10 s), doubling up to an hour, give or take 10%,
-  until `GANTRY_WEBHOOK_RETRY_FOR` (24 h) after the delivery was enqueued; then it is failed. Pings are not retried.
+- **Retries.** A response other than 2xx, a timeout (`CARRACK_WEBHOOK_TIMEOUT`, 10 s), or a refused address is a
+  failure. The next attempt waits `CARRACK_WEBHOOK_FIRST_RETRY` (10 s), doubling up to an hour, give or take 10%,
+  until `CARRACK_WEBHOOK_RETRY_FOR` (24 h) after the delivery was enqueued; then it is failed. Pings are not retried.
 - **Auto-disable.** Each webhook counts consecutive failed attempts across its deliveries. When the streak reaches
-  `GANTRY_WEBHOOK_DISABLE_AFTER_FAILURES` (30) and has lasted `GANTRY_WEBHOOK_DISABLE_AFTER` (24 h), the worker
+  `CARRACK_WEBHOOK_DISABLE_AFTER_FAILURES` (30) and has lasted `CARRACK_WEBHOOK_DISABLE_AFTER` (24 h), the worker
   disables it (`disabled_reason: failing`) in the transaction that records the attempt, with a `webhook.disable`
   audit event (actor `system`). Disabled webhooks get no new deliveries and their pending ones wait; enabling clears
   the streak and resumes those still inside their retry window. A success ends a streak.
-- **Secrets.** A secret is `gtw_` and 40 random characters, shown once in the create or rotate answer and stored
+- **Secrets.** A secret is `ckw_` and 40 random characters, shown once in the create or rotate answer and stored
   sealed with the encryption keyring (bound to the webhook id), so webhooks need a keyring. Rotating keeps the old
   secret signing for `previous_valid_for` (default 24 h, `0s` for none): requests carry a `v1` for each.
-  `gantry keys rotate` re-seals both.
+  `carrack keys rotate` re-seals both.
 - **The log** (`GET .../deliveries`) keeps each webhook's newest 100 attempts with status, latency, the start of the
   response (1 KiB), or the error. A finished delivery leaves with its last logged attempt. `POST
   .../deliveries/{id}/redeliver` makes a delivery pending again with a fresh retry window (audited); `POST .../ping`
@@ -946,7 +946,7 @@ signature covers them.
 | `trusted_root` | A Sigstore `trusted_root.json` for this policy's keyless signatures, replacing the server's |
 | `revision`, `updated_at` | Set by the server on every save |
 
-**What counts as a signature.** Gantry finds a manifest's signatures where cosign stores them in the same
+**What counts as a signature.** Carrack finds a manifest's signatures where cosign stores them in the same
 repository: referrers (OCI 1.1 `subject`) holding a Sigstore bundle (cosign v3's default: a DSSE in-toto statement
 with predicate `https://sigstore.dev/cosign/sign/v1` naming the digest, or a message signature over it) or cosign's
 simple-signing layers, and the legacy `sha256-<hex>.sig` tag. Attestations and SBOMs are not signatures. A signature
@@ -955,13 +955,13 @@ is trusted when:
 - **a key** of the policy verifies it (no transparency log is required: the key is the trust), or
 - **its Fulcio certificate** names a trusted identity (the issuer extension and a subject alternative name), chains to
   a certificate authority of the trusted root valid at the signing time, has the code-signing usage and the
-  digital-signature key usage, is not itself a CA, and has no critical extension Gantry does not know; the
+  digital-signature key usage, is not itself a CA, and has no critical extension Carrack does not know; the
   signature is in a transparency log the root names, proven by a signed entry timestamp (SET) or by an RFC 6962
   inclusion proof with the log's signed checkpoint, and the entry's body (`hashedrekord` or `dsse`, Rekor v1 or
   v2) records this signature by this certificate over this content; and the signing time comes from a verified SET
   or an RFC 3161 timestamp from a timestamp authority of the root (Rekor v2 entries carry no SET).
 
-A simple-signing payload that names a `docker-reference` must name this repository (its path in Gantry, or for a
+A simple-signing payload that names a `docker-reference` must name this repository (its path in Carrack, or for a
 pull-through cache its path upstream; the registry host is ignored), so a signature made for one repository does not
 admit the same digest in another. An image index's signature covers the manifests it lists, so `cosign sign` of a
 multi-platform image (which signs the index) lets docker pull the platform manifest. Key signatures need no
@@ -971,9 +971,9 @@ Not checked yet: certificate transparency SCTs embedded in Fulcio certificates; 
 `content-type` signed attributes of RFC 3161 timestamps (the TSA's chain, timeStamping usage, message digest, and
 imprint are checked); and Notation signatures.
 
-**Trust roots, and no network.** Verification runs on what the signature carries: Gantry never calls Rekor, Fulcio,
+**Trust roots, and no network.** Verification runs on what the signature carries: Carrack never calls Rekor, Fulcio,
 or a timestamp authority. Keyless identities are checked against Sigstore's public-good `trusted_root.json`, built
-into the binary; `GANTRY_SIGNATURE_TRUSTED_ROOT` replaces it with a file (a private Sigstore deployment's, from
+into the binary; `CARRACK_SIGNATURE_TRUSTED_ROOT` replaces it with a file (a private Sigstore deployment's, from
 `cosign trusted-root create`, or a newer public-good root fetched from Sigstore's TUF repository), and a policy's
 `trusted_root` replaces it for that registry. So air-gapped servers verify like any other.
 
@@ -985,7 +985,7 @@ the verdict is missing or from another revision.
 ```mermaid
 sequenceDiagram
   participant C as Client
-  participant G as Gantry
+  participant G as Carrack
   participant M as MetaStore
   participant B as Bucket
   C->>G: GET manifest
@@ -1047,19 +1047,19 @@ sequenceDiagram
 ## npm mapping
 
 A registry is mounted at `/npm/<org>/<registry>/`, so `.npmrc` holds `registry=https://host/npm/acme/js/` (or
-`@acme:registry=…`) and `//host/npm/acme/js/:_authToken=<gantry token>`. Package `<name>` (scoped names keep
+`@acme:registry=…`) and `//host/npm/acme/js/:_authToken=<carrack token>`. Package `<name>` (scoped names keep
 their `@scope/`) is a package; each published version is a version whose `metadata` is the version manifest npm
 sent, minus `dist.tarball`; dist-tags are tags. Tarballs are sha512 blobs linked to the package, verified against
 the manifest's `integrity` and `shasum` before anything is recorded.
 
-- Packuments are built from the versions and tags on each read, with tarball URLs under `GANTRY_PUBLIC_URL`;
+- Packuments are built from the versions and tags on each read, with tarball URLs under `CARRACK_PUBLIC_URL`;
   `Accept: application/vnd.npm.install-v1+json` gets the abbreviated form. `GET /{name}/{version}` returns one
   version's manifest, by number or dist-tag. Publishing records who published as `_npmUser`, as npmjs does.
 - Republishing a version is refused (403) like npmjs, rather than treated as a tag move. Version numbers are never
   reused either (see [Version tombstones](#version-tombstones)): publishing an unpublished or otherwise deleted
   number gets npmjs's 403, `Cannot publish over previously published version`. Unpublished versions stay in the
   packument's `time`, and the 404 for a fully unpublished package says when it was unpublished.
-- `npm deprecate` and `npm unpublish name@version` send back an edited packument; Gantry diffs it against the
+- `npm deprecate` and `npm unpublish name@version` send back an edited packument; Carrack diffs it against the
   stored versions and tags. A changed `deprecated` message is written to the version's metadata
   (`MetaStore::set_version_metadata`), a missing version is unpublished and its tarball unlinked, and changed
   dist-tags move. Other edits to published versions are ignored.
@@ -1153,7 +1153,7 @@ What a cache keeps falls in two kinds:
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
-`x-gantry-cache: hit | miss | revalidated | stale`.
+`x-carrack-cache: hit | miss | revalidated | stale`.
 
 - **Verification before visibility.** Fetched content streams into an upload part while it is hashed
   (`BlobStore::write_checked`); only once the digest (and npm's `integrity`/`shasum`, hashed alongside) verifies
@@ -1166,7 +1166,7 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
   started it disconnects; the others wait for it and are served from the store. This is per replica: replicas
   sharing a database may each fetch an object once, and publishing the same version twice is idempotent.
 - **Upstream down.** A network error, 5xx, 429, or refused credentials is an upstream failure. Cached tags,
-  packuments, and index files are then served past their TTL with `x-gantry-cache: stale` (and a warning in the
+  packuments, and index files are then served past their TTL with `x-carrack-cache: stale` (and a warning in the
   log); with no document cached, npm and cargo fall back to a document built from the versions cached so far.
   Anything else fails with 502. An upstream 404 is a 404.
 - **Docker Hub.** `docker.io`, `index.docker.io`, and `registry-1.docker.io` all mean the registry host, and
@@ -1189,17 +1189,17 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
 
 ## Outbound requests
 
-Org administrators choose URLs Gantry fetches: pull-through cache upstreams, SSO issuers, and trust policy
+Org administrators choose URLs Carrack fetches: pull-through cache upstreams, SSO issuers, and trust policy
 issuers, plus what those name (key sets, token endpoints, Docker token realms, redirect targets). Without a guard
-an administrator could make Gantry fetch cloud metadata (`169.254.169.254`), its own loopback services, or the
+an administrator could make Carrack fetch cloud metadata (`169.254.169.254`), its own loopback services, or the
 private network and read the answer back through the cache or an error message. Every such request goes through
-`gantry_outbound::Client`, built from one `Policy`:
+`carrack_outbound::Client`, built from one `Policy`:
 
 - **Addresses.** Only globally routable addresses are reachable: no loopback, private (`10/8`, `172.16/12`,
   `192.168/16`, `fc00::/7`), link-local (`169.254/16`, `fe80::/10`), CGNAT (`100.64/10`), multicast,
   unspecified, documentation, benchmarking, or reserved ranges, and IPv6 only in global unicast (`2000::/3`) less
   its special ranges. IPv4 addresses written as IPv6 (mapped, compatible, NAT64, 6to4) are judged as the IPv4
-  address they carry. `GANTRY_OUTBOUND_ALLOW_CIDRS` adds ranges for self-hosters with internal upstreams or IdPs.
+  address they carry. `CARRACK_OUTBOUND_ALLOW_CIDRS` adds ranges for self-hosters with internal upstreams or IdPs.
 - **At connect time.** The client's DNS resolver refuses a hostname if any address it resolves to is refused,
   so a name that changes after it was saved (DNS rebinding) and names reached by redirects are covered. Literal
   IP hosts skip resolvers, so requests and redirects to them are checked before they are sent.
@@ -1214,7 +1214,7 @@ that would allow it.
 ## Keys and secrets
 
 Settings come from flags, environment variables, and an optional TOML file, in that order; clap defines each once
-(`gantry-config` turns the file into defaults and generates [docs/configuration.md](configuration.md)). Secret
+(`carrack-config` turns the file into defaults and generates [docs/configuration.md](configuration.md)). Secret
 settings take `file:` and `env:` references and `*_FILE` variables; files are polled every 5 seconds, and the
 consumers that matter for rotation take a new value in place: the Postgres pool's connect options, Turso's
 per-request token callback, the keyring, Vault tokens, and cloud client secrets. [docs/secrets.md](secrets.md) has
@@ -1222,14 +1222,14 @@ the rotation runbooks.
 
 - **Encryption keyring.** Sealed values are AES-256-GCM with the owning row's id as associated data. Version 2 of
   the stored format names its key (`2`, the id's length, the id, the nonce, the ciphertext); version 1, from before
-  keyrings, names none and is tried with every key. Keys are local (`GANTRY_ENCRYPTION_KEYS`,
-  `GANTRY_ENCRYPTION_KEY` as id `default`) or data keys wrapped by AWS KMS or Vault transit (`GANTRY_KMS_KEY`),
-  stored wrapped with `MetaStore::secret` (on the cloud, `kms_data_keys`) so replicas share one. `gantry keys
+  keyrings, names none and is tried with every key. Keys are local (`CARRACK_ENCRYPTION_KEYS`,
+  `CARRACK_ENCRYPTION_KEY` as id `default`) or data keys wrapped by AWS KMS or Vault transit (`CARRACK_KMS_KEY`),
+  stored wrapped with `MetaStore::secret` (on the cloud, `kms_data_keys`) so replicas share one. `carrack keys
   rotate` (or `POST /api/v1/keys/rotate`) lists every sealed value (`MetaStore::sealed_secrets`) and re-seals those
   not under the active key with a compare-and-swap (`MetaStore::reseal_secret`), each audited.
-- **Session signing keys.** `gts_` sessions name their key (`kid`). Keys live in `session_keys`; the newest
+- **Session signing keys.** `cks_` sessions name their key (`kid`). Keys live in `session_keys`; the newest
   unreplaced one signs. Each replica checks every minute and, when the signing key is older than
-  `GANTRY_SESSION_KEY_ROTATION`, takes the `session-keys` lease and adds one (`MetaStore::add_session_key`), which
+  `CARRACK_SESSION_KEY_ROTATION`, takes the `session-keys` lease and adds one (`MetaStore::add_session_key`), which
   gives the replaced key a `verify_until` of now plus the longest session (an hour) plus the reload interval, and
   deletes keys past theirs. A session naming an unknown key makes the replica reload at once (at most once a
   second), so a key another replica just made verifies everywhere.
@@ -1242,28 +1242,28 @@ the rotation runbooks.
 Everything an operator watches is in [operations.md](operations.md); the shape of it:
 
 - **Probes.** `/healthz` is liveness; `/readyz` checks the metadata store, the bucket, cloud registration, and
-  whether the server is shutting down. Both are also on the optional metrics listener (`GANTRY_METRICS_LISTEN`),
+  whether the server is shutting down. Both are also on the optional metrics listener (`CARRACK_METRICS_LISTEN`),
   which serves `/metrics` and stays up through a drain.
-- **Shutdown.** SIGTERM fails `/readyz`, keeps serving for `GANTRY_SHUTDOWN_DELAY`, closes the listener, and gives
-  requests in flight `GANTRY_SHUTDOWN_TIMEOUT` before exiting.
-- **Metrics** go through the `metrics` facade, so `gantry-core` and the formats record without plumbing: upload
-  slots, upstream requests (`gantry_core::upstream::send`), and garbage collection runs. The server wraps the
+- **Shutdown.** SIGTERM fails `/readyz`, keeps serving for `CARRACK_SHUTDOWN_DELAY`, closes the listener, and gives
+  requests in flight `CARRACK_SHUTDOWN_TIMEOUT` before exiting.
+- **Metrics** go through the `metrics` facade, so `carrack-core` and the formats record without plumbing: upload
+  slots, upstream requests (`carrack_core::upstream::send`), and garbage collection runs. The server wraps the
   `MetaStore` (`InstrumentedMeta`, one line per trait method, so a new method needs a line there) and the bucket's
   `ObjectStore` (`InstrumentedStore`), and a middleware labels every request by format, route template, method, and
   status. Formats that route below a catch-all path (OCI, npm) name the route they matched with the
   `MatchedRoute` response extension, so labels never carry a name or digest.
 - **Traces** reuse the same spans: a request span from `TraceLayer` (continuing a W3C `traceparent`), `meta.*` and
-  `storage.*` spans from the wrappers, and `upstream` spans, exported over OTLP when `GANTRY_OTEL_ENDPOINT` is set.
-- **Limits.** Body limits for documents read whole and upload slots (`gantry_core::limits`) are enforced by the
+  `storage.*` spans from the wrappers, and `upstream` spans, exported over OTLP when `CARRACK_OTEL_ENDPOINT` is set.
+- **Limits.** Body limits for documents read whole and upload slots (`carrack_core::limits`) are enforced by the
   formats, in their own error shapes; rate limits, request timeouts, and the body idle timeout by a server
   middleware that renders each format's shape. Rate limit buckets live in memory, per replica.
 
 ## Management API
 
-All under `/api/v1`, authenticated with an API token or a session. Browsers on `GANTRY_DASHBOARD_ORIGINS` may call
+All under `/api/v1`, authenticated with an API token or a session. Browsers on `CARRACK_DASHBOARD_ORIGINS` may call
 it (and `/auth`) cross-origin.
 
-- `GET /me`, `GET|POST /orgs` (`POST` for instance administrators, and for anyone signed in through Gantry Cloud
+- `GET /me`, `GET|POST /orgs` (`POST` for instance administrators, and for anyone signed in through Carrack Cloud
   on the hosted server), `GET /orgs/{org}`
 - `GET|POST /orgs/{org}/registries` (`upstream` makes a pull-through cache), `GET|DELETE /orgs/{org}/registries/{registry}`
 - `GET /orgs/{org}/registries/{registry}/packages` (`?q=` to search), then `/{package}` (URL-encode slashes),
@@ -1310,8 +1310,8 @@ Every response shape only gains fields:
   counts once in the index's total and once in each platform's.
 - An OCI version (`/versions/{digest}`) adds `blobs`, the config and layers in manifest order (`digest`, `role`,
   `media_type`, `size`, `stored`, `annotations`), and `manifests`, an index's entries (`digest`, `media_type`,
-  `platform`, `size`, `total_size`). `gantry_oci::contents` reads the manifest from the bucket for media types and
-  platforms and takes sizes from the metadata store; a layer Gantry does not hold (`urls`, non-distributable) has
+  `platform`, `size`, `total_size`). `carrack_oci::contents` reads the manifest from the bucket for media types and
+  platforms and takes sizes from the metadata store; a layer Carrack does not hold (`urls`, non-distributable) has
   `stored: false` and its declared size.
 - Under a signature policy covering the package, OCI versions (listed and shown) add `signature`: the verdict's
   `status`, whether it is `violating`, the policy's `mode`, `details`, and `checked_at` (see
@@ -1353,7 +1353,7 @@ order over one that narrows a range, so on Turso an actor filter runs as two ord
 merged with `UNION`, and a prefix filter names its index (`INDEXED BY`); Postgres plans these from statistics.
 
 Org slugs the dashboard uses as top-level paths are reserved (`model::RESERVED_ORG_SLUGS`: `orgs`, `self-host`,
-`sign-in`, `sso`, `cloud`, `api`, `auth`, `admin`, `settings`, `new`, `www`, `gantry`).
+`sign-in`, `sso`, `cloud`, `api`, `auth`, `admin`, `settings`, `new`, `www`, `carrack`).
 
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /auth/login` (cloud mode),
 `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
@@ -1363,19 +1363,19 @@ Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /
 ## Dashboard
 
 The dashboard (`dashboard/`, TanStack Start) is one build that serves all three deployment shapes from
-`handoffs/cloud-contract.md`. It holds no data: the browser calls the resolved Gantry server's API directly with the
-signed-in credential, kept in the tab's `sessionStorage`. Its server side only decides, per request, which Gantry
+`handoffs/cloud-contract.md`. It holds no data: the browser calls the resolved Carrack server's API directly with the
+signed-in credential, kept in the tab's `sessionStorage`. Its server side only decides, per request, which Carrack
 server the page talks to (`src/server/target.ts`):
 
 | Shape | Configuration | Host | Server | Sign-in |
 | --- | --- | --- | --- | --- |
-| Full self-hosted | `GANTRY_API_URL` | any | that URL | the org's own SSO, or an API token |
-| Hosted | `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_PRIMARY_HOST` | the primary host | Gantry Cloud's `GET /v1/primary` | Gantry Cloud |
-| Linked self-hosted | plus `GANTRY_CLOUD_TENANT_DOMAIN` | `<slug>.<tenant domain>` | Gantry Cloud's `GET /v1/tenants/{slug}` | Gantry Cloud |
+| Full self-hosted | `CARRACK_API_URL` | any | that URL | the org's own SSO, or an API token |
+| Hosted | `CARRACK_CLOUD_URL`, `CARRACK_CLOUD_PRIMARY_HOST` | the primary host | Carrack Cloud's `GET /v1/primary` | Carrack Cloud |
+| Linked self-hosted | plus `CARRACK_CLOUD_TENANT_DOMAIN` | `<slug>.<tenant domain>` | Carrack Cloud's `GET /v1/tenants/{slug}` | Carrack Cloud |
 
 ```mermaid
 flowchart TD
-  req[Request] --> api{GANTRY_API_URL?}
+  req[Request] --> api{CARRACK_API_URL?}
   api -- yes --> self[Full self-hosted]
   api -- no --> primary{host = primary host?}
   primary -- yes --> hosted[GET /v1/primary]
@@ -1392,7 +1392,7 @@ flowchart TD
   appears soon), and failures not at all; one in-flight request is shared per key. An unreachable cloud is a 503
   page, an unknown host a 404 page that links to the primary host.
 - Every page carries a nonce-based CSP. Its `connect-src` is `'self'` and the resolved server's origin, plus
-  Gantry Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
+  Carrack Cloud's origin on the primary host, where the Self-host area calls the cloud. Origins are parsed with
   `URL` before they reach the header, so a lookup answer cannot inject directives.
 - On a cloud-mode server, sign-in is org-independent: PKCE through the server's `GET /auth/login` (no org), the
   server signs the person in at the cloud, and `POST /auth/token` returns one session that acts in every org they
@@ -1401,7 +1401,7 @@ flowchart TD
   domain) and signs in at the cloud with the dashboard's own client and a `login_method` hint that skips the cloud's
   method page; back at `/cloud/callback` it holds a cloud session, so the server's flow passes the cloud without a
   stop, and while the server cannot be reached the page says so and retries. Signing in never depends on the
-  registry. A linked dashboard keeps one "Sign in with Gantry Cloud" button through its server. Neither offers
+  registry. A linked dashboard keeps one "Sign in with Carrack Cloud" button through its server. Neither offers
   API-token sign-in; self-hosted orgs keep it, since instance administration needs an instance administrator token. The org picker (`/orgs`) lists those memberships and the
   person's pending invitations (`GET /api/v1/invitations`, accepted with `POST .../accept`), and on the hosted
   server offers "Create an org". Switching orgs only changes the URL. Per-org SSO screens are hidden.
@@ -1421,28 +1421,28 @@ flowchart TD
   signature badge whose tooltip names the signer or the reason; signatures and other referrers get none.
 - Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
   server that answers their endpoints, so they work in full self-host too.
-- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
-  flow (public client `gantry-dashboard`, scope `cloud`, redirect `/cloud/callback`); someone already signed in to
+- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`ckc_…`) from the cloud's own code
+  flow (public client `carrack-dashboard`, scope `cloud`, redirect `/cloud/callback`); someone already signed in to
   the cloud passes through without a prompt. It creates tenants, shows the one-time registration token with a
-  `docker run` command (`GANTRY_PUBLIC_URL`, `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, a generated
-  `GANTRY_ENCRYPTION_KEY`, and the image from `GANTRY_SERVER_IMAGE`), and polls `GET /v1/tenants/{slug}/status`
+  `docker run` command (`CARRACK_PUBLIC_URL`, `CARRACK_CLOUD_URL`, `CARRACK_CLOUD_REGISTRATION_TOKEN`, a generated
+  `CARRACK_ENCRYPTION_KEY`, and the image from `CARRACK_SERVER_IMAGE`), and polls `GET /v1/tenants/{slug}/status`
   until the server registers and the tenant moves from pending to active.
 - A linked server's `/auth/sso` says `enabled: false` until it has registered; the sign-in page waits and says so
   instead of offering a sign-in that would fail. Signing out revokes the dashboard's cloud token (`/oauth/revoke`).
 - The `cloud` Playwright project runs against the real cloud and servers from `dashboard/scripts/dev-cloud.sh`,
   signing in with dev-mode email links; the Self-host test starts a real server with the token and key from the
   `docker run` command and waits for it to register. The `self-hosted` project runs against
-  `dashboard/scripts/dev-gantry.sh`.
+  `dashboard/scripts/dev-carrack.sh`.
 
 ## Roadmap
 
 1. Core, Turso metadata, OCI, management API
 2. npm and cargo formats
 3. OIDC SSO, teams and roles, trusted publishing
-4. TanStack Start dashboard, self-hosted or hosted against any Gantry server
+4. TanStack Start dashboard, self-hosted or hosted against any Carrack server
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo
-7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
+7. Carrack Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
    target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; SAML and SSO
    enforcement; then SCIM
 

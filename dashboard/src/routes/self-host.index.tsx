@@ -24,13 +24,13 @@ function SelfHostPage() {
   return (
     <>
       <PageHeader
-        title="Self-host Gantry"
-        description={`Run Gantry on your own infrastructure and keep signing in with Gantry Cloud. Each server gets its own dashboard${cloud?.tenantDomain ? ` at <name>.${cloud.tenantDomain}` : ''}.`}
+        title="Self-host Carrack"
+        description={`Run Carrack on your own infrastructure and keep signing in with Carrack Cloud. Each server gets its own dashboard${cloud?.tenantDomain ? ` at <name>.${cloud.tenantDomain}` : ''}.`}
         actions={tenants.length > 0 && <CreateServer />}
       />
       {tenants.length === 0 ? (
         <EmptyState icon={<ServerIcon />} title="No self-hosted servers yet" action={<CreateServer />}>
-          Register a server to get a one-time registration token and a docker run command that connects it to Gantry Cloud.
+          Register a server to get a one-time registration token and a docker run command that connects it to Carrack Cloud.
         </EmptyState>
       ) : (
         <ul className="divide-y overflow-hidden rounded-lg border bg-card">

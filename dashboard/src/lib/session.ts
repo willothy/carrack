@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { type Client, createClient, isOrgAdminGrant, type Membership, type Token } from './api'
 
 /**
- * Signed-in credentials for one Gantry server: API tokens and SSO sessions. They live in memory and in
+ * Signed-in credentials for one Carrack server: API tokens and SSO sessions. They live in memory and in
  * sessionStorage only, so they never outlive the tab and are never sent anywhere but the API.
  */
 export type Credential = {
@@ -18,7 +18,7 @@ export type Credential = {
   /** Every org the identity belongs to, for the org switcher. */
   memberships: Membership[]
   /**
-   * Orgs this credential can act in. A per-org SSO session acts only in the org whose SSO issued it; a Gantry Cloud
+   * Orgs this credential can act in. A per-org SSO session acts only in the org whose SSO issued it; a Carrack Cloud
    * session on a cloud-mode server acts in every org the user belongs to.
    */
   actsIn: string[]
@@ -30,7 +30,7 @@ export type Credential = {
 const empty: Credential[] = []
 const cache = new Map<string, Credential[]>()
 const listeners = new Set<() => void>()
-const storageKey = (apiUrl: string) => `gantry.credentials:${apiUrl}`
+const storageKey = (apiUrl: string) => `carrack.credentials:${apiUrl}`
 
 export function credentials(apiUrl: string): Credential[] {
   if (typeof window === 'undefined') return empty

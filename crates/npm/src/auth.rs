@@ -5,8 +5,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use gantry_core::{
-    Ctx, Gantry,
+use carrack_core::{
+    Carrack, Ctx,
     auth::Principal,
     model::{Registry, RegistryFormat},
 };
@@ -16,10 +16,10 @@ use crate::{Handler, NpmError, Result};
 
 /// Resolves an npm registry. Anonymous callers get 401 for registries that do
 /// not exist, so probing does not reveal which private registries do.
-pub async fn registry(gantry: &Gantry, ctx: &Ctx, org: &str, slug: &str) -> Result<Registry> {
-    match gantry.resolve(org, slug).await {
+pub async fn registry(carrack: &Carrack, ctx: &Ctx, org: &str, slug: &str) -> Result<Registry> {
+    match carrack.resolve(org, slug).await {
         Ok((_, registry)) if registry.format == RegistryFormat::Npm => Ok(registry),
-        Ok(_) | Err(gantry_core::Error::NotFound(_)) => Err(match ctx.principal {
+        Ok(_) | Err(carrack_core::Error::NotFound(_)) => Err(match ctx.principal {
             Principal::Anonymous => NpmError::unauthorized(),
             Principal::Token(_) => NpmError::not_found(format!("npm registry {org}/{slug}")),
         }),
@@ -29,13 +29,13 @@ pub async fn registry(gantry: &Gantry, ctx: &Ctx, org: &str, slug: &str) -> Resu
 
 /// Tokens come from the management API, so `npm login` and `npm adduser`
 /// (both the web and the legacy flow) get an error that says what to do instead.
-pub fn login_unsupported(gantry: &Gantry, org: &str, registry: &Registry) -> NpmError {
-    let url = &gantry.config.public_url;
+pub fn login_unsupported(carrack: &Carrack, org: &str, registry: &Registry) -> NpmError {
+    let url = &carrack.config.public_url;
     let host = url.as_str().trim_start_matches(url.scheme()).trim_start_matches("://").trim_end_matches('/');
     NpmError::new(
         StatusCode::NOT_IMPLEMENTED,
         format!(
-            "Gantry does not support npm login; create a token with the Gantry management API and add \
+            "Carrack does not support npm login; create a token with the Carrack management API and add \
              //{host}/npm/{org}/{}/:_authToken=<token> to .npmrc",
             registry.slug
         ),

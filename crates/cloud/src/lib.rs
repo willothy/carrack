@@ -1,4 +1,4 @@
-//! Gantry Cloud, the control plane: who people are, and where their
+//! Carrack Cloud, the control plane: who people are, and where their
 //! registries live.
 //!
 //! - **Accounts.** People sign in with GitHub, Google, an email link, or
@@ -40,7 +40,7 @@ use axum::{
     extract::{ConnectInfo, FromRequestParts, State},
     http::{HeaderValue, Method, StatusCode, header, request::Parts},
 };
-use gantry_oidc::Oidc;
+use carrack_oidc::Oidc;
 use sqlx::PgPool;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -48,7 +48,7 @@ use tower_http::{
 };
 use url::Url;
 
-pub use gantry_outbound::dns::Dns;
+pub use carrack_outbound::dns::Dns;
 
 pub use self::{
     config::{Config, GitHub, Google, PrimaryServer},
@@ -63,8 +63,8 @@ pub async fn connect_database(url: &str, password: Option<&str>, max_connections
 }
 
 /// The wrapped KMS data key stored as `name`, or `init` once stored: the
-/// store [`gantry_config::keyring::KeyringConfig::open`] needs.
-pub async fn stored_data_key(db: &PgPool, name: &str, init: Vec<u8>) -> gantry_core::Result<Vec<u8>> {
+/// store [`carrack_config::keyring::KeyringConfig::open`] needs.
+pub async fn stored_data_key(db: &PgPool, name: &str, init: Vec<u8>) -> carrack_core::Result<Vec<u8>> {
     db::stored_data_key(db, name, init).await
 }
 
@@ -78,7 +78,7 @@ pub struct Cloud {
     pub(crate) oidc: Oidc,
     /// Everything else outbound (GitHub, registration callbacks, health
     /// checks), through the outbound policy, following no redirects.
-    pub(crate) http: gantry_outbound::Client,
+    pub(crate) http: carrack_outbound::Client,
     /// Passkeys and security keys, for the relying party
     /// `Config::webauthn_rp_id`; `None` when the public URL cannot be one.
     pub(crate) webauthn: Option<webauthn_rs::Webauthn>,
@@ -110,31 +110,31 @@ impl Cloud {
     }
 
     /// The keyring sealing signing keys and company IdP client secrets.
-    pub fn encryption_key(&self) -> &gantry_core::encryption::EncryptionKey {
+    pub fn encryption_key(&self) -> &carrack_core::encryption::EncryptionKey {
         &self.config.encryption_key
     }
 
     /// Registers the hosted server's client again, after its secret changed.
-    pub async fn seed_primary(&self) -> gantry_core::Result<()> {
+    pub async fn seed_primary(&self) -> carrack_core::Result<()> {
         oauth::clients::seed_primary(self).await
     }
 
     /// Makes new database connections use `url` and `password` (rotated
     /// credentials); open connections keep theirs until they close.
-    pub fn set_database_credentials(&self, url: &str, password: Option<&str>) -> gantry_core::Result<()> {
+    pub fn set_database_credentials(&self, url: &str, password: Option<&str>) -> carrack_core::Result<()> {
         self.db.set_connect_options(db::options(url, password)?);
         Ok(())
     }
 
     /// Re-encrypts every sealed value (signing keys, company IdP client
     /// secrets) under the keyring's active key, audited.
-    pub async fn rotate_encryption(&self) -> gantry_core::Result<Rotation> {
+    pub async fn rotate_encryption(&self) -> carrack_core::Result<Rotation> {
         reseal::rotate(self).await
     }
 
     /// Generates a new signing key and signs with it from now on. Tokens
     /// signed with the previous keys keep verifying for a day.
-    pub async fn rotate_signing_key(&self) -> gantry_core::Result<String> {
+    pub async fn rotate_signing_key(&self) -> carrack_core::Result<String> {
         keys::rotate(self).await
     }
 
@@ -153,7 +153,7 @@ impl Cloud {
     }
 
     /// Recomputes the audit chain; returns how many events it holds.
-    pub async fn verify_audit(&self) -> gantry_core::Result<usize> {
+    pub async fn verify_audit(&self) -> carrack_core::Result<usize> {
         audit::verify(self).await
     }
 
@@ -207,7 +207,7 @@ async fn readyz(State(cloud): State<Arc<Cloud>>) -> (StatusCode, &'static str) {
 fn webauthn(config: &Config) -> Option<webauthn_rs::Webauthn> {
     let rp_id = config.webauthn_rp_id.clone().or_else(|| config.public_url.domain().map(str::to_owned))?;
     let built = webauthn_rs::WebauthnBuilder::new(&rp_id, &config.public_url)
-        .and_then(|builder| builder.rp_name("Gantry").build());
+        .and_then(|builder| builder.rp_name("Carrack").build());
     match built {
         Ok(webauthn) => Some(webauthn),
         Err(err) => {

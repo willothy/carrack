@@ -1,6 +1,6 @@
 [package]
-name = "gantry-meta-turso"
-description = "Turso-backed metadata store for Gantry"
+name = "carrack-meta-turso"
+description = "Turso-backed metadata store for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ async-trait.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
-gantry-core.workspace = true
+carrack-core.workspace = true
 ipnet.workspace = true
 object_store.workspace = true
 rustls.workspace = true

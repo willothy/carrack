@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use carrack_core::{Digest, signing::SignaturePolicy};
 use chrono::{DateTime, Utc};
 use der::{Decode, Encode};
-use gantry_core::{Digest, signing::SignaturePolicy};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -412,7 +412,7 @@ fn keyless(signed: &Signed, certificate: &Certificate, trust: &Trust) -> Check<S
 
 #[cfg(test)]
 mod tests {
-    use gantry_core::signing::{SignatureMode, TrustedIdentity, TrustedKey};
+    use carrack_core::signing::{SignatureMode, TrustedIdentity, TrustedKey};
 
     use super::*;
 

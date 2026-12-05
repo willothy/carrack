@@ -10,7 +10,7 @@ use crate::{
     xml::{children, escape, is, parse},
 };
 
-/// What Gantry needs from an IdP's metadata.
+/// What Carrack needs from an IdP's metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdpMetadata {
     pub entity_id: String,
@@ -87,7 +87,7 @@ pub fn parse_idp_metadata(xml: &str) -> Result<IdpMetadata> {
 
 /// Fetches metadata from `url` through `http` (an outbound client that keeps
 /// to public addresses), up to [`MAX_METADATA_BYTES`].
-pub async fn fetch_metadata(http: &gantry_outbound::Client, url: &str) -> Result<String> {
+pub async fn fetch_metadata(http: &carrack_outbound::Client, url: &str) -> Result<String> {
     let fail = |message: String| SamlError::Fetch(message);
     let mut response = http
         .get(url)
@@ -95,12 +95,12 @@ pub async fn fetch_metadata(http: &gantry_outbound::Client, url: &str) -> Result
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| fail(gantry_outbound::describe(e)))?;
+        .map_err(|e| fail(carrack_outbound::describe(e)))?;
     if !response.status().is_success() {
         return Err(fail(format!("{url} returned {}", response.status())));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| fail(gantry_outbound::describe(e)))? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| fail(carrack_outbound::describe(e)))? {
         body.extend_from_slice(&chunk);
         if body.len() > MAX_METADATA_BYTES {
             return Err(fail(format!("larger than {MAX_METADATA_BYTES} bytes")));
@@ -109,7 +109,7 @@ pub async fn fetch_metadata(http: &gantry_outbound::Client, url: &str) -> Result
     String::from_utf8(body).map_err(|_| fail("not UTF-8".into()))
 }
 
-/// Gantry as a service provider: who it is, and where IdPs post responses.
+/// Carrack as a service provider: who it is, and where IdPs post responses.
 #[derive(Clone, Debug)]
 pub struct ServiceProvider {
     pub entity_id: String,
@@ -118,7 +118,7 @@ pub struct ServiceProvider {
 }
 
 impl ServiceProvider {
-    /// SP metadata for the IdP to import. Gantry asks for signed assertions
+    /// SP metadata for the IdP to import. Carrack asks for signed assertions
     /// and does not sign its requests.
     pub fn metadata(&self) -> String {
         format!(

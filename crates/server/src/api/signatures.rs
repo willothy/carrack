@@ -1,4 +1,4 @@
-//! A registry's signature policy (see `gantry_core::signing`) and the
+//! A registry's signature policy (see `carrack_core::signing`) and the
 //! violations recorded under it.
 
 use axum::{
@@ -7,12 +7,12 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     model::{Org, Registry, RegistryFormat, new_id},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,7 +34,7 @@ async fn administered_registry(
 ) -> Result<(Org, Registry), ApiError> {
     let org = member_org(state, ctx, org, true).await?;
     let registry = state
-        .gantry
+        .carrack
         .meta
         .registry(&org.id, registry)
         .await?
@@ -51,7 +51,7 @@ async fn show(
     Path((org, registry)): Path<(String, String)>,
 ) -> Result<Json<SignaturePolicy>, ApiError> {
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
-    let policy = state.gantry.meta.signature_policy(&registry.id).await?;
+    let policy = state.carrack.meta.signature_policy(&registry.id).await?;
     Ok(Json(policy.ok_or_else(|| Error::not_found(format!("signature policy for {}/{}", org.slug, registry.slug)))?))
 }
 
@@ -81,7 +81,7 @@ async fn put(
     policy.updated_at = DateTime::from_timestamp_millis(Utc::now().timestamp_millis());
     let target = format!("{}/{}", org.slug, registry.slug);
     let audit = ctx.audit(Some(&org.id), "signature_policy.update", target, summary(&policy));
-    state.gantry.meta.put_signature_policy(&registry.id, &policy, &audit).await?;
+    state.carrack.meta.put_signature_policy(&registry.id, &policy, &audit).await?;
     Ok(Json(policy))
 }
 
@@ -93,7 +93,7 @@ async fn delete(
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     let target = format!("{}/{}", org.slug, registry.slug);
     let audit = ctx.audit(Some(&org.id), "signature_policy.delete", target, json!({}));
-    if !state.gantry.meta.delete_signature_policy(&registry.id, &audit).await? {
+    if !state.carrack.meta.delete_signature_policy(&registry.id, &audit).await? {
         return Err(Error::not_found(format!("signature policy for {}/{}", org.slug, registry.slug)).into());
     }
     Ok(StatusCode::NO_CONTENT)
@@ -130,13 +130,13 @@ async fn violations(
 ) -> Result<Json<Violations>, ApiError> {
     let (org, registry) = administered_registry(&state, &ctx, &org, &registry).await?;
     let policy = state
-        .gantry
+        .carrack
         .meta
         .signature_policy(&registry.id)
         .await?
         .ok_or_else(|| Error::not_found(format!("signature policy for {}/{}", org.slug, registry.slug)))?;
     let limit = params.limit.unwrap_or(100).clamp(1, 1000);
-    let found = state.gantry.meta.signature_violations(&registry.id, &policy.revision, limit).await?;
+    let found = state.carrack.meta.signature_violations(&registry.id, &policy.revision, limit).await?;
     let violations = found
         .into_iter()
         .map(|(package, v)| Violation {

@@ -10,7 +10,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use gantry_core::auth::Action;
+use carrack_core::auth::Action;
 use serde_json::json;
 
 use crate::{Handler, NpmError, Result};

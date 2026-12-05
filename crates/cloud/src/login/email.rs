@@ -15,9 +15,9 @@ use axum::{
     http::StatusCode,
     response::Response,
 };
+use carrack_core::auth::hash_secret;
+use carrack_oidc::random_secret;
 use chrono::{Duration, Utc};
-use gantry_core::auth::hash_secret;
-use gantry_oidc::random_secret;
 use serde::Deserialize;
 
 use super::{failure, finish, safe_return};
@@ -44,7 +44,7 @@ pub struct SendForm {
 }
 
 pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): Form<SendForm>) -> Response {
-    let email = match gantry_core::identity::normalize_email(&form.email) {
+    let email = match carrack_core::identity::normalize_email(&form.email) {
         Ok(email) if email.len() <= 254 => email,
         _ => return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address."),
     };
@@ -76,9 +76,9 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
             let link = format!("{}/login/email/verify?token={token}", cloud.issuer);
             let mail = Mail {
                 to: email.clone(),
-                subject: "Sign in to Gantry".into(),
+                subject: "Sign in to Carrack".into(),
                 body: format!(
-                    "Open this link to sign in to Gantry:\n\n{link}\n\nIt works once, for 15 minutes. If you did not ask for it, ignore this email.\n"
+                    "Open this link to sign in to Carrack:\n\n{link}\n\nIt works once, for 15 minutes. If you did not ask for it, ignore this email.\n"
                 ),
             };
             if let Err(err) = cloud.config.mailer.send(mail).await {
@@ -91,7 +91,7 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
     }
     let early_access = match cloud.config.signup_allowlist.is_empty() {
         true => "",
-        false => " Gantry is in early access: if this address isn't on the list yet, no link will arrive.",
+        false => " Carrack is in early access: if this address isn't on the list yet, no link will arrive.",
     };
     pages::notice(
         "Check your email",
@@ -175,7 +175,7 @@ pub async fn confirm(State(cloud): State<Arc<Cloud>>, Query(params): Query<Confi
     let body = format!(
         r#"<div class="card"><form method="post" action="/login/email/verify">
 <input type="hidden" name="token" value="{}">
-<button class="button primary" type="submit">Sign in to Gantry</button>
+<button class="button primary" type="submit">Sign in to Carrack</button>
 </form></div>"#,
         escape(&params.token)
     );

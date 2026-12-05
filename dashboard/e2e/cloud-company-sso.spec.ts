@@ -4,10 +4,10 @@ import { cloudApi, cloudSeeded, cloudSignIn, hosted } from './support'
 
 /**
  * Company single sign-on from the hosted dashboard (playwright.company-sso.config.ts): ada, who administers acme on
- * the hosted server, sets up her company at Gantry Cloud with Keycloak over SAML from acme's SSO page, proves her
+ * the hosted server, sets up her company at Carrack Cloud with Keycloak over SAML from acme's SSO page, proves her
  * domain, and tests the connection. Enforcement is refused while her own session came from an email link.
  */
-const state = process.env.GANTRY_DEV_COMPANY_SSO_DIR ?? new URL('../.gantry-company-sso/', import.meta.url).pathname
+const state = process.env.CARRACK_DEV_COMPANY_SSO_DIR ?? new URL('../.carrack-company-sso/', import.meta.url).pathname
 const shots = process.env.SAML_SCREENSHOTS
 const keycloak = () => readFileSync(`${state}/keycloak-url`, 'utf8').trim()
 
@@ -16,7 +16,7 @@ test.beforeAll(async () => {
   await expect.poll(() => (() => { try { return keycloak() } catch { return '' } })(), { timeout: 180_000 }).not.toBe('')
 })
 
-/** What the company's IT admin does at Keycloak: a SAML client made from Gantry Cloud's SP metadata. */
+/** What the company's IT admin does at Keycloak: a SAML client made from Carrack Cloud's SP metadata. */
 async function registerAtKeycloak(request: APIRequestContext, spMetadataUrl: string) {
   const kc = keycloak()
   const login = await request.post(`${kc}/realms/master/protocol/openid-connect/token`, {
@@ -46,15 +46,15 @@ async function registerAtKeycloak(request: APIRequestContext, spMetadataUrl: str
   expect(created.status()).toBe(201)
 }
 
-test('an org admin sets up company SSO at Gantry Cloud from the org SSO page', async ({ page, request }) => {
+test('an org admin sets up company SSO at Carrack Cloud from the org SSO page', async ({ page, request }) => {
   await cloudSignIn(page, hosted)
   await page.goto(`${hosted}/acme/sso`)
   await expect(page.getByRole('heading', { name: 'Company single sign-on' })).toBeVisible()
-  await expect(page.getByText(/Gantry Cloud signs people in to this server/)).toBeVisible()
+  await expect(page.getByText(/Carrack Cloud signs people in to this server/)).toBeVisible()
 
-  // The console talks to Gantry Cloud with ada's cloud token: the one hosted sign-in got, or a new one from her cloud
+  // The console talks to Carrack Cloud with ada's cloud token: the one hosted sign-in got, or a new one from her cloud
   // session, which passes without a prompt.
-  const connect = page.getByRole('button', { name: 'Connect to Gantry Cloud' })
+  const connect = page.getByRole('button', { name: 'Connect to Carrack Cloud' })
   const name = page.getByLabel('Company name')
   await expect(connect.or(name)).toBeVisible()
   if (await connect.isVisible()) await connect.click()
@@ -63,7 +63,7 @@ test('an org admin sets up company SSO at Gantry Cloud from the org SSO page', a
   await page.getByRole('button', { name: 'Add company' }).click()
   await expect(page.getByText('Created Acme')).toBeVisible()
 
-  // The values for the IdP, ready to copy; IT registers Gantry Cloud at Keycloak with them.
+  // The values for the IdP, ready to copy; IT registers Carrack Cloud at Keycloak with them.
   const acs = page.getByText(new RegExp(`^${cloudApi}/login/saml/[A-Za-z0-9_-]+/acs$`))
   await expect(acs).toBeVisible()
   await expect(page.getByRole('button', { name: 'Copy acs url' })).toBeVisible()
@@ -81,13 +81,13 @@ test('an org admin sets up company SSO at Gantry Cloud from the org SSO page', a
   await expect(company.getByText('Verify a domain first.')).toBeVisible()
   await company.getByLabel('Add a domain').fill('example.com')
   await company.getByRole('button', { name: 'Add domain' }).click()
-  await expect(company.getByText('_gantry-verification.example.com')).toBeVisible()
-  const value = (await company.getByText(/^gantry-verification=/).textContent())!.trim()
-  writeFileSync(`${state}/dns.json`, JSON.stringify({ '_gantry-verification.example.com': [value] }))
+  await expect(company.getByText('_carrack-verification.example.com')).toBeVisible()
+  const value = (await company.getByText(/^carrack-verification=/).textContent())!.trim()
+  writeFileSync(`${state}/dns.json`, JSON.stringify({ '_carrack-verification.example.com': [value] }))
   await company.getByRole('button', { name: 'Verify' }).click()
   await expect(company.getByText('Verified', { exact: true })).toBeVisible()
 
-  // A test sign-in goes to Keycloak and back, showing who Gantry Cloud would sign in; nobody is signed in.
+  // A test sign-in goes to Keycloak and back, showing who Carrack Cloud would sign in; nobody is signed in.
   await page.getByRole('button', { name: 'Test connection' }).click()
   await page.getByLabel('Username or email').fill('ada')
   await page.getByLabel('Password', { exact: true }).fill('password')

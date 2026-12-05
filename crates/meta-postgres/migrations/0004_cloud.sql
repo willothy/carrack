@@ -1,4 +1,4 @@
--- Sign-ins through Gantry Cloud have no org.
+-- Sign-ins through Carrack Cloud have no org.
 ALTER TABLE sso_states ALTER COLUMN org_id DROP NOT NULL;
 ALTER TABLE sso_codes ALTER COLUMN org_id DROP NOT NULL;
 

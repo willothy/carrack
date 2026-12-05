@@ -11,23 +11,23 @@ import { beginCloudConnect } from '@/lib/pkce'
 import { Centered } from './__root'
 
 /**
- * The hosted dashboard's Self-host area talks to Gantry Cloud itself, with a cloud API token from the cloud's own
- * code flow. Someone already signed in to Gantry Cloud passes through it without seeing a sign-in page.
+ * The hosted dashboard's Self-host area talks to Carrack Cloud itself, with a cloud API token from the cloud's own
+ * code flow. Someone already signed in to Carrack Cloud passes through it without seeing a sign-in page.
  */
 export const Route = createFileRoute('/self-host')({
   ssr: false,
-  head: () => ({ meta: [{ title: 'Self-host · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Self-host · Carrack' }] }),
   component: SelfHostLayout,
 })
 
-const attemptKey = 'gantry.cloud-connect-at'
+const attemptKey = 'carrack.cloud-connect-at'
 
 function SelfHostLayout() {
   const target = useTarget()
   const cloud = target.mode === 'hosted' ? target.cloud : null
   if (!cloud) {
     return (
-      <Centered title="Self-hosting is set up from Gantry Cloud">
+      <Centered title="Self-hosting is set up from Carrack Cloud">
         <p className="text-sm text-muted-foreground">Open the hosted dashboard to register a self-hosted server.</p>
       </Centered>
     )
@@ -59,14 +59,14 @@ function Connected({ cloudUrl }: { cloudUrl: string }) {
 
   if (!token) {
     return stalled ? (
-      <Centered title="Gantry Cloud did not let you in">
+      <Centered title="Carrack Cloud did not let you in">
         <p className="text-sm text-muted-foreground">The sign-in finished, but the cloud rejected the token it issued. Try once more.</p>
         <Button variant="outline" size="sm" onClick={connect}>
-          Sign in to Gantry Cloud
+          Sign in to Carrack Cloud
         </Button>
       </Centered>
     ) : (
-      <Centered title="Connecting to Gantry Cloud">
+      <Centered title="Connecting to Carrack Cloud">
         <Spinner className="text-muted-foreground" />
       </Centered>
     )

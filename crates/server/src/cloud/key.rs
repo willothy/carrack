@@ -1,10 +1,10 @@
-//! The key a linked server authenticates to Gantry Cloud with
+//! The key a linked server authenticates to Carrack Cloud with
 //! (`private_key_jwt`, RFC 7523): an ES256 key pair made at registration. The
 //! cloud keeps only the public key; the private key is stored sealed with the
 //! keyring, so no shared secret exists between server and cloud.
 
+use carrack_core::{Error, Result, model::new_id};
 use chrono::Utc;
-use gantry_core::{Error, Result, model::new_id};
 use jsonwebtoken::{
     Algorithm, EncodingKey, Header,
     jwk::{Jwk, ThumbprintHash},

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { MailIcon, ShieldCheckIcon } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useState } from 'react'
-import { GantryMark, GitHubMark } from '@/components/brand'
+import { CarrackMark, GitHubMark } from '@/components/brand'
 import { InlineError } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -23,7 +23,7 @@ export const Route = createFileRoute('/sign-in')({
     reason: search.reason === 'expired' ? search.reason : undefined,
     step: search.step === 'server' ? search.step : undefined,
   }),
-  head: () => ({ meta: [{ title: 'Sign in · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Sign in · Carrack' }] }),
   component: SignIn,
 })
 
@@ -35,10 +35,10 @@ function SignIn() {
     <main className="grid min-h-dvh place-items-center p-6">
       <div className="flex w-full max-w-[380px] flex-col gap-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <GantryMark size={32} />
+          <CarrackMark size={32} />
           <div className="flex flex-col gap-1">
             <h1 className="font-heading text-lg font-semibold tracking-[-0.015em]">
-              {mode === 'hosted' ? 'Sign in or create your account' : `Sign in to ${displayName ?? 'Gantry'}`}
+              {mode === 'hosted' ? 'Sign in or create your account' : `Sign in to ${displayName ?? 'Carrack'}`}
             </h1>
             <p className="font-mono text-xs text-muted-foreground">{new URL(registryUrl).host}</p>
           </div>
@@ -78,7 +78,7 @@ const methodLabels: Record<SignInMethod, { label: string; icon: ReactNode }> = {
 }
 
 /**
- * The hosted dashboard signs people in at Gantry Cloud first, with the methods the cloud has configured, so signing
+ * The hosted dashboard signs people in at Carrack Cloud first, with the methods the cloud has configured, so signing
  * in needs only the cloud; the registry is reached afterwards (ServerStep). Signing in for the first time creates
  * the account, as far as the cloud's sign-up allowlist allows.
  */
@@ -99,7 +99,7 @@ function HostedMethods({ org }: { org: string | null }) {
   if (options.isError) {
     return (
       <div className="flex flex-col gap-3">
-        <InlineError error={new Error('Gantry Cloud could not be reached. Try again in a moment.')} />
+        <InlineError error={new Error('Carrack Cloud could not be reached. Try again in a moment.')} />
         <Button variant="outline" onClick={() => options.refetch()}>
           Try again
         </Button>
@@ -125,7 +125,7 @@ function HostedMethods({ org }: { org: string | null }) {
         </Button>
       ))}
       <p className="text-center text-xs text-muted-foreground">
-        New to Gantry? Signing in creates your account.
+        New to Carrack? Signing in creates your account.
         {options.data.sign_ups === 'allowlist' && ' During early access, only people on the list can create one.'}
       </p>
     </div>
@@ -133,7 +133,7 @@ function HostedMethods({ org }: { org: string | null }) {
 }
 
 /**
- * Back from Gantry Cloud: the person is signed in there. Signing in to the registry now passes through the cloud
+ * Back from Carrack Cloud: the person is signed in there. Signing in to the registry now passes through the cloud
  * without a stop, since the cloud session exists; while the registry cannot be reached, this says so and retries.
  */
 function ServerStep({ org }: { org: string | null }) {
@@ -171,7 +171,7 @@ function ServerStep({ org }: { org: string | null }) {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">
-        Signed in to Gantry Cloud{me.data ? (
+        Signed in to Carrack Cloud{me.data ? (
           <>
             {' '}
             as <span className="font-medium text-foreground">{me.data.user.email}</span>
@@ -200,7 +200,7 @@ function ServerStep({ org }: { org: string | null }) {
 }
 
 /**
- * A linked self-hosted server signs everyone in through Gantry Cloud with its own client, before any org is chosen;
+ * A linked self-hosted server signs everyone in through Carrack Cloud with its own client, before any org is chosen;
  * one session then works in every org the person belongs to.
  */
 function LinkedSignIn({ org }: { org: string | null }) {
@@ -220,7 +220,7 @@ function LinkedSignIn({ org }: { org: string | null }) {
       {connecting && (
         <p role="status" className="flex items-start gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
           <Spinner className="mt-0.5 shrink-0" />
-          This server is still connecting to Gantry Cloud. Sign-in opens as soon as it has registered.
+          This server is still connecting to Carrack Cloud. Sign-in opens as soon as it has registered.
         </p>
       )}
       <Button
@@ -231,8 +231,8 @@ function LinkedSignIn({ org }: { org: string | null }) {
           window.location.assign(await beginSignIn(apiUrl, org))
         }}
       >
-        {redirecting ? <Spinner /> : <GantryMark size={16} />}
-        Sign in with Gantry Cloud
+        {redirecting ? <Spinner /> : <CarrackMark size={16} />}
+        Sign in with Carrack Cloud
       </Button>
     </div>
   )

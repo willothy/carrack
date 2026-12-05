@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde_json::json;
 
 /// An error in the shape cargo prints: `{"errors":[{"detail":"..."}]}`.
@@ -33,11 +33,11 @@ impl CargoError {
     pub fn unauthorized() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
-            "authentication required: run `cargo login --registry <name>` with a Gantry token",
+            "authentication required: run `cargo login --registry <name>` with a Carrack token",
         )
     }
 
-    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// Every upload slot on this server is taken (`CARRACK_UPLOAD_CONCURRENCY`):
     /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
     pub fn uploads_busy() -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "too many uploads in progress on this server; retry shortly")

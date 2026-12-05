@@ -16,11 +16,11 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{SecondsFormat, TimeDelta};
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     model::{Package, Tag, Version, new_id},
 };
+use chrono::{SecondsFormat, TimeDelta};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -97,19 +97,19 @@ impl Handler<'_> {
 
     /// The package with its versions and dist-tags.
     pub(crate) async fn current(&self, name: &str) -> Result<Current> {
-        let package = match self.gantry.meta.package(&self.registry.id, name).await? {
+        let package = match self.carrack.meta.package(&self.registry.id, name).await? {
             Some(package) => package,
             None => return Err(self.missing(name).await?),
         };
-        let versions = self.gantry.meta.list_versions(&package.id).await?;
-        let tags = self.gantry.meta.list_tags(&package.id, None, TAG_LIMIT).await?;
+        let versions = self.carrack.meta.list_versions(&package.id).await?;
+        let tags = self.carrack.meta.list_tags(&package.id, None, TAG_LIMIT).await?;
         Ok(Current { package, versions, tags })
     }
 
     /// The 404 for a package with no versions, which says so when they were
     /// unpublished, since their numbers cannot be published again.
     pub(crate) async fn missing(&self, name: &str) -> Result<NpmError> {
-        let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
+        let tombstones = self.carrack.meta.version_tombstones(&self.registry.id, name).await?;
         let Some(last) = tombstones.iter().map(|t| t.deleted_at).max() else {
             return Ok(NpmError::not_found(name));
         };
@@ -134,7 +134,7 @@ impl Handler<'_> {
     ) -> Result<T> {
         let lease = format!("npm-edit/{}/{name}", self.registry.id);
         let holder = new_id();
-        if !self.gantry.meta.acquire_lease(&lease, &holder, EDIT_LEASE).await? {
+        if !self.carrack.meta.acquire_lease(&lease, &holder, EDIT_LEASE).await? {
             return Err(NpmError::new(
                 StatusCode::CONFLICT,
                 format!("another change to {name} is in progress; fetch it again and retry"),
@@ -157,7 +157,7 @@ impl Handler<'_> {
             apply(current).await
         }
         .await;
-        if let Err(err) = self.gantry.meta.release_lease(&lease, &holder).await {
+        if let Err(err) = self.carrack.meta.release_lease(&lease, &holder).await {
             tracing::warn!(package = name, error = %err, "could not release an npm edit lease; it expires on its own");
         }
         result
@@ -204,7 +204,7 @@ impl Handler<'_> {
         }
         // As on npmjs, unpublished versions stay in `time`, which tells
         // clients their numbers are taken.
-        for tombstone in self.gantry.meta.version_tombstones(&self.registry.id, name).await? {
+        for tombstone in self.carrack.meta.version_tombstones(&self.registry.id, name).await? {
             time.entry(tombstone.version)
                 .or_insert_with(|| json!(tombstone.deleted_at.to_rfc3339_opts(SecondsFormat::Millis, true)));
         }
@@ -227,7 +227,7 @@ impl Handler<'_> {
         let current = self.current(name).await?;
         let tagged = current.tags.iter().find(|t| t.name == spec).map_or(spec, |t| t.version.as_str());
         let Some(version) = current.versions.iter().find(|v| v.version == tagged) else {
-            let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
+            let tombstones = self.carrack.meta.version_tombstones(&self.registry.id, name).await?;
             return Err(match tombstones.iter().find(|t| t.version == spec) {
                 Some(t) => NpmError::new(
                     StatusCode::NOT_FOUND,
@@ -248,7 +248,7 @@ impl Handler<'_> {
     /// unpublish send back the document they read, edited, against the
     /// revision in the path or the document's `_rev`.
     pub(crate) async fn put_packument(&self, name: &str, rev: Option<&str>, body: Body) -> Result<Response> {
-        let limit = self.gantry.body_limits.npm_document;
+        let limit = self.carrack.body_limits.npm_document;
         let bytes = to_bytes(body, limit).await.map_err(|_| {
             NpmError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("package document exceeds {} MiB", limit >> 20))
         })?;
@@ -257,7 +257,7 @@ impl Handler<'_> {
         if doc.get("_attachments").and_then(Value::as_object).is_some_and(|a| !a.is_empty()) {
             return self.publish(name, doc).await;
         }
-        // Gantry documents have neither, so a document carrying them is
+        // Carrack documents have neither, so a document carrying them is
         // `npm star` or another client's owner change.
         if doc.get("users").is_some() {
             return Err(access::stars());
@@ -337,14 +337,14 @@ impl Handler<'_> {
             };
             let audit =
                 self.audit("version.deprecate", &format!("{name}@{}", version.version), json!({ "message": message }));
-            self.gantry.meta.set_version_metadata(&version.id, &metadata, &audit).await?;
+            self.carrack.meta.set_version_metadata(&version.id, &metadata, &audit).await?;
         }
         for (tag, version) in moved {
             self.set_tag(name, tag, version).await?;
         }
         for tag in dropped {
             let audit = self.audit("tag.delete", &format!("{name}:{}", tag.name), json!({ "version": tag.version }));
-            self.gantry.meta.delete_tag(&package.id, &tag.name, &audit).await?;
+            self.carrack.meta.delete_tag(&package.id, &tag.name, &audit).await?;
         }
         Ok(Json(json!({ "ok": true })).into_response())
     }
@@ -355,7 +355,7 @@ impl Handler<'_> {
         self.require(name, Action::Delete)?;
         self.edit(name, rev, async |current| {
             let audit = self.audit("package.delete", name, json!({}));
-            Ok(self.gantry.meta.delete_package(&current.package.id, &audit).await?)
+            Ok(self.carrack.meta.delete_package(&current.package.id, &audit).await?)
         })
         .await?;
         Ok(Json(json!({ "ok": true })).into_response())
@@ -365,10 +365,10 @@ impl Handler<'_> {
     /// tarball.
     pub(crate) async fn unpublish_version(&self, name: &str, package: &Package, version: &Version) -> Result<()> {
         let audit = self.audit("version.delete", &format!("{name}@{}", version.version), json!({}));
-        self.gantry.meta.delete_version(&version.id, &audit).await?;
+        self.carrack.meta.delete_version(&version.id, &audit).await?;
         if let Some(digest) = &version.digest {
             let audit = self.audit("blob.delete", &format!("{name}@{digest}"), json!({ "version": version.version }));
-            self.gantry.meta.unlink_blob(&package.id, digest, &audit).await?;
+            self.carrack.meta.unlink_blob(&package.id, digest, &audit).await?;
         }
         Ok(())
     }

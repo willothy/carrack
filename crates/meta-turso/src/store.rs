@@ -9,8 +9,7 @@ use std::{
 use async_trait::async_trait;
 use std::collections::HashMap;
 
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::{SessionKey, Token},
@@ -32,6 +31,7 @@ use gantry_core::{
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::{Mutex, MutexGuard};
 use turso::{Connection, Row, Value};
 
@@ -366,7 +366,7 @@ pub(crate) async fn apply_migrations(conn: &Connection, upto: i64) -> Result<()>
     let newest = MIGRATIONS.last().map_or(0, |(v, _)| *v);
     if upto != i64::MAX && upto > newest {
         return Err(Error::Database(format!(
-            "the metadata log has schema version {upto}, newer than this Gantry's {newest}; upgrade Gantry"
+            "the metadata log has schema version {upto}, newer than this Carrack's {newest}; upgrade Carrack"
         )));
     }
     conn.execute(
@@ -483,7 +483,7 @@ impl TursoMeta {
 
     /// Opens the database file at `path` with every write transaction written
     /// to `log` before it returns. A missing or empty file is first restored
-    /// from the log. Only one Gantry may write to a log: a second one is
+    /// from the log. Only one Carrack may write to a log: a second one is
     /// fenced at its first write.
     pub async fn open_logged(path: impl AsRef<Path>, log: &BucketLog) -> Result<Self> {
         let path = local_path(path.as_ref())?;
@@ -512,7 +512,7 @@ impl TursoMeta {
         log.snapshot(&self.writer).await
     }
 
-    /// Resolves with the reason once this store is fenced: another Gantry
+    /// Resolves with the reason once this store is fenced: another Carrack
     /// took over its bucket log, and it refuses every write from then on.
     /// The server shuts down on it so its orchestrator restarts it. Never
     /// resolves for a store without a bucket log.
@@ -531,7 +531,7 @@ impl TursoMeta {
     /// Opens the database file at `path` as a replica of a remote database.
     /// An empty or missing file is first filled from the remote. Every write
     /// transaction is pushed before it returns; nothing is pulled after
-    /// startup, so only one Gantry may write to the remote at a time.
+    /// startup, so only one Carrack may write to the remote at a time.
     pub async fn open_synced(path: impl AsRef<Path>, sync: &TursoSync) -> Result<Self> {
         let path = local_path(path.as_ref())?;
         // The sync client uses rustls's process-wide provider, which rustls
@@ -541,7 +541,7 @@ impl TursoMeta {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut builder = turso::sync::Builder::new_remote(&path)
             .with_remote_url(sync.url.clone())
-            .with_client_name("gantry")
+            .with_client_name("carrack")
             .bootstrap_if_empty(true);
         if let Some(token) = sync.auth_token.clone() {
             builder = builder.with_auth_token_fn(move || std::future::ready(Ok(token())));

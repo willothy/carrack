@@ -2,7 +2,7 @@
 
 use std::{str::FromStr, time::Duration};
 
-use gantry_core::{Error, Result};
+use carrack_core::{Error, Result};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -42,6 +42,8 @@ pub async fn connect(options: PgConnectOptions, max_connections: u32) -> Result<
         .await
         .map_err(db_err)?;
     let mut tx = pool.begin().await.map_err(db_err)?;
+    // The lock name is historical (from before the rename to Carrack): keep it, so an old and a new binary
+    // contend for the same lock during a deploy.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || '.gantry_cloud_migrations'))")
         .execute(&mut *tx)
         .await
@@ -94,7 +96,7 @@ pub async fn stored_data_key(pool: &PgPool, name: &str, init: Vec<u8>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use gantry_meta_tests::fixtures::{POSTGRES_URL, Schema};
+    use carrack_meta_tests::fixtures::{POSTGRES_URL, Schema};
 
     use super::*;
 

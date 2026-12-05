@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -110,7 +110,7 @@ struct Email {
 }
 
 /// Redeems the code and reads the account and its primary email.
-async fn verify(cloud: &Cloud, code: &str) -> gantry_core::Result<Verified> {
+async fn verify(cloud: &Cloud, code: &str) -> carrack_core::Result<Verified> {
     let github = cloud.config.github.as_ref().ok_or_else(|| Error::invalid("GitHub is not configured"))?;
     let token_url = github.url.join("login/oauth/access_token").map_err(Error::internal)?;
     let client_secret = github.client_secret.get();
@@ -127,13 +127,13 @@ async fn verify(cloud: &Cloud, code: &str) -> gantry_core::Result<Verified> {
         ])
         .send()
         .await
-        .map_err(|e| Error::upstream(gantry_outbound::describe(e)))?;
-    let body: Value = response.json().await.map_err(|e| Error::upstream(gantry_outbound::describe(e)))?;
+        .map_err(|e| Error::upstream(carrack_outbound::describe(e)))?;
+    let body: Value = response.json().await.map_err(|e| Error::upstream(carrack_outbound::describe(e)))?;
     let Some(access_token) = body["access_token"].as_str() else {
         let reason = body["error_description"].as_str().or(body["error"].as_str()).unwrap_or("no access token");
         return Err(Error::invalid(format!("GitHub refused the sign-in: {reason}")));
     };
-    let get = |path: &str| -> gantry_core::Result<reqwest::RequestBuilder> {
+    let get = |path: &str| -> carrack_core::Result<reqwest::RequestBuilder> {
         let url = github.api_url.join(path).map_err(Error::internal)?;
         Ok(cloud
             .http
@@ -141,24 +141,24 @@ async fn verify(cloud: &Cloud, code: &str) -> gantry_core::Result<Verified> {
             .map_err(Error::upstream)?
             .bearer_auth(access_token)
             .header("accept", "application/vnd.github+json")
-            .header("user-agent", "gantry-cloud"))
+            .header("user-agent", "carrack-cloud"))
     };
     let user: Value = get("user")?
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| Error::upstream(gantry_outbound::describe(e)))?
+        .map_err(|e| Error::upstream(carrack_outbound::describe(e)))?
         .json()
         .await
-        .map_err(|e| Error::upstream(gantry_outbound::describe(e)))?;
+        .map_err(|e| Error::upstream(carrack_outbound::describe(e)))?;
     let emails: Vec<Email> = get("user/emails")?
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| Error::upstream(gantry_outbound::describe(e)))?
+        .map_err(|e| Error::upstream(carrack_outbound::describe(e)))?
         .json()
         .await
-        .map_err(|e| Error::upstream(gantry_outbound::describe(e)))?;
+        .map_err(|e| Error::upstream(carrack_outbound::describe(e)))?;
     let subject = user["id"].as_i64().ok_or_else(|| Error::upstream("GitHub returned no user id"))?.to_string();
     let email = emails
         .into_iter()

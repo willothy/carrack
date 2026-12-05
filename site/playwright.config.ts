@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 
 // Tests the built site through `astro preview` on SITE_PORT (default 5301), or PLAYWRIGHT_BASE_URL when set
-// (for example https://gantry.willothy.dev after a deploy).
+// (for example https://carrack.dev after a deploy).
 const port = process.env.SITE_PORT ?? '5301'
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${port}`
 

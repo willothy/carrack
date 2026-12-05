@@ -4,10 +4,10 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, StatusCode, header};
@@ -26,15 +26,15 @@ fn digest(data: &[u8]) -> String {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Server { base, admin, http: Client::new(), _meta: guard }
 }

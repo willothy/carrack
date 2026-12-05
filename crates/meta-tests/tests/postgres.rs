@@ -1,14 +1,14 @@
 //! The suite on Postgres, plus what only a shared server can show: several
-//! Gantry replicas writing one database at once.
+//! Carrack replicas writing one database at once.
 
-use gantry_core::{
+use carrack_core::{
     audit::{GENESIS_HASH, verify_events},
     meta::MetaStore,
 };
-use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_tests::fixtures::{self, Schema};
+use carrack_meta_postgres::PostgresMeta;
+use carrack_meta_tests::fixtures::{self, Schema};
 
-gantry_meta_tests::suite!(fixtures::postgres);
+carrack_meta_tests::suite!(fixtures::postgres);
 
 /// Two stores on one database stand in for two replicas: appends to one
 /// chain from both still form a single verifiable chain.
@@ -16,7 +16,7 @@ gantry_meta_tests::suite!(fixtures::postgres);
 async fn replicas_share_one_audit_chain() {
     let Some((schema, first)) = fixtures::postgres().await else { return };
     let second = PostgresMeta::connect(&schema.url(), 8).await.unwrap();
-    let org = gantry_core::model::Org {
+    let org = carrack_core::model::Org {
         id: "org".into(),
         slug: "acme".into(),
         name: "Acme".into(),
@@ -31,7 +31,7 @@ async fn replicas_share_one_audit_chain() {
     }
     for meta in replicas {
         let events = meta
-            .list_audit(&gantry_core::audit::AuditQuery {
+            .list_audit(&carrack_core::audit::AuditQuery {
                 org_id: Some("org".into()),
                 limit: 1000,
                 ascending: true,
@@ -56,10 +56,10 @@ async fn replicas_migrate_once() {
     }
 }
 
-fn record(org_id: Option<&str>) -> gantry_core::audit::AuditRecord {
-    gantry_core::audit::AuditRecord {
+fn record(org_id: Option<&str>) -> carrack_core::audit::AuditRecord {
+    carrack_core::audit::AuditRecord {
         org_id: org_id.map(str::to_owned),
-        actor: gantry_core::audit::Actor::system(),
+        actor: carrack_core::audit::Actor::system(),
         action: "audit.record".into(),
         target: "t".into(),
         details: serde_json::json!({}),

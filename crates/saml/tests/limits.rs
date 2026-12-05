@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use carrack_saml::{Expected, MAX_RESPONSE_BYTES, testing::TestIdp, verify_response};
 use chrono::Utc;
-use gantry_saml::{Expected, MAX_RESPONSE_BYTES, testing::TestIdp, verify_response};
 
 /// The most a response at the limits may take to refuse; debug builds are
 /// about ten times slower.
@@ -18,8 +18,8 @@ fn refuse(xml: &str) -> Duration {
     let idp = TestIdp::rsa("https://idp.test");
     let certs = [idp.certificate.clone()];
     let expected = Expected {
-        sp_entity_id: "https://gantry.test/auth/acme/saml/metadata",
-        acs_url: "https://gantry.test/auth/acme/saml/acs",
+        sp_entity_id: "https://carrack.test/auth/acme/saml/metadata",
+        acs_url: "https://carrack.test/auth/acme/saml/acs",
         idp_entity_id: "https://idp.test",
         certificates: &certs,
         request_id: None,

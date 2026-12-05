@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
 # SCIM provisioning end to end, with the real docker, npm, and cargo clients, in both deployment shapes:
 #
-# 1. Full self-host: a Gantry with its own SSO (Dex in Docker). A SCIM client (curl, sending Okta's payloads from
+# 1. Full self-host: a Carrack with its own SSO (Dex in Docker). A SCIM client (curl, sending Okta's payloads from
 #    crates/server/tests/fixtures/scim) provisions ada@example.com and a group; ada's first sign-in through Dex
 #    claims the pending user. With a personal token she pulls an image, installs an npm package, and fetches a
 #    crate. SCIM deactivates her, and the very next docker pull, npm install, and cargo fetch with that token fail.
 #    Reactivating does not bring the token back.
-# 2. Cloud mode: gantry-cloud on Postgres and the hosted server (GANTRY_CLOUD_PRIMARY). The SCIM client talks to
+# 2. Cloud mode: carrack-cloud on Postgres and the hosted server (CARRACK_CLOUD_PRIMARY). The SCIM client talks to
 #    the cloud's endpoint, which relays to the server. ada signs in to the cloud with an email link, which claims
 #    the pending user; the same pull, install, fetch, and deactivation follow.
 #
-# Needs docker, jq, node/npm, cargo, openssl, and built binaries (cargo build -p gantry-server -p gantry-cloud).
-# Ports: Dex 5234, self-hosted gantry 5235, Postgres 5236, gantry-cloud 5237, hosted server 5238.
+# Needs docker, jq, node/npm, cargo, openssl, and built binaries (cargo build -p carrack-server -p carrack-cloud).
+# Ports: Dex 5234, self-hosted carrack 5235, Postgres 5236, carrack-cloud 5237, hosted server 5238.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-cloud_bin=${GANTRY_CLOUD_BIN:-$root/target/debug/gantry-cloud}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
+cloud_bin=${CARRACK_CLOUD_BIN:-$root/target/debug/carrack-cloud}
 dex_port=${DEX_PORT:-5234}
 self_port=${SELF_PORT:-5235}
 pg_port=${PG_PORT:-5236}
 cloud_port=${CLOUD_PORT:-5237}
 hosted_port=${HOSTED_PORT:-5238}
-dex=${DEX_CONTAINER:-gantry-scim-e2e-dex-$$}
-pg=${PG_CONTAINER:-gantry-scim-e2e-pg-$$}
+dex=${DEX_CONTAINER:-carrack-scim-e2e-dex-$$}
+pg=${PG_CONTAINER:-carrack-scim-e2e-pg-$$}
 dex_image=${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}
 fixtures="$root/crates/server/tests/fixtures/scim/okta"
 work=$(mktemp -d)
@@ -170,7 +170,7 @@ deactivate_and_check() {
 #
 # 1. Full self-host
 #
-step "self-host: start Dex at $issuer and Gantry at localhost:$self_port"
+step "self-host: start Dex at $issuer and Carrack at localhost:$self_port"
 self="http://localhost:$self_port"
 cat >"$work/dex.yaml" <<EOF
 issuer: $issuer
@@ -187,24 +187,24 @@ staticPasswords:
     username: ada
     userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
 staticClients:
-  - id: gantry
-    name: Gantry
-    secret: gantry-client-secret
+  - id: carrack
+    name: Carrack
+    secret: carrack-client-secret
     redirectURIs: ["$self/auth/callback"]
 EOF
 docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$work/dex.yaml:/etc/dex/config.yaml:ro" \
   "$dex_image" dex serve /etc/dex/config.yaml >/dev/null
 wait_for "$issuer/.well-known/openid-configuration"
-self_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/self" GANTRY_LISTEN="127.0.0.1:$self_port" GANTRY_PUBLIC_URL="$self" \
-  GANTRY_BOOTSTRAP_TOKEN="$self_admin" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
-  "$gantry" >"$work/self.log" 2>&1 &
+self_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/self" CARRACK_LISTEN="127.0.0.1:$self_port" CARRACK_PUBLIC_URL="$self" \
+  CARRACK_BOOTSTRAP_TOKEN="$self_admin" CARRACK_DEFAULT_ORG=acme CARRACK_DASHBOARD_ORIGINS="$dashboard" \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  "$carrack" >"$work/self.log" 2>&1 &
 self_pid=$!
 pids+=($self_pid)
 wait_for "$self/healthz"
 api "$self" "$self_admin" PUT /orgs/acme/sso \
-  "{\"issuer\":\"$issuer\",\"client_id\":\"gantry\",\"client_secret\":\"gantry-client-secret\"}" >/dev/null
+  "{\"issuer\":\"$issuer\",\"client_id\":\"carrack\",\"client_secret\":\"carrack-client-secret\"}" >/dev/null
 
 step "self-host: publish an image, an npm package, and a crate"
 seed "$self" "$self_port" "$self_admin"
@@ -233,28 +233,28 @@ test "$(curl -s -o /dev/null -w '%{http_code}' "$self/api/v1/me" -H "Authorizati
 #
 # 2. Cloud mode
 #
-step "cloud: start Postgres on $pg_port, gantry-cloud on $cloud_port, and the hosted server on $hosted_port"
+step "cloud: start Postgres on $pg_port, carrack-cloud on $cloud_port, and the hosted server on $hosted_port"
 cloud="http://localhost:$cloud_port"
 hosted="http://localhost:$hosted_port"
-docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=gantry -e POSTGRES_PASSWORD=gantry \
+docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=carrack -e POSTGRES_PASSWORD=carrack \
   -e POSTGRES_DB=cloud postgres:17 >/dev/null
-for _ in $(seq 100); do docker exec "$pg" pg_isready -U gantry -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
+for _ in $(seq 100); do docker exec "$pg" pg_isready -U carrack -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
 sleep 1
 client_secret=$(openssl rand -hex 24)
-GANTRY_CLOUD_LISTEN="127.0.0.1:$cloud_port" GANTRY_CLOUD_PUBLIC_URL="$cloud" \
-  GANTRY_CLOUD_DATABASE_URL="postgres://gantry:gantry@127.0.0.1:$pg_port/cloud" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_DEV=true \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 \
-  GANTRY_CLOUD_PRIMARY_API_URL="$hosted" GANTRY_CLOUD_PRIMARY_CLIENT_ID=gantry-hosted \
-  GANTRY_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$work/cloud.log" 2>&1 &
+CARRACK_CLOUD_LISTEN="127.0.0.1:$cloud_port" CARRACK_CLOUD_PUBLIC_URL="$cloud" \
+  CARRACK_CLOUD_DATABASE_URL="postgres://carrack:carrack@127.0.0.1:$pg_port/cloud" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_DEV=true \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 \
+  CARRACK_CLOUD_PRIMARY_API_URL="$hosted" CARRACK_CLOUD_PRIMARY_CLIENT_ID=carrack-hosted \
+  CARRACK_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$work/cloud.log" 2>&1 &
 pids+=($!)
 wait_for "$cloud/healthz"
-hosted_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/hosted" GANTRY_LISTEN="127.0.0.1:$hosted_port" GANTRY_PUBLIC_URL="$hosted" \
-  GANTRY_BOOTSTRAP_TOKEN="$hosted_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" GANTRY_CLOUD_PRIMARY=true \
-  GANTRY_CLOUD_CLIENT_ID=gantry-hosted GANTRY_CLOUD_CLIENT_SECRET="$client_secret" \
-  "$gantry" >"$work/hosted.log" 2>&1 &
+hosted_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/hosted" CARRACK_LISTEN="127.0.0.1:$hosted_port" CARRACK_PUBLIC_URL="$hosted" \
+  CARRACK_BOOTSTRAP_TOKEN="$hosted_admin" CARRACK_DASHBOARD_ORIGINS="$dashboard" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_URL="$cloud" CARRACK_CLOUD_PRIMARY=true \
+  CARRACK_CLOUD_CLIENT_ID=carrack-hosted CARRACK_CLOUD_CLIENT_SECRET="$client_secret" \
+  "$carrack" >"$work/hosted.log" 2>&1 &
 pids+=($!)
 wait_for "$hosted/healthz"
 api "$hosted" "$hosted_admin" POST /orgs '{"slug":"acme"}' >/dev/null
@@ -265,9 +265,9 @@ seed "$hosted" "$hosted_port" "$hosted_admin"
 step "cloud: provision ada through the cloud's SCIM endpoint"
 hosted_scim=$(api "$hosted" "$hosted_admin" POST /orgs/acme/scim/token | jq -r .secret)
 cloud_endpoint=$(api "$hosted" "$hosted_admin" GET /orgs/acme/scim | jq -r .endpoint_url)
-[ "$cloud_endpoint" = "$cloud/scim/v2/gantry-hosted/acme" ] || fail "endpoint $cloud_endpoint"
+[ "$cloud_endpoint" = "$cloud/scim/v2/carrack-hosted/acme" ] || fail "endpoint $cloud_endpoint"
 hosted_id=$(provision "$cloud_endpoint" "$hosted_scim" "$hosted" "$hosted_admin")
-test "$(docker exec "$pg" psql -U gantry -d cloud -tAc "SELECT count(*) FROM users WHERE email = 'ada@example.com'")" = 0 \
+test "$(docker exec "$pg" psql -U carrack -d cloud -tAc "SELECT count(*) FROM users WHERE email = 'ada@example.com'")" = 0 \
   || fail "SCIM created a cloud account"
 
 step "cloud: ada signs in to the cloud with an email link, claiming the pending user"

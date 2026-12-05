@@ -20,7 +20,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -155,7 +155,7 @@ document.getElementById('passkey-form').addEventListener('submit', async (event)
 
 /// Whether `session` may change the account's sign-in: the account has no
 /// two-factor authentication, or the session confirmed a factor lately.
-async fn confirmed(cloud: &Cloud, session: &Session) -> gantry_core::Result<bool> {
+async fn confirmed(cloud: &Cloud, session: &Session) -> carrack_core::Result<bool> {
     let mut conn = cloud.db.acquire().await.map_err(db_err)?;
     Ok(!two_factor::enabled(&mut conn, &session.user.id).await?
         || two_factor::stepped_up(&mut conn, &session.id).await?.is_some())
@@ -283,7 +283,7 @@ async fn verify_code(
     Form(form): Form<VerifyForm>,
 ) -> Response {
     if !accounts::same_site(&cloud, &headers) {
-        return pages::error(StatusCode::FORBIDDEN, "Confirm on the Gantry Cloud page.");
+        return pages::error(StatusCode::FORBIDDEN, "Confirm on the Carrack Cloud page.");
     }
     let session = match signed_in(&cloud, &headers, &uri).await {
         Ok(session) => session,

@@ -6,7 +6,7 @@
 //! their digest is verified.
 //!
 //! With a [`Presigner`], downloads can be redirected to short-lived presigned
-//! URLs so clients fetch blob content from the bucket instead of through Gantry.
+//! URLs so clients fetch blob content from the bucket instead of through Carrack.
 
 use std::{collections::HashMap, fmt::Display, ops::Range, sync::Arc, sync::Mutex, time::Duration};
 
@@ -27,7 +27,7 @@ use crate::{
 const PART_SIZE: usize = 8 * 1024 * 1024;
 const MAX_SERVER_SIDE_COPY: u64 = 5 * 1024 * 1024 * 1024;
 
-/// An object store and the key prefix Gantry owns inside it.
+/// An object store and the key prefix Carrack owns inside it.
 #[derive(Clone, Debug)]
 pub struct Bucket {
     pub store: Arc<dyn ObjectStore>,

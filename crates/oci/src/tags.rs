@@ -14,7 +14,7 @@ impl Handler<'_> {
         let limit = self.query.get("n").and_then(|n| n.parse::<usize>().ok()).unwrap_or(1000).min(10_000);
         let last = self.query.get("last").map(String::as_str);
         let mut tags =
-            if limit == 0 { Vec::new() } else { self.gantry.meta.list_tags(&package.id, last, limit + 1).await? };
+            if limit == 0 { Vec::new() } else { self.carrack.meta.list_tags(&package.id, last, limit + 1).await? };
         let more = tags.len() > limit;
         tags.truncate(limit);
         let names: Vec<&str> = tags.iter().map(|t| t.name.as_str()).collect();

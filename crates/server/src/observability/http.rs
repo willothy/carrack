@@ -16,7 +16,7 @@ use axum::{
     response::Response,
 };
 use bytes::Bytes;
-use gantry_core::{format::MatchedRoute, upstream::CACHE_HEADER};
+use carrack_core::{format::MatchedRoute, upstream::CACHE_HEADER};
 use http_body::{Frame, SizeHint};
 use opentelemetry::trace::TraceContextExt;
 use pin_project_lite::pin_project;
@@ -31,11 +31,11 @@ pub fn in_flight() -> usize {
     IN_FLIGHT.load(Ordering::Relaxed)
 }
 
-/// Counts each request in `gantry_http_requests_total` and its time to
-/// response headers in `gantry_http_request_duration_seconds`, labeled by
+/// Counts each request in `carrack_http_requests_total` and its time to
+/// response headers in `carrack_http_request_duration_seconds`, labeled by
 /// format, route template, method, and status; body bytes in
-/// `gantry_http_request_bytes_total` and `gantry_http_response_bytes_total`
-/// by format; and proxied responses in `gantry_proxy_cache_total` by format
+/// `carrack_http_request_bytes_total` and `carrack_http_response_bytes_total`
+/// by format; and proxied responses in `carrack_proxy_cache_total` by format
 /// and cache result. Labels never carry names, digests, or tokens: a route
 /// is its template, and a path no route matched is `unmatched`.
 pub async fn track(request: Request, next: Next) -> Response {
@@ -54,7 +54,7 @@ pub async fn track(request: Request, next: Next) -> Response {
     let matched = request.extensions().get::<MatchedPath>().map(|path| path.as_str().to_owned());
     let request = request.map(|body| Body::new(Counted::new(body, format, Direction::In)));
     IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
-    metrics::gauge!("gantry_http_requests_in_flight", "format" => format).increment(1);
+    metrics::gauge!("carrack_http_requests_in_flight", "format" => format).increment(1);
     let response = next.run(request).await;
     let route = match response.extensions().get::<MatchedRoute>() {
         Some(MatchedRoute(template)) => (*template).to_owned(),
@@ -68,12 +68,12 @@ pub async fn track(request: Request, next: Next) -> Response {
     span.context().span().update_name(format!("{method} {route}"));
     span.record("http.response.status_code", response.status().as_u16());
     metrics::counter!(
-        "gantry_http_requests_total",
+        "carrack_http_requests_total",
         "format" => format, "route" => route.clone(), "method" => method, "status" => status.clone()
     )
     .increment(1);
     metrics::histogram!(
-        "gantry_http_request_duration_seconds",
+        "carrack_http_request_duration_seconds",
         "format" => format, "route" => route, "method" => method, "status" => status
     )
     .record(started.elapsed().as_secs_f64());
@@ -85,7 +85,7 @@ pub async fn track(request: Request, next: Next) -> Response {
             b"stale" => "stale",
             _ => "other",
         };
-        metrics::counter!("gantry_proxy_cache_total", "format" => format, "result" => result).increment(1);
+        metrics::counter!("carrack_proxy_cache_total", "format" => format, "result" => result).increment(1);
     }
     response.map(|body| Body::new(Counted::new(body, format, Direction::Out)))
 }
@@ -112,12 +112,12 @@ pin_project! {
             let (format, bytes) = (this.format, this.bytes);
             match this.direction {
                 Direction::In if bytes > 0 => {
-                    metrics::counter!("gantry_http_request_bytes_total", "format" => format).increment(bytes);
+                    metrics::counter!("carrack_http_request_bytes_total", "format" => format).increment(bytes);
                 }
                 Direction::In => {}
                 Direction::Out => {
-                    metrics::counter!("gantry_http_response_bytes_total", "format" => format).increment(bytes);
-                    metrics::gauge!("gantry_http_requests_in_flight", "format" => format).decrement(1);
+                    metrics::counter!("carrack_http_response_bytes_total", "format" => format).increment(bytes);
+                    metrics::gauge!("carrack_http_requests_in_flight", "format" => format).decrement(1);
                     IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
                 }
             }

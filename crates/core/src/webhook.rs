@@ -44,7 +44,7 @@ pub const EVENT_TYPES: &[&str] = &[
 pub const PING: &str = "ping";
 
 /// Prefix of signing secrets.
-pub const SECRET_PREFIX: &str = "gtw_";
+pub const SECRET_PREFIX: &str = "ckw_";
 
 /// Longest response body kept in the delivery log.
 pub const RESPONSE_SNIPPET: usize = 1024;
@@ -189,14 +189,14 @@ pub fn ping_payload(event_id: &str, at: DateTime<Utc>, org_slug: &str, webhook: 
     .to_string()
 }
 
-/// A new signing secret: `gtw_` and 40 random alphanumerics. The HMAC key
+/// A new signing secret: `ckw_` and 40 random alphanumerics. The HMAC key
 /// is the whole string.
 pub fn generate_secret() -> String {
     let random: String = rand::rng().sample_iter(Alphanumeric).take(40).map(char::from).collect();
     format!("{SECRET_PREFIX}{random}")
 }
 
-/// The `Gantry-Signature` header: `t=<unix seconds>`, then `v1=<hex
+/// The `Carrack-Signature` header: `t=<unix seconds>`, then `v1=<hex
 /// HMAC-SHA256 of "<t>.<body>">` for each secret (the current one first, then
 /// one a rotation replaced while it still signs).
 pub fn signature(secrets: &[&str], timestamp: i64, body: &[u8]) -> String {
@@ -212,7 +212,7 @@ pub fn signature(secrets: &[&str], timestamp: i64, body: &[u8]) -> String {
     header
 }
 
-/// Checks a `Gantry-Signature` header the way a receiver should: some `v1`
+/// Checks a `Carrack-Signature` header the way a receiver should: some `v1`
 /// matches `secret` and `t` is within `tolerance` seconds of `now`.
 pub fn verify_signature(header: &str, secret: &str, body: &[u8], now: i64, tolerance: i64) -> bool {
     let mut timestamp = None;

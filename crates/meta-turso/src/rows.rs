@@ -1,5 +1,4 @@
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error, Result,
     audit::{Actor, AuditEvent, AuditExportCursor},
     auth::Token,
@@ -15,6 +14,7 @@ use gantry_core::{
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use turso::{Row, Value};
 
 pub fn db_err(err: turso::Error) -> Error {
@@ -321,7 +321,7 @@ pub fn team(row: &Row) -> Result<Team> {
 }
 
 /// `TEAM_COLS` followed by the membership's source.
-pub fn user_team(row: &Row) -> Result<(Team, gantry_core::identity::TeamSource)> {
+pub fn user_team(row: &Row) -> Result<(Team, carrack_core::identity::TeamSource)> {
     Ok((team(row)?, text(row, 8)?.parse()?))
 }
 

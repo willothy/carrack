@@ -9,7 +9,7 @@ import { Centered } from './__root'
 
 type Search = { code?: string; state?: string; error?: string; error_description?: string }
 
-/** Gantry Cloud's own code flow returns here with a code for a cloud API token (hosted sign-in and the Self-host area). */
+/** Carrack Cloud's own code flow returns here with a code for a cloud API token (hosted sign-in and the Self-host area). */
 export const Route = createFileRoute('/cloud/callback')({
   ssr: false,
   validateSearch: (search: Record<string, unknown>): Search => {
@@ -32,9 +32,9 @@ function Callback() {
     const pending = takePendingCloudConnect(search.state)
     // The hosted sign-in and the Self-host area both run this flow; a failure goes back to where it started.
     const retry = pending?.returnTo.startsWith('/sign-in') ? '/sign-in' : '/self-host'
-    if (search.error) return setError({ message: signInErrors[search.error] ?? 'Gantry Cloud did not sign you in.', detail: search.error_description, retry })
+    if (search.error) return setError({ message: signInErrors[search.error] ?? 'Carrack Cloud did not sign you in.', detail: search.error_description, retry })
     if (!cloud || !pending || pending.cloudUrl !== cloud.url) return setError({ message: 'This sign-in link is stale or was started in another tab.', retry })
-    if (!search.code) return setError({ message: 'Gantry Cloud did not return a sign-in code.', retry })
+    if (!search.code) return setError({ message: 'Carrack Cloud did not return a sign-in code.', retry })
     exchangeCloudCode(cloud.url, search.code, pending.verifier)
       .then((token) => {
         saveCloudToken(cloud.url, token)
@@ -45,7 +45,7 @@ function Callback() {
 
   if (error) {
     return (
-      <Centered title="Could not connect to Gantry Cloud">
+      <Centered title="Could not connect to Carrack Cloud">
         <p className="text-sm text-muted-foreground">{error.message}</p>
         {error.detail && <p className="font-mono text-xs text-muted-foreground">{error.detail}</p>}
         <Link to={error.retry} className="text-sm font-medium text-primary-text hover:underline">
@@ -55,7 +55,7 @@ function Callback() {
     )
   }
   return (
-    <Centered title="Connecting to Gantry Cloud">
+    <Centered title="Connecting to Carrack Cloud">
       <Spinner className="text-muted-foreground" />
     </Centered>
   )

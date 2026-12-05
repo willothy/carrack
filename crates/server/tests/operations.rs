@@ -17,21 +17,21 @@ use std::{
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use futures::stream::BoxStream;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     client_ip::ClientIp,
     limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_server::{
+use carrack_server::{
     Settings,
     health::Draining,
     limits::Limits,
     observability::{InstrumentedMeta, InstrumentedStore},
 };
+use futures::stream::BoxStream;
 use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
     PutOptions, PutPayload, PutResult, memory::InMemory, path::Path,
@@ -123,27 +123,27 @@ struct Options {
 }
 
 async fn start(options: Options) -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     start_with(options, guard, meta).await
 }
 
 async fn start_with(options: Options, guard: Box<dyn std::any::Any + Send + Sync>, meta: Arc<dyn MetaStore>) -> Server {
-    gantry_server::observability::install();
+    carrack_server::observability::install();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let bucket = Arc::new(Flaky::default());
     let blobs = BlobStore::new(Bucket::new(Arc::new(InstrumentedStore::new(bucket.clone())), ""));
     let meta = Arc::new(InstrumentedMeta::new(meta, "test"));
-    let gantry = Gantry::new(meta, blobs, config).await.unwrap();
-    let gantry = gantry.with_limits(options.body_limits, UploadSlots::new(options.upload_concurrency));
-    let gantry = Arc::new(gantry.with_client_ip(options.client_ip));
-    gantry_server::health::mark(gantry.blobs.bucket()).await.unwrap();
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let carrack = Carrack::new(meta, blobs, config).await.unwrap();
+    let carrack = carrack.with_limits(options.body_limits, UploadSlots::new(options.upload_concurrency));
+    let carrack = Arc::new(carrack.with_client_ip(options.client_ip));
+    carrack_server::health::mark(carrack.blobs.bucket()).await.unwrap();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
     let draining = Draining::default();
     let settings = Settings { limits: options.limits, draining: draining.clone(), ..Default::default() };
-    let app = gantry_server::app_with(gantry, settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack, settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let server = Server { base, admin, http: Client::new(), bucket, draining, _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
@@ -267,24 +267,24 @@ async fn metrics_name_routes_and_never_packages_digests_or_tokens() {
     let unknown = server.http.get(format!("{}/no/such/path-with-a-name", server.base)).send().await.unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 
-    let text = gantry_server::observability::install().render();
+    let text = carrack_server::observability::install().render();
     for expected in [
-        r#"gantry_http_requests_total{format="oci",route="/v2/{name}/manifests/{reference}",method="PUT",status="201"}"#,
-        r#"gantry_http_requests_total{format="oci",route="/v2/{name}/blobs/{digest}",method="GET",status="200"}"#,
-        r#"gantry_http_requests_total{format="oci",route="/v2/{name}/blobs/uploads/",method="POST",status="201"}"#,
-        r#"gantry_http_requests_total{format="npm",route="/npm/{org}/{registry}/{package}",method="PUT",status="201"}"#,
-        r#"gantry_http_requests_total{format="api",route="/api/v1/orgs/{org}/tokens",method="POST",status="201"}"#,
-        r#"gantry_http_requests_total{format="other",route="unmatched",method="GET",status="404"}"#,
-        r#"gantry_http_request_duration_seconds_bucket{format="oci",route="/v2/{name}/blobs/uploads/",method="POST",status="201",le="0.005"}"#,
-        r#"gantry_http_request_bytes_total{format="npm"}"#,
-        r#"gantry_http_response_bytes_total{format="oci"}"#,
-        r#"gantry_http_requests_in_flight{format="oci"}"#,
-        r#"gantry_uploads_in_flight{format="oci"}"#,
-        r#"gantry_uploads_in_flight{format="npm"}"#,
-        r#"gantry_meta_query_duration_seconds_count{backend="test",op="publish",outcome="ok"}"#,
-        r#"gantry_storage_operation_duration_seconds_count{op="put",outcome="ok"}"#,
-        r#"gantry_storage_operation_duration_seconds_count{op="get",outcome="ok"}"#,
-        "gantry_build_info{version=",
+        r#"carrack_http_requests_total{format="oci",route="/v2/{name}/manifests/{reference}",method="PUT",status="201"}"#,
+        r#"carrack_http_requests_total{format="oci",route="/v2/{name}/blobs/{digest}",method="GET",status="200"}"#,
+        r#"carrack_http_requests_total{format="oci",route="/v2/{name}/blobs/uploads/",method="POST",status="201"}"#,
+        r#"carrack_http_requests_total{format="npm",route="/npm/{org}/{registry}/{package}",method="PUT",status="201"}"#,
+        r#"carrack_http_requests_total{format="api",route="/api/v1/orgs/{org}/tokens",method="POST",status="201"}"#,
+        r#"carrack_http_requests_total{format="other",route="unmatched",method="GET",status="404"}"#,
+        r#"carrack_http_request_duration_seconds_bucket{format="oci",route="/v2/{name}/blobs/uploads/",method="POST",status="201",le="0.005"}"#,
+        r#"carrack_http_request_bytes_total{format="npm"}"#,
+        r#"carrack_http_response_bytes_total{format="oci"}"#,
+        r#"carrack_http_requests_in_flight{format="oci"}"#,
+        r#"carrack_uploads_in_flight{format="oci"}"#,
+        r#"carrack_uploads_in_flight{format="npm"}"#,
+        r#"carrack_meta_query_duration_seconds_count{backend="test",op="publish",outcome="ok"}"#,
+        r#"carrack_storage_operation_duration_seconds_count{op="put",outcome="ok"}"#,
+        r#"carrack_storage_operation_duration_seconds_count{op="get",outcome="ok"}"#,
+        "carrack_build_info{version=",
     ] {
         assert!(text.contains(expected), "no {expected} in\n{text}");
     }
@@ -292,7 +292,7 @@ async fn metrics_name_routes_and_never_packages_digests_or_tokens() {
     let forbidden = ["zebra", "quokka", "acme", "containers", "no/such", &digest(layer)[7..], &digest(config)[7..]];
     for line in text.lines().filter(|line| !line.starts_with('#') && !line.is_empty()) {
         let (name, labels) = series(line);
-        assert!(name.starts_with("gantry_"), "{line}");
+        assert!(name.starts_with("carrack_"), "{line}");
         for (key, value) in labels {
             assert!(LABELS.contains(&key), "label {key} is not one of the allowed labels: {line}");
             for needle in forbidden.iter().chain(&secrets) {
@@ -332,7 +332,7 @@ async fn readyz_fails_while_the_bucket_is_down_and_while_draining() {
 /// scripts/operations-e2e.sh stops a real Postgres.
 #[tokio::test]
 async fn readyz_fails_when_postgres_fails() {
-    let Some((schema, meta)) = gantry_meta_tests::fixtures::postgres().await else { return };
+    let Some((schema, meta)) = carrack_meta_tests::fixtures::postgres().await else { return };
     let server = start_with(Options::default(), Box::new(()), Arc::new(meta)).await;
     assert_eq!(server.readyz().await.0, StatusCode::OK);
     drop(schema);
@@ -377,11 +377,11 @@ async fn failed_authentication_is_rate_limited_in_each_format() {
         let anonymous = server.http.get(&url).send().await.unwrap();
         assert_ne!(anonymous.status(), StatusCode::TOO_MANY_REQUESTS, "{path}");
     }
-    let text = gantry_server::observability::install().render();
+    let text = carrack_server::observability::install().render();
     for format in ["oci", "npm", "cargo", "api"] {
-        let series = format!(r#"gantry_rate_limited_total{{format="{format}",limit="auth_failures"}}"#);
+        let series = format!(r#"carrack_rate_limited_total{{format="{format}",limit="auth_failures"}}"#);
         assert!(text.contains(&series), "no {series}");
-        assert!(text.contains(&format!(r#"gantry_auth_failures_total{{format="{format}"}}"#)));
+        assert!(text.contains(&format!(r#"carrack_auth_failures_total{{format="{format}"}}"#)));
     }
 }
 
@@ -435,7 +435,7 @@ async fn the_management_api_is_rate_limited_per_token() {
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(limited.headers().contains_key(header::RETRY_AFTER));
     assert_eq!(limited.json::<Value>().await.unwrap()["error"]["code"], "rate_limited");
-    let other = gantry_core::auth::generate_token().2;
+    let other = carrack_core::auth::generate_token().2;
     assert_eq!(get(&other).await.unwrap().status(), StatusCode::UNAUTHORIZED, "another credential has its own bucket");
     let registry = server.http.get(format!("{}/v2/", server.base)).bearer_auth(&server.admin).send().await.unwrap();
     assert_ne!(registry.status(), StatusCode::TOO_MANY_REQUESTS, "the formats are not API requests");
@@ -511,8 +511,8 @@ async fn uploads_beyond_the_concurrency_limit_get_503() {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers()[header::RETRY_AFTER], "1");
     assert_eq!(refused.json::<Value>().await.unwrap()["errors"][0]["code"], "UNAVAILABLE");
-    let text = gantry_server::observability::install().render();
-    assert!(text.contains(r#"gantry_uploads_refused_total{format="oci"}"#), "{text}");
+    let text = carrack_server::observability::install().render();
+    assert!(text.contains(r#"carrack_uploads_refused_total{format="oci"}"#), "{text}");
 
     chunks.send(Ok(Bytes::from_static(b" and the rest"))).await.unwrap();
     drop(chunks);

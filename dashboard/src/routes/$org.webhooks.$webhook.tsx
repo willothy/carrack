@@ -22,7 +22,7 @@ import { formatDateTime } from '@/lib/format'
 import { queries } from '@/lib/queries'
 
 export const Route = createFileRoute('/$org/webhooks/$webhook')({
-  head: () => ({ meta: [{ title: 'Webhook · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Webhook · Carrack' }] }),
   component: WebhookPage,
 })
 
@@ -61,7 +61,7 @@ function WebhookPage() {
         <div role="alert" className="mb-6 flex gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm">
           <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-destructive" />
           <div className="flex flex-col gap-0.5">
-            <span className="font-medium">Gantry turned this webhook off after {hook.failures} failed deliveries in a row.</span>
+            <span className="font-medium">Carrack turned this webhook off after {hook.failures} failed deliveries in a row.</span>
             <span className="text-muted-foreground">
               {hook.failing_since && <>The endpoint has failed since {formatDateTime(hook.failing_since)}. </>}
               Fix it, send a test, then enable the webhook: deliveries still inside their retry window go out again.
@@ -193,7 +193,7 @@ function Actions({ webhook }: { webhook: Webhook }) {
         open={dialog === 'delete'}
         onOpenChange={(open) => setDialog(open ? 'delete' : null)}
         title="Delete this webhook?"
-        description="Gantry stops sending to it at once and drops its pending deliveries and its delivery log."
+        description="Carrack stops sending to it at once and drops its pending deliveries and its delivery log."
         confirm="Delete webhook"
         pending={remove.isPending}
         error={remove.error}
@@ -226,7 +226,7 @@ function RotateSecret({ webhook, onDone }: { webhook: Webhook; onDone: () => voi
     <>
       <DialogHeader>
         <DialogTitle>Rotate the signing secret?</DialogTitle>
-        <DialogDescription>Gantry makes a new secret and shows it once.</DialogDescription>
+        <DialogDescription>Carrack makes a new secret and shows it once.</DialogDescription>
       </DialogHeader>
       <Field orientation="horizontal">
         <Checkbox id={id} checked={overlap} onCheckedChange={setOverlap} />

@@ -47,7 +47,7 @@ fn error(status: StatusCode, detail: &str) -> Response {
 
 /// The registered server behind a client id: the hosted server, or a linked
 /// tenant's.
-async fn server_url(cloud: &Cloud, client: &str) -> Result<Option<String>, gantry_core::Error> {
+async fn server_url(cloud: &Cloud, client: &str) -> Result<Option<String>, carrack_core::Error> {
     if let Some(primary) = cloud.config.primary_server.as_ref().filter(|p| p.client_id == client) {
         return Ok(Some(primary.api_url.as_str().trim_end_matches('/').to_owned()));
     }
@@ -130,7 +130,7 @@ async fn forward(
     let answer = match request.send().await {
         Ok(answer) => answer,
         Err(err) => {
-            tracing::warn!(client, error = gantry_outbound::describe(err), "relaying SCIM failed");
+            tracing::warn!(client, error = carrack_outbound::describe(err), "relaying SCIM failed");
             return error(StatusCode::BAD_GATEWAY, "the server did not answer");
         }
     };
@@ -144,7 +144,7 @@ async fn forward(
     match answer.bytes().await {
         Ok(bytes) => (status, kept, bytes).into_response(),
         Err(err) => {
-            tracing::warn!(client, error = gantry_outbound::describe(err), "reading a relayed SCIM answer failed");
+            tracing::warn!(client, error = carrack_outbound::describe(err), "reading a relayed SCIM answer failed");
             error(StatusCode::BAD_GATEWAY, "the server's answer was cut off")
         }
     }

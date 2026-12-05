@@ -8,7 +8,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * Gantry's theme for shadcn/ui: cool neutrals, one blue for primary actions and focus, and status colors that stay
+ * Carrack's theme for shadcn/ui: cool neutrals, one blue for primary actions and focus, and status colors that stay
  * quiet until they matter. Components read only these variables.
  */
 :root {

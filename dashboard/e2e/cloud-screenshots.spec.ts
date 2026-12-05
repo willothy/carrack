@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { cloudSignIn, hosted, linked, startLinkedServer } from './support'
 
-/** Captures the Gantry Cloud screens in both themes into SCREENSHOTS_DIR, against a fresh scripts/dev-cloud.sh. */
+/** Captures the Carrack Cloud screens in both themes into SCREENSHOTS_DIR, against a fresh scripts/dev-cloud.sh. */
 const dir = process.env.SCREENSHOTS_DIR
 test.skip(!dir, 'set SCREENSHOTS_DIR to capture screenshots')
 test.describe.configure({ mode: 'serial' })
@@ -64,7 +64,7 @@ for (const theme of ['light', 'dark'] as const) {
     await shot('07-auto-join-domains')
 
     await page.goto(`${hosted}/self-host`)
-    await expect(page.getByRole('heading', { name: 'Self-host Gantry' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Self-host Carrack' })).toBeVisible()
     await page.getByRole('button', { name: 'Register a server' }).first().click()
     await page.getByLabel('Name', { exact: true }).fill(`Pied Piper ${suffix.toUpperCase()}`)
     await shot('08-register-server')
@@ -75,7 +75,7 @@ for (const theme of ['light', 'dark'] as const) {
     await shot('09-server-pending')
 
     const token = await page.getByTestId('registration-token').inputValue()
-    const key = (await page.locator('pre').filter({ hasText: 'docker run' }).textContent())!.match(/GANTRY_ENCRYPTION_KEY=(\S+)/)![1]!
+    const key = (await page.locator('pre').filter({ hasText: 'docker run' }).textContent())!.match(/CARRACK_ENCRYPTION_KEY=(\S+)/)![1]!
     const server = startLinkedServer(token, key)
     try {
       await expect(page.locator('[data-state="active"]')).toBeVisible({ timeout: 30_000 })

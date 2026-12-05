@@ -1,4 +1,4 @@
-//! What pull-through caches parse from their upstream, which is outside Gantry's control: OCI manifests and
+//! What pull-through caches parse from their upstream, which is outside Carrack's control: OCI manifests and
 //! indexes (and the bearer challenge a registry answers with), npm packuments and search answers, and cargo's
 //! `config.json` and sparse index files, followed by the tarball or `.crate` they lead to, which must verify
 //! against what the document declared.
@@ -12,7 +12,7 @@ use axum::{
     body::Body,
     http::{Method, StatusCode, header},
 };
-use gantry_fuzz::{harness, sha256};
+use carrack_fuzz::{harness, sha256};
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 

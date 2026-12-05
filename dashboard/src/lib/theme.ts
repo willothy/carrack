@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
-const key = 'gantry.theme'
+const key = 'carrack.theme'
 
 /** Runs before first paint (from the root document) so the page never flashes the wrong theme. */
 export const themeScript = `(function(){try{var p=localStorage.getItem('${key}');var d=p==='dark'||(p!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d)}catch(e){}})()`

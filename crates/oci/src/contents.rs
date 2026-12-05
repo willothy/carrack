@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use gantry_core::{
-    Digest, Error, Gantry, Result,
+use carrack_core::{
+    Carrack, Digest, Error, Result,
     model::{Package, Version, total_sizes},
 };
 use serde::Serialize;
@@ -58,14 +58,14 @@ fn text(descriptor: &Value, key: &str) -> Option<String> {
 }
 
 /// Reads `version`'s manifest from the bucket and describes it. Sizes come
-/// from the metadata store where Gantry holds the blob.
-pub async fn contents(gantry: &Gantry, package: &Package, version: &Version) -> Result<Contents> {
-    let versions = gantry.meta.list_versions(&package.id).await?;
-    let refs = gantry.meta.version_blobs(&package.id).await?;
+/// from the metadata store where Carrack holds the blob.
+pub async fn contents(carrack: &Carrack, package: &Package, version: &Version) -> Result<Contents> {
+    let versions = carrack.meta.list_versions(&package.id).await?;
+    let refs = carrack.meta.version_blobs(&package.id).await?;
     let totals = total_sizes(&versions, &refs);
     let stored: HashMap<&str, i64> = refs.iter().filter_map(|r| Some((r.digest.as_str(), r.size?))).collect();
     let doc: Value = match &version.digest {
-        Some(digest) => serde_json::from_slice(&gantry.blobs.read(digest).await?)
+        Some(digest) => serde_json::from_slice(&carrack.blobs.read(digest).await?)
             .map_err(|e| Error::internal(format!("manifest {digest} is not JSON: {e}")))?,
         None => Value::Null,
     };

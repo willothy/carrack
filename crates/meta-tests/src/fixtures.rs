@@ -2,28 +2,28 @@
 
 use std::{any::Any, collections::BTreeMap, path::Path, sync::Arc};
 
-use gantry_core::{
+use carrack_core::{
     audit::{AuditQuery, GENESIS_HASH, verify_events},
     blob::Bucket,
     meta::MetaStore,
 };
-use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_turso::{BucketLog, TursoMeta, TursoSync};
+use carrack_meta_postgres::PostgresMeta;
+use carrack_meta_turso::{BucketLog, TursoMeta, TursoSync};
 use object_store::{aws::AmazonS3Builder, memory::InMemory};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tempfile::TempDir;
 
 /// A Postgres server tests may create schemas in. Unset, Postgres tests skip.
-pub const POSTGRES_URL: &str = "GANTRY_TEST_POSTGRES_URL";
+pub const POSTGRES_URL: &str = "CARRACK_TEST_POSTGRES_URL";
 /// A `tursodb --sync-server ADDR --sync-dir DIR` base URL; tests sync to fresh
 /// databases under it. Unset, Turso sync tests skip.
-pub const TURSO_SYNC_URL: &str = "GANTRY_TEST_TURSO_SYNC_URL";
+pub const TURSO_SYNC_URL: &str = "CARRACK_TEST_TURSO_SYNC_URL";
 /// An `s3://bucket` URL of an S3-compatible store with conditional writes
 /// (MinIO in CI), with endpoint and credentials in the usual `AWS_*`
 /// variables. Tests log to fresh prefixes in it. Unset, S3 tests skip.
-pub const S3_URL: &str = "GANTRY_TEST_S3_URL";
+pub const S3_URL: &str = "CARRACK_TEST_S3_URL";
 /// Set to run `from_env` stores with a bucket log (in memory).
-pub const BUCKET_LOG: &str = "GANTRY_TEST_BUCKET_LOG";
+pub const BUCKET_LOG: &str = "CARRACK_TEST_BUCKET_LOG";
 /// Small, so the suite's cases restore from snapshots plus segments.
 pub const SNAPSHOT_EVERY: u64 = 4;
 
@@ -39,7 +39,7 @@ pub fn turso_remote() -> Option<TursoSync> {
         eprintln!("skipped: set {TURSO_SYNC_URL} to run against a Turso sync server");
         return None;
     };
-    let name = gantry_core::model::new_id();
+    let name = carrack_core::model::new_id();
     Some(TursoSync { url: format!("{}/db/{name}", base.trim_end_matches('/')), auth_token: None })
 }
 
@@ -62,7 +62,7 @@ pub fn s3_log() -> Option<BucketLog> {
         return None;
     };
     let store = AmazonS3Builder::from_env().with_url(&url).build().unwrap();
-    let prefix = format!("gantry-test/{}/meta", gantry_core::model::new_id());
+    let prefix = format!("carrack-test/{}/meta", carrack_core::model::new_id());
     Some(BucketLog { bucket: Bucket::new(Arc::new(store), prefix), snapshot_every: SNAPSHOT_EVERY })
 }
 
@@ -87,7 +87,7 @@ pub async fn turso_s3() -> Option<(Logged, TursoMeta)> {
     Some(open_logged(s3_log()?).await)
 }
 
-/// Every row of every table Gantry owns, by table, as `(rowid, values)` in
+/// Every row of every table Carrack owns, by table, as `(rowid, values)` in
 /// rowid order, plus `sqlite_sequence`: what an exact restore reproduces.
 /// The store using the file must be closed.
 pub async fn dump(path: &Path) -> BTreeMap<String, Vec<String>> {
@@ -97,6 +97,7 @@ pub async fn dump(path: &Path) -> BTreeMap<String, Vec<String>> {
     let mut rows = conn.query("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name", ()).await.unwrap();
     while let Some(row) = rows.next().await.unwrap() {
         let name: String = row.get(0).unwrap();
+        // `gantry_meta_log` is the bucket log's historical state table name (from before the rename to Carrack).
         let internal = ["sqlite_", "turso_cdc", "__turso_internal", "gantry_meta_log"]
             .iter()
             .any(|prefix| name.starts_with(prefix));
@@ -160,7 +161,7 @@ pub struct Schema {
 
 impl Schema {
     pub async fn create(url: &str) -> Self {
-        let name = format!("gantry_test_{}", gantry_core::model::new_id());
+        let name = format!("carrack_test_{}", carrack_core::model::new_id());
         let mut conn = PgConnection::connect(url).await.unwrap();
         sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {name}"))).execute(&mut conn).await.unwrap();
         Self { url: url.to_owned(), name }
@@ -208,8 +209,8 @@ pub async fn postgres() -> Option<(Schema, PostgresMeta)> {
     Some((schema, meta))
 }
 
-/// Postgres when `GANTRY_TEST_POSTGRES_URL` is set, bucket-logged Turso when
-/// `GANTRY_TEST_BUCKET_LOG` is, plain Turso otherwise. Keep the
+/// Postgres when `CARRACK_TEST_POSTGRES_URL` is set, bucket-logged Turso when
+/// `CARRACK_TEST_BUCKET_LOG` is, plain Turso otherwise. Keep the
 /// guard alive as long as the store.
 pub async fn from_env() -> (Box<dyn Any + Send + Sync>, Arc<dyn MetaStore>) {
     if std::env::var_os(POSTGRES_URL).is_some() {

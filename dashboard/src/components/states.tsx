@@ -89,7 +89,7 @@ export function QueryFailure({ error, retry, feature, icon }: { error: unknown; 
   if (isMissingEndpoint(error)) {
     return (
       <EmptyState icon={icon} title={`${feature} is not available on this server`}>
-        Upgrade Gantry to a release with single sign-on and teams to use it.
+        Upgrade Carrack to a release with single sign-on and teams to use it.
       </EmptyState>
     )
   }

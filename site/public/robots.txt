@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://gantry.willothy.dev/sitemap-index.xml
+Sitemap: https://carrack.dev/sitemap-index.xml

@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use gantry_core::{Error, model::Org};
+use carrack_core::{Error, model::Org};
 use serde::Deserialize;
 
 use super::{ApiState, auth::Auth, error::ApiError, member_org};
@@ -17,7 +17,7 @@ pub(super) fn routes() -> Router<ApiState> {
 /// mode) its user's orgs; other credentials the org they act in.
 async fn list(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<Org>>, ApiError> {
     let credential = ctx.principal.credential().expect("authenticated");
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     if credential.token.instance_admin {
         return Ok(Json(meta.list_orgs().await?));
     }
@@ -48,17 +48,17 @@ async fn create(
     Json(body): Json<CreateOrg>,
 ) -> Result<(StatusCode, Json<Org>), ApiError> {
     if ctx.principal.is_instance_admin() {
-        let org = state.gantry.create_org(&ctx, &body.slug, body.name).await?;
+        let org = state.carrack.create_org(&ctx, &body.slug, body.name).await?;
         return Ok((StatusCode::CREATED, Json(org)));
     }
-    // On the hosted server, anyone signed in through Gantry Cloud may create
+    // On the hosted server, anyone signed in through Carrack Cloud may create
     // an org, and administers it.
     let hosted = state.settings.cloud.as_ref().is_some_and(|cloud| cloud.is_primary());
     let creator = ctx.principal.credential().filter(|c| hosted && c.is_server_wide()).and_then(|c| c.user.as_ref());
     let Some(creator) = creator else {
         return Err(Error::forbidden("creating orgs needs an instance administrator token").into());
     };
-    let org = state.gantry.create_org_with_admin(&ctx, &body.slug, body.name, &creator.user).await?;
+    let org = state.carrack.create_org_with_admin(&ctx, &body.slug, body.name, &creator.user).await?;
     Ok((StatusCode::CREATED, Json(org)))
 }
 

@@ -66,13 +66,13 @@ impl UploadSlots {
             Some(semaphore) => match semaphore.clone().try_acquire_owned() {
                 Ok(permit) => Some(permit),
                 Err(_) => {
-                    metrics::counter!("gantry_uploads_refused_total", "format" => format.as_str()).increment(1);
+                    metrics::counter!("carrack_uploads_refused_total", "format" => format.as_str()).increment(1);
                     return None;
                 }
             },
             None => None,
         };
-        metrics::gauge!("gantry_uploads_in_flight", "format" => format.as_str()).increment(1);
+        metrics::gauge!("carrack_uploads_in_flight", "format" => format.as_str()).increment(1);
         Some(UploadSlot { format, _permit: permit })
     }
 }
@@ -85,7 +85,7 @@ pub struct UploadSlot {
 
 impl Drop for UploadSlot {
     fn drop(&mut self) {
-        metrics::gauge!("gantry_uploads_in_flight", "format" => self.format.as_str()).decrement(1);
+        metrics::gauge!("carrack_uploads_in_flight", "format" => self.format.as_str()).decrement(1);
     }
 }
 

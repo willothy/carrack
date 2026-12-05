@@ -133,7 +133,7 @@ CREATE TABLE signing_keys (
     retired_at TIMESTAMPTZ
 );
 
--- Cloud API tokens (`gtc_<id>_<secret>`). Scope `cloud` reaches the API;
+-- Cloud API tokens (`ckc_<id>_<secret>`). Scope `cloud` reaches the API;
 -- `openid` only userinfo.
 CREATE TABLE api_tokens (
     id TEXT PRIMARY KEY,

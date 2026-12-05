@@ -1,0 +1,79 @@
+# Carrack Cloud in production: https://auth.carrack.dev, app gantry-cloud in the personal org.
+# Runbook: docs/operations/cloud-production.md. Deploy from the repository root:
+#   fly deploy -c deploy/fly/production/carrack-cloud.toml
+# It builds the Dockerfile's carrack-cloud target on Fly's remote builder; once a release is published, replace
+# [build] with `image = "ghcr.io/willothy/carrack-cloud:<version>"`.
+# Fly app, Postgres cluster, and bucket names keep their Gantry names: Fly cannot rename apps.
+# docs/operations/cloud-production.md maps them.
+
+app = "gantry-cloud"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = 40
+
+[build]
+  dockerfile = "../../../Dockerfile"
+  build-target = "carrack-cloud"
+
+[env]
+  CARRACK_CLOUD_LISTEN = "0.0.0.0:8080"
+  # The OIDC issuer the hosted registry trusts: changing it signs everyone out and breaks registered servers.
+  CARRACK_CLOUD_PUBLIC_URL = "https://auth.carrack.dev"
+  # Client addresses from the header Fly's proxy sets (the default on Fly; X-Forwarded-For can be spoofed).
+  CARRACK_CLIENT_IP_HEADER = "fly-client-ip"
+  CARRACK_LOG_JSON = "true"
+  CARRACK_CLOUD_MAIL_FROM = "Carrack <no-reply@willothy.dev>"
+  # The hosted dashboard (Vercel) and the hosted registry (Fly app gantry-registry), whose OIDC client this seeds.
+  CARRACK_CLOUD_PRIMARY_HOST = "console.carrack.dev"
+  CARRACK_CLOUD_PRIMARY_API_URL = "https://registry.carrack.dev"
+  # Historical: the hosted server's OAuth client id, stored in the cloud's database.
+  CARRACK_CLOUD_PRIMARY_CLIENT_ID = "gantry-hosted"
+  # Secrets are files ([[files]] below), read through the _FILE variables. Set as plain Fly secrets instead:
+  # CARRACK_CLOUD_DATABASE_URL (from `fly mpg attach`), CARRACK_CLOUD_SIGNUP_ALLOWLIST (kept out of the repository),
+  # and CARRACK_CLOUD_GITHUB_CLIENT_ID.
+  CARRACK_ENCRYPTION_KEYS_FILE = "/run/secrets/encryption-keys"
+  CARRACK_CLOUD_SMTP_URL_FILE = "/run/secrets/smtp-url"
+  CARRACK_CLOUD_PRIMARY_CLIENT_SECRET_FILE = "/run/secrets/primary-client-secret"
+  CARRACK_CLOUD_GITHUB_CLIENT_SECRET_FILE = "/run/secrets/github-client-secret"
+
+# Each file's source is a Fly secret holding the value base64-encoded.
+[[files]]
+  guest_path = "/run/secrets/encryption-keys"
+  secret_name = "ENCRYPTION_KEYS_B64"
+
+[[files]]
+  guest_path = "/run/secrets/smtp-url"
+  secret_name = "SMTP_URL_B64"
+
+[[files]]
+  guest_path = "/run/secrets/primary-client-secret"
+  secret_name = "PRIMARY_CLIENT_SECRET_B64"
+
+[[files]]
+  guest_path = "/run/secrets/github-client-secret"
+  secret_name = "GITHUB_CLIENT_SECRET_B64"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 2
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 400
+
+  # Fly routes only to machines that pass: /readyz checks the database.
+  [[http_service.checks]]
+    method = "GET"
+    path = "/readyz"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"

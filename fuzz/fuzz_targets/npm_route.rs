@@ -1,6 +1,6 @@
 //! Every path below an npm registry mount (`/npm/<org>/<registry>/`): packuments, versions and dist-tags by name,
 //! tarballs with and without `/-rev/`, scoped names with raw or encoded slashes, search, audits, and the endpoints
-//! Gantry answers with an explanation, with a body for the methods that take one.
+//! Carrack answers with an explanation, with a body for the methods that take one.
 //!
 //! Input: one method byte, then the path (with any query), then optionally a newline and the body.
 
@@ -10,7 +10,7 @@ use axum::{
     body::Body,
     http::{Method, header},
 };
-use gantry_fuzz::harness;
+use carrack_fuzz::harness;
 use libfuzzer_sys::fuzz_target;
 
 const METHODS: [Method; 5] = [Method::GET, Method::PUT, Method::POST, Method::DELETE, Method::HEAD];

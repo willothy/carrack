@@ -1,18 +1,18 @@
-//! GANT-30 security review of `gantry-saml` (willothy/gantry#21). Tests named
+//! GANT-30 security review of `carrack-saml` (willothy/carrack#21). Tests named
 //! for the secure behaviour fail while their finding is open; the others pin
 //! defences that held.
 
 use std::sync::OnceLock;
 
-use chrono::Utc;
-use gantry_saml::{
+use carrack_saml::{
     Certificate, Expected, SamlError, decode_response,
     testing::{ResponseTemplate, TestIdp, encode},
     verify_response,
 };
+use chrono::Utc;
 
-const SP: &str = "https://gantry.test/auth/acme/saml/metadata";
-const ACS: &str = "https://gantry.test/auth/acme/saml/acs";
+const SP: &str = "https://carrack.test/auth/acme/saml/metadata";
+const ACS: &str = "https://carrack.test/auth/acme/saml/acs";
 const REQUEST: &str = "_request-1";
 const ASSERTION_NS: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 
@@ -21,7 +21,7 @@ fn idp() -> &'static TestIdp {
     IDP.get_or_init(|| TestIdp::rsa("https://idp.test"))
 }
 
-fn verify(xml: &str) -> Result<gantry_saml::Assertion, SamlError> {
+fn verify(xml: &str) -> Result<carrack_saml::Assertion, SamlError> {
     let certs: [Certificate; 1] = [idp().certificate.clone()];
     let expected = Expected {
         sp_entity_id: SP,

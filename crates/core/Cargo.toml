@@ -1,6 +1,6 @@
 [package]
-name = "gantry-core"
-description = "Format-independent package model, storage, auth, and audit for Gantry"
+name = "carrack-core"
+description = "Format-independent package model, storage, auth, and audit for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
-gantry-outbound.workspace = true
+carrack-outbound.workspace = true
 hex.workspace = true
 hmac.workspace = true
 ipnet.workspace = true

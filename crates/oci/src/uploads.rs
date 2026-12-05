@@ -5,7 +5,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::{
+use carrack_core::{
     Digest,
     auth::Action,
     model::{BlobLink, RegistryFormat, Upload, new_id},
@@ -44,7 +44,7 @@ impl Handler<'_> {
 
     async fn link(&self, digest: &Digest, size: i64) -> Result<()> {
         let link = BlobLink { digest: digest.clone(), size, media_type: None };
-        self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
+        self.carrack.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
         Ok(())
     }
 
@@ -53,7 +53,7 @@ impl Handler<'_> {
         let Some(source) = names::split(from) else {
             return Ok(false);
         };
-        let Ok((_, registry)) = self.gantry.resolve(source.org, source.registry).await else {
+        let Ok((_, registry)) = self.carrack.resolve(source.org, source.registry).await else {
             return Ok(false);
         };
         if registry.format != RegistryFormat::Oci
@@ -61,16 +61,16 @@ impl Handler<'_> {
         {
             return Ok(false);
         }
-        let Some(package) = self.gantry.meta.package(&registry.id, source.package).await? else {
+        let Some(package) = self.carrack.meta.package(&registry.id, source.package).await? else {
             return Ok(false);
         };
-        let Some(link) = self.gantry.meta.package_blob(&package.id, digest).await? else {
+        let Some(link) = self.carrack.meta.package_blob(&package.id, digest).await? else {
             return Ok(false);
         };
         // A blob collected since the source linked it is uploaded instead.
-        match self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await {
+        match self.carrack.link_blob(&self.repo.registry, self.repo.name.package, &link).await {
             Ok(_) => Ok(true),
-            Err(gantry_core::Error::Conflict(_)) => Ok(false),
+            Err(carrack_core::Error::Conflict(_)) => Ok(false),
             Err(err) => Err(err.into()),
         }
     }
@@ -85,10 +85,10 @@ impl Handler<'_> {
         }
         let id = new_id();
         if let Some(digest) = self.query_digest("digest")? {
-            let written = self.gantry.blobs.write_part(&id, 0, 0, body.into_data_stream()).await?;
+            let written = self.carrack.blobs.write_part(&id, 0, 0, body.into_data_stream()).await?;
             let parts = i64::from(written > 0);
-            if let Err(err) = self.gantry.blobs.finalize(&id, parts, written, &digest).await {
-                self.gantry.blobs.discard_upload(&id, parts).await?;
+            if let Err(err) = self.carrack.blobs.finalize(&id, parts, written, &digest).await {
+                self.carrack.blobs.discard_upload(&id, parts).await?;
                 return Err(err.into());
             }
             self.link(&digest, written as i64).await?;
@@ -102,12 +102,12 @@ impl Handler<'_> {
             parts: 0,
             created_at: chrono::Utc::now(),
         };
-        self.gantry.meta.create_upload(&upload).await?;
+        self.carrack.meta.create_upload(&upload).await?;
         Ok(self.upload_accepted(StatusCode::ACCEPTED, &id, 0))
     }
 
     async fn upload(&self, id: &str) -> Result<Upload> {
-        match self.gantry.meta.upload(id).await? {
+        match self.carrack.meta.upload(id).await? {
             Some(upload)
                 if upload.registry_id == self.repo.registry.id && upload.package_name == self.repo.name.package =>
             {
@@ -134,13 +134,16 @@ impl Handler<'_> {
                 ));
             }
         }
-        let written =
-            self.gantry.blobs.write_part(&upload.id, upload.parts, upload.size as u64, body.into_data_stream()).await?;
+        let written = self
+            .carrack
+            .blobs
+            .write_part(&upload.id, upload.parts, upload.size as u64, body.into_data_stream())
+            .await?;
         if written == 0 {
             return Ok(upload);
         }
         let upload = Upload { size: upload.size + written as i64, parts: upload.parts + 1, ..upload };
-        self.gantry.meta.update_upload(&upload.id, upload.size, upload.parts).await?;
+        self.carrack.meta.update_upload(&upload.id, upload.size, upload.parts).await?;
         Ok(upload)
     }
 
@@ -155,16 +158,16 @@ impl Handler<'_> {
             .query_digest("digest")?
             .ok_or_else(|| OciError::digest_invalid("digest query parameter is required"))?;
         let upload = self.append(self.upload(id).await?, body).await?;
-        self.gantry.blobs.finalize(&upload.id, upload.parts, upload.size as u64, &digest).await?;
+        self.carrack.blobs.finalize(&upload.id, upload.parts, upload.size as u64, &digest).await?;
         self.link(&digest, upload.size).await?;
-        self.gantry.meta.delete_upload(&upload.id).await?;
+        self.carrack.meta.delete_upload(&upload.id).await?;
         Ok(self.blob_created(&digest))
     }
 
     pub(crate) async fn cancel_upload(&self, id: &str) -> Result<Response> {
         let upload = self.upload(id).await?;
-        self.gantry.blobs.discard_upload(&upload.id, upload.parts).await?;
-        self.gantry.meta.delete_upload(&upload.id).await?;
+        self.carrack.blobs.discard_upload(&upload.id, upload.parts).await?;
+        self.carrack.meta.delete_upload(&upload.id).await?;
         Ok(StatusCode::NO_CONTENT.into_response())
     }
 }

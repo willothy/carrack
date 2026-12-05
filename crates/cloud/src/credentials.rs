@@ -1,18 +1,18 @@
 //! Bearer credentials the cloud issues: `<prefix><id>_<secret>`, of which
 //! only a SHA-256 of the secret is stored.
 
-use gantry_core::{
+use carrack_core::{
     auth::{hash_secret, secret_matches},
     model::new_id,
 };
 use rand::{Rng, distr::Alphanumeric};
 
-/// Browser sessions on the cloud's pages (the `gantry_cloud` cookie).
-pub const SESSION_PREFIX: &str = "gcs_";
+/// Browser sessions on the cloud's pages (the `carrack_cloud` cookie).
+pub const SESSION_PREFIX: &str = "ccs_";
 /// Cloud API tokens.
-pub const TOKEN_PREFIX: &str = "gtc_";
+pub const TOKEN_PREFIX: &str = "ckc_";
 /// Tenant registration tokens.
-pub const REGISTRATION_PREFIX: &str = "gtr_";
+pub const REGISTRATION_PREFIX: &str = "ckr_";
 
 pub struct Issued {
     pub id: String,

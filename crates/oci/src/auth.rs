@@ -9,8 +9,8 @@ use axum::{
     http::{HeaderValue, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::{
-    Ctx, Gantry,
+use carrack_core::{
+    Carrack, Ctx,
     auth::{Action, Principal},
     model::{Registry, RegistryFormat},
 };
@@ -26,10 +26,10 @@ pub struct Repo<'a> {
     pub registry: Registry,
 }
 
-pub fn challenge(gantry: &Gantry, scope: Option<&str>) -> HeaderValue {
-    let url = &gantry.config.public_url;
+pub fn challenge(carrack: &Carrack, scope: Option<&str>) -> HeaderValue {
+    let url = &carrack.config.public_url;
     let realm = url.join("v2/token").map(|u| u.to_string()).unwrap_or_default();
-    let mut value = format!("Bearer realm=\"{realm}\",service=\"{}\"", url.host_str().unwrap_or("gantry"));
+    let mut value = format!("Bearer realm=\"{realm}\",service=\"{}\"", url.host_str().unwrap_or("carrack"));
     if let Some(scope) = scope {
         value.push_str(&format!(",scope=\"{scope}\""));
     }
@@ -37,26 +37,26 @@ pub fn challenge(gantry: &Gantry, scope: Option<&str>) -> HeaderValue {
 }
 
 /// `/v2/` tells clients the API exists and whether their credentials work.
-pub async fn base(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
+pub async fn base(State(carrack): State<Arc<Carrack>>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = if parts.headers.contains_key(header::AUTHORIZATION) {
-        match gantry.context(&parts.headers, &parts.extensions).await {
+        match carrack.context(&parts.headers, &parts.extensions).await {
             Ok(_) => Ok(Json(json!({})).into_response()),
             Err(err) => Err(err.into()),
         }
     } else {
         Err(OciError::unauthorized())
     };
-    finish(&gantry, None, result)
+    finish(&carrack, None, result)
 }
 
 /// The token endpoint of the Docker bearer handshake. Credentials are a
-/// Gantry token in Basic auth; no credentials yields an anonymous session.
-pub async fn token(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
+/// Carrack token in Basic auth; no credentials yields an anonymous session.
+pub async fn token(State(carrack): State<Arc<Carrack>>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
-    let result = match gantry.context(&parts.headers, &parts.extensions).await {
+    let result = match carrack.context(&parts.headers, &parts.extensions).await {
         Ok(ctx) => {
-            let token = gantry.sessions.issue(ctx.principal.token().map(|t| t.id.as_str()), SESSION_TTL);
+            let token = carrack.sessions.issue(ctx.principal.token().map(|t| t.id.as_str()), SESSION_TTL);
             Ok(Json(json!({
                 "token": token,
                 "access_token": token,
@@ -67,18 +67,18 @@ pub async fn token(State(gantry): State<Arc<Gantry>>, request: Request) -> Respo
         }
         Err(err) => Err(err.into()),
     };
-    finish(&gantry, None, result)
+    finish(&carrack, None, result)
 }
 
 /// Resolves a repository and checks the caller may perform `action` on it.
 /// Anonymous callers get 401 so clients run the token handshake; known
 /// callers get 403, or 404 for registries that do not exist.
-pub async fn authorize<'a>(gantry: &Gantry, ctx: &Ctx, name: &'a str, action: Action) -> Result<Repo<'a>> {
+pub async fn authorize<'a>(carrack: &Carrack, ctx: &Ctx, name: &'a str, action: Action) -> Result<Repo<'a>> {
     let name = names::split(name).ok_or_else(|| OciError::name_invalid(format!("invalid repository name {name:?}")))?;
     let anonymous = matches!(ctx.principal, Principal::Anonymous);
-    let registry = match gantry.resolve(name.org, name.registry).await {
+    let registry = match carrack.resolve(name.org, name.registry).await {
         Ok((_, registry)) if registry.format == RegistryFormat::Oci => registry,
-        Ok(_) | Err(gantry_core::Error::NotFound(_)) => {
+        Ok(_) | Err(carrack_core::Error::NotFound(_)) => {
             return Err(if anonymous { OciError::unauthorized() } else { OciError::name_unknown() });
         }
         Err(err) => return Err(err.into()),

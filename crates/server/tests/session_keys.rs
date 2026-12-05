@@ -3,26 +3,26 @@
 //! either replica until every session the key could have signed has
 //! expired, then stops; a session signed with a key a replica has not loaded
 //! yet makes it reload. Two separate connection pools on Postgres with
-//! `GANTRY_TEST_POSTGRES_URL`; otherwise one shared Turso store.
+//! `CARRACK_TEST_POSTGRES_URL`; otherwise one shared Turso store.
 
 use std::{sync::Arc, time::Duration};
 
-use chrono::TimeDelta;
-use gantry_core::{
-    Error, Gantry,
+use carrack_core::{
+    Carrack, Error,
     audit::AuditQuery,
     blob::{BlobStore, Bucket},
     meta::MetaStore,
-    service::GantryConfig,
+    service::CarrackConfig,
     session_keys::SessionKeyPolicy,
 };
-use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_tests::fixtures;
+use carrack_meta_postgres::PostgresMeta;
+use carrack_meta_tests::fixtures;
+use chrono::TimeDelta;
 use object_store::memory::InMemory;
 
-async fn replica(meta: Arc<dyn MetaStore>) -> Gantry {
-    let config = GantryConfig { public_url: "http://localhost".parse().unwrap(), trust_proxy_headers: false };
-    Gantry::new(meta, BlobStore::new(Bucket::new(Arc::new(InMemory::new()), "")), config).await.unwrap()
+async fn replica(meta: Arc<dyn MetaStore>) -> Carrack {
+    let config = CarrackConfig { public_url: "http://localhost".parse().unwrap(), trust_proxy_headers: false };
+    Carrack::new(meta, BlobStore::new(Bucket::new(Arc::new(InMemory::new()), "")), config).await.unwrap()
 }
 
 #[tokio::test]
@@ -42,10 +42,10 @@ async fn replicas_rotate_once_and_verify_until_sessions_expire() {
     let a = replica(first.clone()).await;
     let b = replica(second).await;
     assert_eq!(a.sessions.signing_key(), b.sessions.signing_key(), "the second replica uses the first's key");
-    let admin = gantry_core::auth::generate_token().2;
+    let admin = carrack_core::auth::generate_token().2;
     a.ensure_bootstrap_token(&admin).await.unwrap();
-    let token_id = gantry_core::auth::parse_token(&admin).unwrap().0.to_owned();
-    let verifies = async |replica: &Gantry, session: &str| match replica.authenticate_credential(session, None).await {
+    let token_id = carrack_core::auth::parse_token(&admin).unwrap().0.to_owned();
+    let verifies = async |replica: &Carrack, session: &str| match replica.authenticate_credential(session, None).await {
         Ok(principal) => principal.token().map(|t| t.id.clone()) == Some(token_id.clone()),
         Err(Error::Unauthenticated) => false,
         Err(err) => panic!("{err}"),

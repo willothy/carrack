@@ -67,7 +67,7 @@ export const Route = createFileRoute('/$org/audit')({
     since: text(search.since),
     until: text(search.until),
   }),
-  head: () => ({ meta: [{ title: 'Audit log · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Audit log · Carrack' }] }),
   component: Audit,
 })
 

@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'astro/config'
 
 export default defineConfig({
-  site: 'https://gantry.willothy.dev',
+  site: 'https://carrack.dev',
   integrations: [sitemap({ filter: (page) => !page.endsWith('/404/') })],
   build: { inlineStylesheets: 'always' },
   vite: { plugins: [tailwindcss()] },

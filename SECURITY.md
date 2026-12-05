@@ -2,15 +2,15 @@
 
 ## Supported versions
 
-Gantry is before 1.0: security fixes go into the latest release line only, as a patch release, and onto `main`.
+Carrack is before 1.0: security fixes go into the latest release line only, as a patch release, and onto `main`.
 
 | Version | Supported |
 | --- | --- |
 | 0.1.x (latest) | Yes |
 | Anything older | No: upgrade to the latest release |
 
-Container images (`ghcr.io/willothy/gantry`, `gantry-cloud`, `gantry-dashboard`) are rebuilt for every release, so a
-fix in a dependency or base image ships in the next patch release. Gantry Cloud, the hosted service, is always on
+Container images (`ghcr.io/willothy/carrack`, `carrack-cloud`, `carrack-dashboard`) are rebuilt for every release, so a
+fix in a dependency or base image ships in the next patch release. Carrack Cloud, the hosted service, is always on
 the latest code.
 
 ## Reporting a vulnerability
@@ -18,18 +18,18 @@ the latest code.
 **Do not open a public issue, discussion, or pull request for a vulnerability.**
 
 Report it privately through GitHub's security advisories:
-[Report a vulnerability](https://github.com/willothy/gantry/security/advisories/new) (the **Security** tab, then
+[Report a vulnerability](https://github.com/willothy/carrack/security/advisories/new) (the **Security** tab, then
 **Report a vulnerability**). Include what you can of:
 
-- the affected component (registry server, `gantry-cloud`, dashboard, Helm chart, release artifacts) and version
+- the affected component (registry server, `carrack-cloud`, dashboard, Helm chart, release artifacts) and version
   or commit;
 - the impact as you understand it, and the deployment shape it needs (full self-hosted, linked, or hosted; which
-  metadata backend; redirects, pull-through caches, SSO, or Gantry Cloud in use);
+  metadata backend; redirects, pull-through caches, SSO, or Carrack Cloud in use);
 - steps to reproduce, or a proof of concept;
 - whether it is already public or being exploited.
 
 We will not take legal action against research done in good faith that stays within this policy: test only against
-your own deployment (never Gantry Cloud's production tenants or other people's data), do not degrade the service for
+your own deployment (never Carrack Cloud's production tenants or other people's data), do not degrade the service for
 others, and give us the time below to fix it before you disclose.
 
 ## What happens next
@@ -49,9 +49,9 @@ the same targets once a fixed version of the dependency exists.
 
 ## Scope
 
-In scope: everything in this repository (the `gantry` and `gantry-cloud` binaries, every crate, the dashboard,
+In scope: everything in this repository (the `carrack` and `carrack-cloud` binaries, every crate, the dashboard,
 the Dockerfiles, the Helm chart and deploy files, the GitHub Actions workflows) and the release artifacts they
-produce. [docs/security.md](docs/security.md) is the threat model: what Gantry defends, against whom, and the gaps
+produce. [docs/security.md](docs/security.md) is the threat model: what Carrack defends, against whom, and the gaps
 we already know about. A report that one of its stated mitigations does not hold is especially welcome.
 
 Out of scope: findings that need an already-compromised operator credential, instance administrator token,

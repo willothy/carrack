@@ -1,12 +1,12 @@
 //! The seed of each user's generated avatar, on every user the API shows
-//! (`avatar_seed`). Someone who signs in through Gantry Cloud gets a digest
-//! of their cloud subject (`gantry_core::identity::avatar_seed`), the seed
+//! (`avatar_seed`). Someone who signs in through Carrack Cloud gets a digest
+//! of their cloud subject (`carrack_core::identity::avatar_seed`), the seed
 //! the cloud's own pages use, so they have one face on the cloud and on every
 //! server linked to it. Everyone else gets their user id.
 
 use std::collections::HashMap;
 
-use gantry_core::identity::{User, avatar_seed};
+use carrack_core::identity::{User, avatar_seed};
 use serde::Serialize;
 
 use super::{ApiState, error::ApiError};
@@ -28,7 +28,7 @@ pub(crate) async fn seeds(state: &ApiState, mut ids: Vec<String>) -> Result<Hash
     else {
         return Ok(seeds);
     };
-    for (user_id, subject) in state.gantry.meta.identity_subjects(&issuer, &ids).await? {
+    for (user_id, subject) in state.carrack.meta.identity_subjects(&issuer, &ids).await? {
         seeds.insert(user_id, avatar_seed(&subject));
     }
     Ok(seeds)

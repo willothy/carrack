@@ -153,7 +153,7 @@ jobs:
           - image: ${{ needs.changes.outputs.image-dashboard != 'true' && 'dashboard' || 'none' }}
     env:
       CONTEXT: ${{ matrix.image == 'rust' && '.' || 'dashboard' }}
-      TARGETS: ${{ matrix.image == 'rust' && 'gantry gantry-cloud' || 'dashboard' }}
+      TARGETS: ${{ matrix.image == 'rust' && 'carrack carrack-cloud' || 'dashboard' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -164,7 +164,7 @@ jobs:
           SCOPE: scan-${{ matrix.image }}
         run: |
           for target in $TARGETS; do
-            flags=(--load --tag "gantry-scan/$target:ci" --cache-from "type=gha,scope=$SCOPE")
+            flags=(--load --tag "carrack-scan/$target:ci" --cache-from "type=gha,scope=$SCOPE")
             [ "$CONTEXT" = . ] && flags+=(--target "$target")
             [ "$GITHUB_EVENT_NAME" = pull_request ] || flags+=(--cache-to "type=gha,mode=max,scope=$SCOPE")
             docker buildx build "${flags[@]}" "$CONTEXT"
@@ -174,11 +174,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/trivy"
           status=0
           for target in $TARGETS; do
-            echo "::group::gantry-scan/$target:ci"
+            echo "::group::carrack-scan/$target:ci"
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/trivy:/root/.cache/trivy" \
               -v "$PWD/.trivyignore:/.trivyignore:ro" "$TRIVY_IMAGE" image --no-progress --scanners vuln \
               --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /.trivyignore --exit-code 1 \
-              "gantry-scan/$target:ci" || status=1
+              "carrack-scan/$target:ci" || status=1
             echo "::endgroup::"
           done
           exit "$status"

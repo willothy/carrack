@@ -54,7 +54,7 @@ import { useOptionalOrg, useTarget } from '@/lib/context'
 import { type Credential, credentialFor, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
 import { cn } from '@/lib/utils'
-import { GantryMark } from './brand'
+import { CarrackMark } from './brand'
 import { Avatar } from './avatar'
 import { Search } from './search'
 
@@ -83,7 +83,7 @@ export function AppShell({ nav, children }: { nav?: ReactNode; children: ReactNo
         <header className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur-sm md:px-10">
           <div className="flex items-center gap-2 md:hidden">
             <SidebarTrigger />
-            <GantryMark size={18} />
+            <CarrackMark size={18} />
           </div>
           <div className="mx-auto flex w-full max-w-[1080px] justify-end">
             <Search />
@@ -197,7 +197,7 @@ export function useKnownOrgs(): { org: Org; role: string; credential: Credential
 /**
  * Lists every org the signed-in credentials know about, plus the org list and creating an org. An org this tab has
  * no credential for (another org's SSO session, for instance) goes through sign-in rather than just changing the URL.
- * A Gantry Cloud session covers every org on the server, so switching there never signs in again.
+ * A Carrack Cloud session covers every org on the server, so switching there never signs in again.
  */
 function OrgSwitcher() {
   const scope = useOptionalOrg()
@@ -218,7 +218,7 @@ function OrgSwitcher() {
               <OrgTile org={current} />
             ) : (
               <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md border bg-card">
-                <GantryMark size={18} />
+                <CarrackMark size={18} />
               </span>
             )}
             <span className="flex min-w-0 flex-1 flex-col leading-tight">
@@ -289,7 +289,7 @@ export function useAccount(): { name: string; detail: string; credential: Creden
   const credential = credentials.find((c) => c.kind === 'user') ?? scope?.credential ?? credentials[0]
   if (!credential) return { name: 'Signed out', detail: '', credential }
   if (credential.kind === 'token') return { name: credential.name, detail: 'API token', credential }
-  const via = target.mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'
+  const via = target.mode === 'self-hosted' ? 'Single sign-on' : 'Carrack Cloud'
   return { name: credential.name, detail: credential.email && credential.email !== credential.name ? credential.email : via, credential }
 }
 
@@ -328,7 +328,7 @@ function AccountMenu() {
                   {mode === 'hosted' && (
                     <DropdownMenuItem onClick={() => navigate({ to: '/self-host' })}>
                       <ServerIcon />
-                      Self-host Gantry
+                      Self-host Carrack
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuGroup>

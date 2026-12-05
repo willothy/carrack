@@ -1,6 +1,6 @@
 [package]
-name = "gantry-saml"
-description = "A SAML 2.0 service provider for Gantry: IdP metadata, AuthnRequests, and strict response verification"
+name = "carrack-saml"
+description = "A SAML 2.0 service provider for Carrack: IdP metadata, AuthnRequests, and strict response verification"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
-gantry-outbound.workspace = true
+carrack-outbound.workspace = true
 hex.workspace = true
 miniz_oxide.workspace = true
 p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }
@@ -30,4 +30,4 @@ rand_core = { workspace = true, optional = true }
 testing = ["dep:getrandom", "dep:rand_core", "x509-cert/builder"]
 
 [dev-dependencies]
-gantry-saml = { path = ".", features = ["testing"] }
+carrack-saml = { path = ".", features = ["testing"] }

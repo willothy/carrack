@@ -1,26 +1,26 @@
 #!/usr/bin/env bash
-# Runs a local Gantry for dashboard development and seeds it once with OCI, npm, and cargo packages published by
+# Runs a local Carrack for dashboard development and seeds it once with OCI, npm, and cargo packages published by
 # the real docker, npm, and cargo CLIs, following the flows in scripts/*-e2e.sh. It also runs Dex as the org's
 # identity provider, like scripts/sso-e2e.sh, so single sign-on works: sign in to org acme as ada@example.com or
-# grace@example.com with the password "password" (ada is acme's admin). State lives in dashboard/.gantry (delete it
-# to reseed); an org admin token for the CLI is written to dashboard/.gantry/admin-token. CORS allows the dashboard at GANTRY_DEV_DASHBOARDS.
-# Needs a built gantry (cargo build -p gantry-server), docker, node, cargo, jq, and openssl.
+# grace@example.com with the password "password" (ada is acme's admin). State lives in dashboard/.carrack (delete it
+# to reseed); an org admin token for the CLI is written to dashboard/.carrack/admin-token. CORS allows the dashboard at CARRACK_DEV_DASHBOARDS.
+# Needs a built carrack (cargo build -p carrack-server), docker, node, cargo, jq, and openssl.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-port=${GANTRY_DEV_PORT:-5480}
-state=${GANTRY_DEV_DIR:-$here/.gantry}
-dex_port=${GANTRY_DEV_DEX_PORT:-5591}
-dashboards=${GANTRY_DEV_DASHBOARDS:-http://localhost:3480,http://localhost:3481}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
+port=${CARRACK_DEV_PORT:-5480}
+state=${CARRACK_DEV_DIR:-$here/.carrack}
+dex_port=${CARRACK_DEV_DEX_PORT:-5591}
+dashboards=${CARRACK_DEV_DASHBOARDS:-http://localhost:3480,http://localhost:3481}
 base="http://localhost:$port"
 host="localhost:$port"
 issuer="http://localhost:$dex_port/dex"
-dex=${GANTRY_DEV_DEX_CONTAINER:-gantry-dashboard-dex-$port}
+dex=${CARRACK_DEV_DEX_CONTAINER:-carrack-dashboard-dex-$port}
 
 mkdir -p "$state"
-[ -f "$state/bootstrap-token" ] || "$gantry" token generate >"$state/bootstrap-token"
+[ -f "$state/bootstrap-token" ] || "$carrack" token generate >"$state/bootstrap-token"
 [ -f "$state/encryption-key" ] || openssl rand -base64 32 >"$state/encryption-key"
 token=$(cat "$state/bootstrap-token")
 
@@ -50,18 +50,18 @@ staticPasswords:
     username: lin
     userID: 5c0e2b7a-91d4-4c39-8f0e-6d3b1f2a7e44
 staticClients:
-  - id: gantry
-    name: Gantry
-    secret: gantry-client-secret
-    redirectURIs: ["$base/auth/callback", "http://localhost:${GANTRY_DEV_SETUP_PORT:-5586}/auth/callback"]
+  - id: carrack
+    name: Carrack
+    secret: carrack-client-secret
+    redirectURIs: ["$base/auth/callback", "http://localhost:${CARRACK_DEV_SETUP_PORT:-5586}/auth/callback"]
 EOF
 docker rm -f "$dex" >/dev/null 2>&1 || true
 docker run -d --name "$dex" -p "127.0.0.1:$dex_port:5556" -v "$state/dex.yaml:/etc/dex/config.yaml:ro" \
   "${DEX_IMAGE:-ghcr.io/dexidp/dex:v2.43.1}" dex serve /etc/dex/config.yaml >/dev/null
 
-GANTRY_DATA_DIR="$state/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_DASHBOARD_ORIGINS="$dashboards" \
-  GANTRY_ENCRYPTION_KEY="$(cat "$state/encryption-key")" GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 "$gantry" &
+CARRACK_DATA_DIR="$state/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_DASHBOARD_ORIGINS="$dashboards" \
+  CARRACK_ENCRYPTION_KEY="$(cat "$state/encryption-key")" CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 "$carrack" &
 server=$!
 trap 'kill "$server" 2>/dev/null || true; docker rm -f "$dex" >/dev/null 2>&1 || true' EXIT
 for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
@@ -136,14 +136,14 @@ seed_npm() {
     (cd "$src" && npm publish "${@:4}" >/dev/null)
     rm -rf "$src"
   }
-  publish gantry-hello 1.0.0 "Says hello"
-  publish gantry-hello 1.1.0 "Says hello"
-  publish gantry-hello 2.0.0-beta.1 "Says hello, louder" --tag beta
+  publish carrack-hello 1.0.0 "Says hello"
+  publish carrack-hello 1.1.0 "Says hello"
+  publish carrack-hello 2.0.0-beta.1 "Says hello, louder" --tag beta
   publish @acme/greet 1.0.0 "Greets people"
   publish @acme/greet 1.0.1 "Greets people"
   publish @acme/ui-tokens 0.4.0 "Design tokens"
-  npm dist-tag add gantry-hello@1.0.0 legacy >/dev/null
-  npm deprecate gantry-hello@1.0.0 "1.0.0 leaks memory; upgrade to 1.1.0"
+  npm dist-tag add carrack-hello@1.0.0 legacy >/dev/null
+  npm deprecate carrack-hello@1.0.0 "1.0.0 leaks memory; upgrade to 1.1.0"
 }
 
 seed_cargo() {
@@ -198,7 +198,7 @@ fi
 
 if [ ! -f "$state/sso-seeded" ]; then
   step "single sign-on through Dex, teams, and a trust policy"
-  api PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"gantry\",\"client_secret\":\"gantry-client-secret\",\"allowed_domains\":[\"example.com\"]}" >/dev/null
+  api PUT /orgs/acme/sso "{\"issuer\":\"$issuer\",\"client_id\":\"carrack\",\"client_secret\":\"carrack-client-secret\",\"allowed_domains\":[\"example.com\"]}" >/dev/null
   api POST /orgs/acme/teams '{"slug":"platform","name":"Platform","idp_group":"eng-platform","grants":[{"actions":["read","write"]}]}' >/dev/null
   api POST /orgs/acme/teams '{"slug":"web","name":"Web","grants":[{"registries":"js","packages":"@acme/*","actions":["read","write"]}]}' >/dev/null
   # ada administers acme from her first sign-in; the e2e helpers also grant her the instance administrator role.

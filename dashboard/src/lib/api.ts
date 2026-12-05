@@ -1,5 +1,5 @@
 /**
- * A typed client for Gantry's management API (crates/server/src/api) and the auth endpoints in the phase 3 auth
+ * A typed client for Carrack's management API (crates/server/src/api) and the auth endpoints in the phase 3 auth
  * contract. The browser calls the server directly with the signed-in credential.
  */
 
@@ -87,7 +87,7 @@ export type SignatureViolations = {
   violations: { package: string; digest: string; status: VerdictStatus; details: VerdictDetails; checked_at: string }[]
 }
 
-/** An OCI image's config or layer. `stored` is false for foreign layers Gantry does not hold. */
+/** An OCI image's config or layer. `stored` is false for foreign layers Carrack does not hold. */
 export type BlobEntry = {
   digest: string
   role: 'config' | 'layer'
@@ -222,7 +222,7 @@ export type User = {
   last_login_at?: string | null
   /** Set while an instance administrator has suspended the account everywhere. */
   suspended_at?: string | null
-  /** Seeds the generated avatar: a digest of the Gantry Cloud identity, the same on the cloud and every linked server, or else the user id. */
+  /** Seeds the generated avatar: a digest of the Carrack Cloud identity, the same on the cloud and every linked server, or else the user id. */
   avatar_seed?: string
 }
 /** Why an org's rules keep a session out: it lacks two-factor authentication, or signed in a way the org does not allow. */
@@ -242,7 +242,7 @@ export type ServerSession = {
   expires_at: string | null
   ip: string | null
   user_agent: string | null
-  /** The org a per-org SSO session acts in; null for a Gantry Cloud session. */
+  /** The org a per-org SSO session acts in; null for a Carrack Cloud session. */
   org: string | null
   /** How it signed in: `cloud`, `oidc`, or `saml`, and the cloud's `amr`. */
   method: string | null
@@ -250,9 +250,9 @@ export type ServerSession = {
   current: boolean
 }
 
-/** How people sign in for an org: through Gantry Cloud, `github`, `email`, or `sso` (their company's). */
+/** How people sign in for an org: through Carrack Cloud, `github`, `email`, or `sso` (their company's). */
 export type SignInMethod = 'github' | 'google' | 'email' | 'sso'
-/** An org's sign-in rules for sessions from Gantry Cloud. `allowed_methods` null allows every method. */
+/** An org's sign-in rules for sessions from Carrack Cloud. `allowed_methods` null allows every method. */
 export type OrgSecurity = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null; updated_at: string | null; updated_by: string | null }
 export type OrgSecurityUpdate = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null }
 
@@ -274,7 +274,7 @@ export type TeamMember = User & { source?: 'manual' | 'idp' | 'scim' }
 /** `GET /orgs/{org}/scim`: where the IdP sends provisioning requests, and what it did last. */
 export type ScimSettings = {
   endpoint_url: string
-  served_by: 'server' | 'gantry-cloud'
+  served_by: 'server' | 'carrack-cloud'
   token: { id: string; created_at: string; created_by: string | null; last_used_at: string | null } | null
   last_activity: { at: string; action: string; target: string; details: Record<string, unknown> } | null
 }
@@ -340,8 +340,8 @@ export type SsoEnforcement = {
   updated_by: string | null
   /** Verified domains it applies to. */
   domains: string[]
-  /** What satisfies it: the org's connection, or Gantry Cloud. */
-  provider: 'oidc' | 'saml' | 'gantry-cloud' | null
+  /** What satisfies it: the org's connection, or Carrack Cloud. */
+  provider: 'oidc' | 'saml' | 'carrack-cloud' | null
 }
 
 /** An invitation to an org, as its admins see it. Teams are slugs. */
@@ -382,7 +382,7 @@ export type Webhook = {
   /** A glob over `<registry>/<package>` that package events must match. */
   filter: string | null
   enabled: boolean
-  /** `failing` when Gantry disabled it after a streak of failures. */
+  /** `failing` when Carrack disabled it after a streak of failures. */
   disabled_reason: string | null
   /** Until when the secret a rotation replaced still signs alongside the new one. */
   previous_secret_until: string | null
@@ -417,7 +417,7 @@ export class ApiError extends Error {
   }
 
   /**
-   * Gantry answers a missing resource with a JSON error body; a route the server does not have yet (phase 3
+   * Carrack answers a missing resource with a JSON error body; a route the server does not have yet (phase 3
    * endpoints on an older server) is a bare 404.
    */
   get missingEndpoint(): boolean {
@@ -444,7 +444,7 @@ async function request<T>(apiUrl: string, method: string, path: string, body: un
       credentials: 'omit',
     })
   } catch {
-    throw new ApiError(0, 'network', `Could not reach the Gantry server at ${apiUrl}.`)
+    throw new ApiError(0, 'network', `Could not reach the Carrack server at ${apiUrl}.`)
   }
   if (response.status === 204) return undefined as T
   const text = await response.text()
@@ -607,9 +607,9 @@ export function createClient(apiUrl: string, options: Options = {}) {
     saveDomains: (o: string, domains: AutoJoinDomain[]) =>
       call<{ domains: AutoJoinDomain[] }>('PUT', `${org(o)}/domains`, { domains }).then((body) => body.domains),
 
-    /** `provider` is `gantry-cloud` on a cloud-mode server, where every org signs in through Gantry Cloud. */
+    /** `provider` is `carrack-cloud` on a cloud-mode server, where every org signs in through Carrack Cloud. */
     ssoEnabled: (o: string) => call<{ enabled: boolean; provider?: string }>('GET', `/auth/${seg(o)}/sso`),
-    /** On a cloud-mode server, false until the server has registered with Gantry Cloud. */
+    /** On a cloud-mode server, false until the server has registered with Carrack Cloud. */
     cloudSignInEnabled: () => call<{ enabled: boolean; provider?: string }>('GET', '/auth/sso'),
     /** `code_verifier` is omitted only for IdP-initiated SAML sign-ins, which no dashboard started. */
     exchangeCode: (body: { code: string; code_verifier?: string }) =>
@@ -628,8 +628,8 @@ export const signInErrors: Record<string, string> = {
   sso_not_configured: 'Single sign-on is not set up for this organization.',
   temporarily_unavailable: 'The identity provider could not be reached. Try again in a moment.',
   access_denied: 'The identity provider refused the sign-in, or your account is not allowed in this organization.',
-  login_required: 'Gantry Cloud needs you to sign in again.',
-  server_error: 'The Gantry server failed to complete the sign-in.',
+  login_required: 'Carrack Cloud needs you to sign in again.',
+  server_error: 'The Carrack server failed to complete the sign-in.',
 }
 
 /** Member rows are `{ user, role, created_at }`; early drafts of the contract sent flat fields. */

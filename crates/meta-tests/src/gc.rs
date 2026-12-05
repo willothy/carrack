@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error,
     audit::AuditQuery,
     gc::{GcKind, GcRun, GcStatus, GcTrigger, RetentionPolicy},
     meta::MetaStore,
     model::{BlobLink, Publish, RefKind, VersionRef, new_id},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 
 use crate::support::{audit, publish, setup};
@@ -118,7 +118,7 @@ pub async fn stale_uploads_page_by_id(meta: &dyn MetaStore) {
     let (_, registry) = setup(meta).await;
     let mut ids = Vec::new();
     for i in 0..3 {
-        let upload = gantry_core::model::Upload {
+        let upload = carrack_core::model::Upload {
             id: format!("u{i}"),
             registry_id: registry.id.clone(),
             package_name: "app".into(),

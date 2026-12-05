@@ -1,9 +1,9 @@
 //! Company SSO enforcement: a company that verified a domain, has SSO, and
-//! turned enforcement on is the only way into Gantry Cloud for addresses at
+//! turned enforcement on is the only way into Carrack Cloud for addresses at
 //! that domain. Email links, GitHub, and Google are refused for them, and
 //! their browser sessions and API tokens from any other sign-in stop working.
 
-use gantry_core::Result;
+use carrack_core::Result;
 
 use crate::{Cloud, db::db_err};
 

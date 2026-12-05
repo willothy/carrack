@@ -8,13 +8,13 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::AuditQuery,
     auth::{Token, TokenKind},
     service::NewToken,
 };
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ struct Activity {
 struct Settings {
     /// The base URL to configure at the IdP.
     endpoint_url: String,
-    /// Where the IdP's requests arrive: this server, or Gantry Cloud, which
+    /// Where the IdP's requests arrive: this server, or Carrack Cloud, which
     /// relays them here.
     served_by: &'static str,
     token: Option<TokenInfo>,
@@ -72,7 +72,7 @@ fn info(token: &Token) -> TokenInfo {
 }
 
 async fn scim_tokens(state: &ApiState, org_id: &str) -> Result<Vec<Token>, ApiError> {
-    let tokens = state.gantry.meta.list_tokens(Some(org_id)).await?;
+    let tokens = state.carrack.meta.list_tokens(Some(org_id)).await?;
     Ok(tokens.into_iter().filter(|t| t.kind == TokenKind::Scim).collect())
 }
 
@@ -86,7 +86,7 @@ async fn settings(state: &ApiState, org_id: &str, slug: &str) -> Result<Settings
             limit: 1,
             ..Default::default()
         };
-        if let Some(event) = state.gantry.meta.list_audit(&query).await?.into_iter().next()
+        if let Some(event) = state.carrack.meta.list_audit(&query).await?.into_iter().next()
             && activity.as_ref().is_none_or(|a: &Activity| a.at < event.at)
         {
             activity =
@@ -95,7 +95,7 @@ async fn settings(state: &ApiState, org_id: &str, slug: &str) -> Result<Settings
     }
     Ok(Settings {
         endpoint_url: crate::scim::base_url(state, slug),
-        served_by: if state.settings.cloud.is_some() { "gantry-cloud" } else { "server" },
+        served_by: if state.settings.cloud.is_some() { "carrack-cloud" } else { "server" },
         token: tokens.iter().filter(|t| t.revoked_at.is_none()).max_by_key(|t| t.created_at).map(info),
         last_activity: activity,
     })
@@ -129,10 +129,10 @@ async fn rotate(
         allowed_cidrs: Vec::new(),
         expires_at: None,
     };
-    let (token, secret) = state.gantry.issue_token(&ctx, new).await?;
+    let (token, secret) = state.carrack.issue_token(&ctx, new).await?;
     for old in previous.iter().filter(|t| t.revoked_at.is_none()) {
         let details = json!({ "kind": TokenKind::Scim, "reason": "scim.rotate", "replaced_by": token.id });
-        state.gantry.meta.revoke_token(&old.id, &ctx.audit(Some(&org.id), "token.revoke", &old.id, details)).await?;
+        state.carrack.meta.revoke_token(&old.id, &ctx.audit(Some(&org.id), "token.revoke", &old.id, details)).await?;
     }
     let settings = settings(&state, &org.id, &org.slug).await?;
     Ok((StatusCode::CREATED, Json(Created { settings, secret })))
@@ -152,7 +152,7 @@ async fn disable(
     for token in live {
         let details = json!({ "kind": TokenKind::Scim, "reason": "scim.disable" });
         state
-            .gantry
+            .carrack
             .meta
             .revoke_token(&token.id, &ctx.audit(Some(&org.id), "token.revoke", &token.id, details))
             .await?;

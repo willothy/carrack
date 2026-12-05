@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gantry_core::{Error, Result};
+use carrack_core::{Error, Result};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox};
 
 #[derive(Clone, Debug)]

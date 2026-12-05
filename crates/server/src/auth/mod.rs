@@ -1,8 +1,8 @@
 //! Sign-in under `/auth`: SSO through an org's OIDC provider, sessions for
 //! the dashboard, and trusted publishing's token exchange.
 //!
-//! SSO uses PKCE twice: the dashboard proves to Gantry that it started the
-//! sign-in it redeems, and Gantry proves the same to the IdP.
+//! SSO uses PKCE twice: the dashboard proves to Carrack that it started the
+//! sign-in it redeems, and Carrack proves the same to the IdP.
 
 mod callback;
 mod exchange;
@@ -22,15 +22,15 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use chrono::{Duration, Utc};
-use gantry_core::{
-    Ctx, Error, Gantry,
+use carrack_core::{
+    Carrack, Ctx, Error,
     auth::{Principal, hash_secret},
     identity::{SignIn, SsoCode, User},
     model::Org,
 };
-use gantry_oidc::random_secret;
-use gantry_saml::ServiceProvider;
+use carrack_oidc::random_secret;
+use carrack_saml::ServiceProvider;
+use chrono::{Duration, Utc};
 use url::Url;
 
 use crate::api::ApiState;
@@ -52,7 +52,7 @@ pub(crate) fn router(state: ApiState) -> Router {
 }
 
 /// The cookie that binds a sign-in to the browser that started it.
-const BINDING_COOKIE: &str = "gantry_sign_in";
+const BINDING_COOKIE: &str = "carrack_sign_in";
 
 /// Binds a sign-in to this browser (against login CSRF): returns the secret
 /// to keep in [`BINDING_COOKIE`] and the `Set-Cookie` value for it. The
@@ -61,9 +61,9 @@ const BINDING_COOKIE: &str = "gantry_sign_in";
 /// another browser finds nothing. A SAML response arrives as a cross-site
 /// POST, so over https the cookie is `SameSite=None; Secure`; over plain
 /// http (development) it is `Lax`, which same-site POSTs still carry.
-fn bind_browser(gantry: &Gantry) -> (String, HeaderValue) {
+fn bind_browser(carrack: &Carrack) -> (String, HeaderValue) {
     let secret = random_secret();
-    let same_site = if gantry.config.public_url.scheme() == "https" { "None; Secure" } else { "Lax" };
+    let same_site = if carrack.config.public_url.scheme() == "https" { "None; Secure" } else { "Lax" };
     let cookie = format!(
         "{BINDING_COOKIE}={secret}; Path=/auth; Max-Age={}; HttpOnly; SameSite={same_site}",
         login::SIGN_IN_TTL.num_seconds()
@@ -89,15 +89,15 @@ fn browser_binding(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The redirect URI to register at the IdP.
-pub(crate) fn callback_url(gantry: &Gantry) -> String {
-    gantry.config.public_url.join("auth/callback").map(String::from).unwrap_or_default()
+pub(crate) fn callback_url(carrack: &Carrack) -> String {
+    carrack.config.public_url.join("auth/callback").map(String::from).unwrap_or_default()
 }
 
-/// Gantry as a SAML service provider for an org: its entity id (the SP
+/// Carrack as a SAML service provider for an org: its entity id (the SP
 /// metadata URL) and its Assertion Consumer Service.
-pub(crate) fn saml_sp(gantry: &Gantry, org: &str) -> ServiceProvider {
+pub(crate) fn saml_sp(carrack: &Carrack, org: &str) -> ServiceProvider {
     let url = |path: &str| {
-        gantry.config.public_url.join(&format!("auth/{org}/saml/{path}")).map(String::from).unwrap_or_default()
+        carrack.config.public_url.join(&format!("auth/{org}/saml/{path}")).map(String::from).unwrap_or_default()
     };
     ServiceProvider { entity_id: url("metadata"), acs_url: url("acs") }
 }
@@ -138,7 +138,7 @@ async fn allowed_domain(state: &ApiState, org: &Org, allowed: &[String], email: 
         return Ok(());
     }
     let now = Utc::now();
-    let invitations = state.gantry.meta.invitations_for_email(email).await?;
+    let invitations = state.carrack.meta.invitations_for_email(email).await?;
     if invitations.iter().any(|i| i.org_id == org.id && i.expires_at > now) {
         return Ok(());
     }
@@ -163,7 +163,7 @@ async fn issue_code(
         sign_in: Some(sign_in),
         expires_at: Utc::now() + CODE_TTL,
     };
-    state.gantry.meta.create_sso_code(&grant).await?;
+    state.carrack.meta.create_sso_code(&grant).await?;
     Ok(code)
 }
 
@@ -177,7 +177,7 @@ impl FromRequestParts<ApiState> for Client {
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, Infallible> {
         Ok(Self(Ctx {
             principal: Principal::Anonymous,
-            ip: state.gantry.client_ip(&parts.headers, &parts.extensions),
+            ip: state.carrack.client_ip(&parts.headers, &parts.extensions),
             user_agent: parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned),
         }))
     }

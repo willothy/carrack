@@ -1,5 +1,5 @@
-//! Gantry Cloud as an OpenID Connect provider. Clients are the dashboard
-//! (`gantry-dashboard`, public, PKCE), the hosted registry server, and each
+//! Carrack Cloud as an OpenID Connect provider. Clients are the dashboard
+//! (`carrack-dashboard`, public, PKCE), the hosted registry server, and each
 //! linked registry server (confidential). First-party clients need no
 //! consent screen: signing in is the consent.
 

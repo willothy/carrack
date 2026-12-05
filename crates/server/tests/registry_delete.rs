@@ -6,12 +6,12 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     encryption::EncryptionKey,
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 
 use object_store::memory::InMemory;
@@ -54,23 +54,23 @@ impl Server {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let key: EncryptionKey = B64.encode([7u8; 32]).parse().unwrap();
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(
-        Gantry::new(meta, blobs, config)
+    let carrack = Arc::new(
+        Carrack::new(meta, blobs, config)
             .await
             .unwrap()
             .with_encryption_key(key.clone())
             .with_outbound(Policy::new(vec!["127.0.0.0/8".parse().unwrap()])),
     );
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let settings = gantry_server::Settings { encryption_key: Some(key), ..Default::default() };
-    let app = gantry_server::app_with(gantry, settings).into_make_service_with_connect_info::<SocketAddr>();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let settings = carrack_server::Settings { encryption_key: Some(key), ..Default::default() };
+    let app = carrack_server::app_with(carrack, settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let server = Server { base, admin, http: Client::new(), _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gantry_core::{Error, Result, blob::Bucket};
+use carrack_core::{Error, Result, blob::Bucket};
 use turso::Connection;
 
 use super::{
@@ -35,7 +35,7 @@ pub(crate) async fn restore(path: &str, log: &BucketLog) -> Result<()> {
         }
     }
     Err(Error::Database(format!(
-        "the metadata log kept changing during {ATTEMPTS} restore attempts; is another gantry writing to it?"
+        "the metadata log kept changing during {ATTEMPTS} restore attempts; is another carrack writing to it?"
     )))
 }
 
@@ -169,7 +169,7 @@ async fn restore_once(path: &str, bucket: &Bucket) -> Result<Outcome> {
         Ok(()) => {}
         Err(object_store::Error::AlreadyExists { .. }) => {
             return Err(Error::Database(format!(
-                "another gantry restored the metadata log into generation {next} at the same time"
+                "another carrack restored the metadata log into generation {next} at the same time"
             )));
         }
         Err(err) => return Err(log_err("writing the restored metadata snapshot", err)),

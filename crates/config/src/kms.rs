@@ -1,5 +1,5 @@
 //! Envelope encryption: data keys that a key management service wraps, so
-//! the keys Gantry encrypts with are stored only wrapped and Gantry holds no
+//! the keys Carrack encrypts with are stored only wrapped and Carrack holds no
 //! long-lived key of its own. AWS KMS authenticates through the AWS
 //! credential chain (environment, web identity for IRSA, the ECS task role,
 //! the instance role); Vault transit through a Vault token (a file that
@@ -180,7 +180,7 @@ impl AwsKms {
             };
         // The S3 client's credential chain is the standard one: environment,
         // web identity (IRSA), ECS task role, then the instance role.
-        let s3 = AmazonS3Builder::from_env().with_bucket_name("gantry-kms").with_region(&region).build()?;
+        let s3 = AmazonS3Builder::from_env().with_bucket_name("carrack-kms").with_region(&region).build()?;
         Ok(Self { credentials: s3.credentials().clone(), region, endpoint, http: reqwest::Client::new() })
     }
 
@@ -229,8 +229,10 @@ impl AwsKms {
 }
 
 /// Bound into every wrap, so a ciphertext from another use of the key does
-/// not unwrap as a Gantry data key.
+/// not unwrap as a Carrack data key.
 fn context() -> Value {
+    // The value is historical (from before the rename to Carrack): data keys wrapped with it unwrap only
+    // with the same context, so it must not change.
     json!({ "purpose": "gantry-data-key" })
 }
 
@@ -250,7 +252,7 @@ impl Vault {
     fn new(options: &KmsOptions) -> anyhow::Result<Self> {
         let addr = match &options.endpoint {
             Some(url) => url.clone(),
-            None => std::env::var("VAULT_ADDR").context("set VAULT_ADDR or GANTRY_KMS_ENDPOINT for Vault")?.parse()?,
+            None => std::env::var("VAULT_ADDR").context("set VAULT_ADDR or CARRACK_KMS_ENDPOINT for Vault")?.parse()?,
         };
         let auth = match (&options.vault_kubernetes_role, &options.vault_token) {
             (Some(role), _) => VaultAuth::Kubernetes {
@@ -264,9 +266,9 @@ impl Vault {
                 Ok(token) if !token.is_empty() => Secret::fixed("VAULT_TOKEN", token),
                 _ => {
                     let home =
-                        std::env::var("HOME").context("no Vault token: set GANTRY_VAULT_TOKEN or VAULT_TOKEN")?;
+                        std::env::var("HOME").context("no Vault token: set CARRACK_VAULT_TOKEN or VAULT_TOKEN")?;
                     SecretRef::File(PathBuf::from(home).join(".vault-token")).load("the Vault token").context(
-                        "no Vault token: set GANTRY_VAULT_TOKEN, VAULT_TOKEN, or GANTRY_VAULT_KUBERNETES_ROLE",
+                        "no Vault token: set CARRACK_VAULT_TOKEN, VAULT_TOKEN, or CARRACK_VAULT_KUBERNETES_ROLE",
                     )?
                 }
             }),
@@ -358,15 +360,15 @@ mod tests {
 
     #[test]
     fn parses_keys() {
-        assert_eq!("awskms:alias/gantry".parse(), Ok(KmsKey::Aws("alias/gantry".into())));
-        assert_eq!("vault:gantry".parse(), Ok(KmsKey::Vault { mount: "transit".into(), name: "gantry".into() }));
+        assert_eq!("awskms:alias/carrack".parse(), Ok(KmsKey::Aws("alias/carrack".into())));
+        assert_eq!("vault:carrack".parse(), Ok(KmsKey::Vault { mount: "transit".into(), name: "carrack".into() }));
         assert_eq!(
-            "vault:secret/transit/gantry".parse(),
-            Ok(KmsKey::Vault { mount: "secret/transit".into(), name: "gantry".into() })
+            "vault:secret/transit/carrack".parse(),
+            Ok(KmsKey::Vault { mount: "secret/transit".into(), name: "carrack".into() })
         );
         assert!("gcpkms:x".parse::<KmsKey>().is_err());
         assert!("vault:".parse::<KmsKey>().is_err());
-        let key: KmsKey = "awskms:alias/gantry".parse().unwrap();
+        let key: KmsKey = "awskms:alias/carrack".parse().unwrap();
         assert_eq!(key.data_key_id(), key.clone().data_key_id());
         assert!(key.data_key_id().starts_with("kms-") && key.data_key_id().len() == 16);
     }

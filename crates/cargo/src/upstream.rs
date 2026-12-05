@@ -2,7 +2,7 @@
 //! (`https://index.crates.io`).
 //!
 //! Index files are documents cached with the registry's TTL and served as
-//! the upstream wrote them; `config.json` stays Gantry's own, so downloads
+//! the upstream wrote them; `config.json` stays Carrack's own, so downloads
 //! come back here. A `.crate` is fetched from the upstream's `dl` the first
 //! time it is downloaded, checked against the index line's `cksum`, and
 //! recorded as an ordinary version whose metadata is that line.
@@ -14,9 +14,8 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
-use futures::{StreamExt, TryStreamExt};
-use gantry_core::{
-    Digest, Error, Gantry,
+use carrack_core::{
+    Carrack, Digest, Error,
     audit::{Actor, AuditRecord},
     auth::Action,
     digest::Algorithm,
@@ -24,6 +23,7 @@ use gantry_core::{
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Document, Fetched, Source},
 };
+use futures::{StreamExt, TryStreamExt};
 use serde_json::Value;
 use url::Url;
 
@@ -31,11 +31,11 @@ use crate::{CargoError, Result, download, names, registry::Access};
 
 /// Fetches `path` below the upstream index, sending the registry's token
 /// (cargo's bare `Authorization` header) when it has one.
-async fn upstream_document(gantry: &Arc<Gantry>, registry: &Registry, path: &str) -> Result<Option<Document>, Error> {
+async fn upstream_document(carrack: &Arc<Carrack>, registry: &Registry, path: &str) -> Result<Option<Document>, Error> {
     let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
     let url = format!("{}/{path}", upstream.url.trim_end_matches('/'));
-    let credentials = gantry.upstream.credentials(registry)?;
-    upstream::document(gantry, registry, &format!("index/{path}"), move |http| {
+    let credentials = carrack.upstream.credentials(registry)?;
+    upstream::document(carrack, registry, &format!("index/{path}"), move |http| {
         let request = http.get(&url).map_err(Error::upstream)?;
         Ok(match credentials {
             Some(credentials) => request.header(header::AUTHORIZATION, credentials.password),
@@ -54,14 +54,14 @@ fn with_status(mut response: Response, status: CacheStatus) -> Response {
 /// crate, the versions cached so far are served instead.
 pub async fn index_file(access: &Access, name: &str, path: &str, headers: &HeaderMap) -> Result<Response> {
     access.authorize(Some(name), Action::Read)?;
-    let document = match upstream_document(&access.gantry, &access.registry, path).await {
+    let document = match upstream_document(&access.carrack, &access.registry, path).await {
         Ok(Some(document)) => document,
         Ok(None) => return Err(CargoError::not_found(format!("crate `{name}`"))),
         Err(Error::Upstream(message)) => {
             tracing::warn!(krate = name, error = %message, "upstream unavailable; serving the cached versions");
-            let package = access.gantry.meta.package_by_folded_name(&access.registry.id, name).await?;
+            let package = access.carrack.meta.package_by_folded_name(&access.registry.id, name).await?;
             let versions = match &package {
-                Some(package) => access.gantry.meta.list_versions(&package.id).await?,
+                Some(package) => access.carrack.meta.list_versions(&package.id).await?,
                 None => Vec::new(),
             };
             if versions.is_empty() {
@@ -80,7 +80,7 @@ pub async fn index_file(access: &Access, name: &str, path: &str, headers: &Heade
 /// The index line of `name@version` from the cached or upstream index file.
 async fn index_line(access: &Access, name: &str, version: &str) -> Result<Value> {
     let path = names::index_path(name);
-    let document = upstream_document(&access.gantry, &access.registry, &path)
+    let document = upstream_document(&access.carrack, &access.registry, &path)
         .await?
         .ok_or_else(|| CargoError::not_found(format!("crate `{name}`")))?;
     document
@@ -119,7 +119,7 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
     let expected: Digest = format!("sha256:{cksum}")
         .parse()
         .map_err(|_| Error::upstream(format!("the index line of `{name}@{version}` has no valid cksum")))?;
-    let config = upstream_document(&access.gantry, &access.registry, "config.json")
+    let config = upstream_document(&access.carrack, &access.registry, "config.json")
         .await?
         .ok_or_else(|| Error::upstream("the upstream index has no config.json"))?;
     let config: Value = serde_json::from_slice(&config.body)
@@ -134,14 +134,14 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
     // The token goes only to the index's own origin, as cargo sends it.
     let index: Option<Url> = access.registry.upstream.as_ref().and_then(|u| u.url.parse().ok());
     let token = match index.is_some_and(|index| index.origin() == url.origin()) {
-        true => access.gantry.upstream.credentials(&access.registry)?.map(|c| c.password),
+        true => access.carrack.upstream.credentials(&access.registry)?.map(|c| c.password),
         false => None,
     };
     if let Some(fields) = line.as_object_mut() {
         fields.remove("yanked");
     }
 
-    let http = access.gantry.upstream.http.clone();
+    let http = access.carrack.upstream.http.clone();
     let open = move || async move {
         let mut request = http.get(url.as_str()).map_err(Error::upstream)?;
         if let Some(token) = token {
@@ -164,13 +164,13 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
             "the upstream sent a .crate whose checksum is {actual}, not the index's {wanted}; refusing to cache it"
         ))),
     };
-    let (gantry, registry) = (access.gantry.clone(), access.registry.clone());
+    let (carrack, registry) = (access.carrack.clone(), access.registry.clone());
     let target = format!("{}/{}/{name}@{version}", access.org, access.registry.slug);
     let (package, number) = (name.clone(), version.to_owned());
     let record = move |digest: Digest, size: u64| async move {
         let size = size as i64;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/gzip".to_owned()) };
-        gantry.link_blob(&registry, &package, &link).await?;
+        carrack.link_blob(&registry, &package, &link).await?;
         let audit = AuditRecord {
             org_id: Some(registry.org_id.clone()),
             actor: Actor::system(),
@@ -191,10 +191,10 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
             tags: Vec::new(),
             created_by: None,
         };
-        gantry.meta.publish(&publish, &audit).await.map(drop)
+        carrack.meta.publish(&publish, &audit).await.map(drop)
     };
     let key = format!("{}/crate/{}@{version}", access.registry.id, name.to_ascii_lowercase());
-    match upstream::fetch_blob(&access.gantry, key, Algorithm::Sha256, open, check, record).await? {
+    match upstream::fetch_blob(&access.carrack, key, Algorithm::Sha256, open, check, record).await? {
         Fetched::Streaming { size, body } => {
             let mut response = Response::builder()
                 .status(StatusCode::OK)

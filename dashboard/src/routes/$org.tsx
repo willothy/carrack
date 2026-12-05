@@ -62,11 +62,11 @@ function OrgLayout() {
 }
 
 /** Where to go after the next sign-in completes; the org list reads it (see `orgs.tsx`). */
-export const afterSignInKey = 'gantry.after-sign-in'
+export const afterSignInKey = 'carrack.after-sign-in'
 
 /**
  * The org's sign-in rules keep this session out. For a missing second factor, the way back in is to turn it on and
- * sign in again, which Gantry Cloud now finishes with the second factor.
+ * sign in again, which Carrack Cloud now finishes with the second factor.
  */
 function Blocked({ org, slug, reason }: { org: string; slug: string; reason: MembershipBlock }) {
   const target = useTarget()
@@ -90,7 +90,7 @@ function Blocked({ org, slug, reason }: { org: string; slug: string; reason: Mem
           <>
             <h1 className="text-base font-semibold">{org} requires two-factor authentication</h1>
             <p className="text-sm text-muted-foreground">
-              Turn on an authenticator app or a passkey for your Gantry Cloud account, then sign in again to get back in. Signing in through your
+              Turn on an authenticator app or a passkey for your Carrack Cloud account, then sign in again to get back in. Signing in through your
               company’s single sign-on also counts.
             </p>
             <div className="mt-2 flex flex-wrap justify-center gap-2">

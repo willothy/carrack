@@ -14,7 +14,7 @@ impl Run<'_> {
     /// bucket whose session no longer exists, once they are as old.
     pub(super) async fn sweep_uploads(&mut self) -> Result<()> {
         let before = self.now - self.config.upload_ttl;
-        let meta = &self.gantry.meta;
+        let meta = &self.carrack.meta;
         let mut after: Option<String> = None;
         loop {
             self.keep_lease().await?;
@@ -25,7 +25,7 @@ impl Run<'_> {
                 let freed = if self.record.dry_run {
                     upload.size as u64
                 } else {
-                    let freed = self.gantry.blobs.purge_upload(&upload.id).await?;
+                    let freed = self.carrack.blobs.purge_upload(&upload.id).await?;
                     meta.delete_upload(&upload.id).await?;
                     freed
                 };
@@ -35,7 +35,7 @@ impl Run<'_> {
         }
 
         let mut leftovers: HashMap<String, (u64, bool)> = HashMap::new();
-        let mut parts = self.gantry.blobs.list_upload_parts();
+        let mut parts = self.carrack.blobs.list_upload_parts();
         while let Some(part) = parts.next().await {
             let (id, object) = part?;
             let entry = leftovers.entry(id).or_insert((0, true));
@@ -48,7 +48,7 @@ impl Run<'_> {
                 continue;
             }
             if !self.record.dry_run {
-                self.gantry.blobs.purge_upload(&id).await?;
+                self.carrack.blobs.purge_upload(&id).await?;
             }
             self.record.stats.uploads_deleted += 1;
             self.record.stats.bytes_freed += size;
@@ -62,7 +62,7 @@ impl Run<'_> {
         let mut after: Option<Digest> = None;
         loop {
             self.keep_lease().await?;
-            let candidates = self.gantry.meta.unreferenced_blobs(cutoff, after.as_ref(), PAGE).await?;
+            let candidates = self.carrack.meta.unreferenced_blobs(cutoff, after.as_ref(), PAGE).await?;
             let Some(last) = candidates.last() else { break };
             after = Some(last.digest.clone());
             for candidate in candidates {
@@ -84,7 +84,7 @@ impl Run<'_> {
     /// written before the grace period.
     pub(super) async fn sweep_orphans(&mut self) -> Result<()> {
         let cutoff = self.now - self.config.grace;
-        let mut objects = self.gantry.blobs.list_blobs();
+        let mut objects = self.carrack.blobs.list_blobs();
         let mut batch = Vec::new();
         loop {
             let next = objects.next().await.transpose()?;
@@ -98,7 +98,7 @@ impl Run<'_> {
             }
             self.keep_lease().await?;
             let digests: Vec<Digest> = batch.iter().map(|(digest, _)| digest.clone()).collect();
-            let missing = self.gantry.meta.missing_blobs(&digests).await?;
+            let missing = self.carrack.meta.missing_blobs(&digests).await?;
             for (digest, size) in batch.drain(..).filter(|(digest, _)| missing.contains(digest)) {
                 if self.record.dry_run {
                     self.report_blob(&digest, size, true);
@@ -120,11 +120,11 @@ impl Run<'_> {
     /// the claim finds the blob referenced again. A failure after the claim
     /// leaves the blob claimed for the next run to finish.
     async fn collect(&self, digest: &Digest, size: i64) -> Result<bool> {
-        if !self.gantry.meta.claim_blob(digest, size, self.now - self.config.grace).await? {
+        if !self.carrack.meta.claim_blob(digest, size, self.now - self.config.grace).await? {
             return Ok(false);
         }
-        self.gantry.blobs.delete(digest).await?;
-        self.gantry.meta.delete_claimed_blob(digest).await?;
+        self.carrack.blobs.delete(digest).await?;
+        self.carrack.meta.delete_claimed_blob(digest).await?;
         Ok(true)
     }
 }

@@ -8,9 +8,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use carrack_core::auth::hash_secret;
+use carrack_oidc::pkce_challenge;
 use chrono::{Duration, Utc};
-use gantry_core::auth::hash_secret;
-use gantry_oidc::pkce_challenge;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -148,7 +148,7 @@ pub async fn token(
     if !verifier_ok {
         return invalid_grant("code_verifier does not match the code_challenge");
     }
-    let user = accounts::user(&cloud, &user_id).await?.ok_or(gantry_core::Error::Unauthenticated)?;
+    let user = accounts::user(&cloud, &user_id).await?.ok_or(carrack_core::Error::Unauthenticated)?;
     let scopes: Vec<&str> = scope.split(' ').collect();
     let ttl = if scopes.contains(&"cloud") { CLOUD_TOKEN_TTL } else { USERINFO_TOKEN_TTL };
 

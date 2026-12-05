@@ -1,18 +1,18 @@
 //! Trusted publishing: `POST /auth/oidc/exchange` trades a CI provider's
-//! OIDC token for a short-lived Gantry token with a trust policy's grants.
+//! OIDC token for a short-lived Carrack token with a trust policy's grants.
 
 use std::collections::{BTreeMap, HashMap};
 
 use axum::{Json, extract::State};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use chrono::{Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::{Actor, ActorKind, AuditRecord},
     auth::{TokenKind, glob_match},
     service::NewToken,
 };
-use gantry_oidc::{Claims, Expected};
+use carrack_oidc::{Claims, Expected};
+use chrono::{Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ pub async fn exchange(
     Client(ctx): Client,
     Json(body): Json<ExchangeRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let org = meta.org_by_slug(&body.org).await?.ok_or_else(|| Error::not_found(format!("org {}", body.org)))?;
     let issuer =
         unverified_issuer(&body.token).ok_or_else(|| Error::forbidden("the token is not a JWT with an issuer"))?;
@@ -56,7 +56,7 @@ pub async fn exchange(
         return Err(Error::forbidden(format!("no trust policy in {} accepts tokens from {issuer}", org.slug)).into());
     }
 
-    let public_url = state.gantry.config.public_url.as_str().trim_end_matches('/').to_owned();
+    let public_url = state.carrack.config.public_url.as_str().trim_end_matches('/').to_owned();
     let mut verified: HashMap<String, Result<Claims, String>> = HashMap::new();
     let mut matched = None;
     for policy in &policies {
@@ -107,6 +107,6 @@ pub async fn exchange(
     });
     let actor = Actor { kind: ActorKind::Workload, id: Some(subject), name: Some(issuer), token: None };
     let audit = AuditRecord { actor, ..ctx.audit(Some(&org.id), "token.exchange", "", details) };
-    let (_, token) = state.gantry.mint_token(new, None, audit).await?;
+    let (_, token) = state.carrack.mint_token(new, None, audit).await?;
     Ok(Json(json!({ "token": token, "expires_at": expires_at })))
 }

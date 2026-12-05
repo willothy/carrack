@@ -1,5 +1,5 @@
 //! Verified domains: email domains an org proves it controls with a DNS TXT
-//! record at `_gantry-verification.<domain>`, which SSO enforcement applies
+//! record at `_carrack-verification.<domain>`, which SSO enforcement applies
 //! to. Several orgs may verify the same domain: verification only ever
 //! restricts how people sign in to the org that holds it.
 
@@ -9,9 +9,9 @@ use axum::{
     http::StatusCode,
     routing::{delete, get, post},
 };
+use carrack_core::{Error, identity::VerifiedDomain};
+use carrack_oidc::random_secret;
 use chrono::Utc;
-use gantry_core::{Error, identity::VerifiedDomain};
-use gantry_oidc::random_secret;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ pub(super) fn routes() -> Router<ApiState> {
 
 /// The record that proves `domain`: its name and the value it must hold.
 fn txt_record(domain: &VerifiedDomain) -> (String, String) {
-    (format!("_gantry-verification.{}", domain.domain), format!("gantry-verification={}", domain.token))
+    (format!("_carrack-verification.{}", domain.domain), format!("carrack-verification={}", domain.token))
 }
 
 fn view(domain: &VerifiedDomain) -> Value {
@@ -46,7 +46,7 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let domains = state.gantry.meta.verified_domains(&org.id).await?;
+    let domains = state.carrack.meta.verified_domains(&org.id).await?;
     Ok(Json(json!({ "domains": domains.iter().map(view).collect::<Vec<_>>() })))
 }
 
@@ -66,7 +66,7 @@ async fn add(
     if !valid_domain(&domain) {
         return Err(Error::invalid(format!("{:?} is not a domain name", body.domain)).into());
     }
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     if meta.verified_domains(&org.id).await?.iter().any(|d| d.domain == domain) {
         return Err(Error::conflict(format!("{domain} is already listed")).into());
     }
@@ -90,7 +90,7 @@ async fn verify(
     Path((org, domain)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let record = meta
         .verified_domains(&org.id)
         .await?
@@ -118,7 +118,7 @@ async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     let audit = ctx.audit(Some(&org.id), "sso.domain.delete", &domain, json!({ "domain": domain }));
-    if !state.gantry.meta.delete_verified_domain(&org.id, &domain, &audit).await? {
+    if !state.carrack.meta.delete_verified_domain(&org.id, &domain, &audit).await? {
         return Err(Error::not_found(format!("domain {domain}")).into());
     }
     Ok(StatusCode::NO_CONTENT)

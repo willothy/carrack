@@ -1,7 +1,7 @@
 //! Invitations: an org administrator offers membership to an email address,
 //! and the person accepts it once signed in with that verified email.
 //!
-//! An email is trusted for an invitation when the session came from Gantry
+//! An email is trusted for an invitation when the session came from Carrack
 //! Cloud (which verifies every address it hands out) or from the inviting
 //! org's own SSO connection. A session from another org's IdP is not: that
 //! org's administrators control what email it asserts. Sign-ins through an
@@ -13,13 +13,13 @@ use axum::{
     http::StatusCode,
     routing::{delete, get, post},
 };
-use chrono::{DateTime, Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::{Credential, TokenKind},
     identity::{Invitation, Role, User},
     model::{Org, new_id},
 };
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -49,7 +49,7 @@ struct InvitationView {
 
 async fn view(state: &ApiState, invitation: Invitation) -> Result<InvitationView, ApiError> {
     let invited_by = match &invitation.invited_by {
-        Some(id) => state.gantry.meta.user(id).await?,
+        Some(id) => state.carrack.meta.user(id).await?,
         None => None,
     };
     Ok(InvitationView {
@@ -70,7 +70,7 @@ async fn list(
 ) -> Result<Json<Vec<InvitationView>>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     let mut views = Vec::new();
-    for invitation in state.gantry.meta.list_invitations(&org.id).await? {
+    for invitation in state.carrack.meta.list_invitations(&org.id).await? {
         views.push(view(&state, invitation).await?);
     }
     Ok(Json(views))
@@ -112,7 +112,7 @@ async fn create(
     Json(body): Json<CreateInvitation>,
 ) -> Result<(StatusCode, Json<InvitationView>), ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let email = body.email.trim().to_ascii_lowercase();
     if !valid_email(&email) {
         return Err(Error::invalid(format!("{:?} is not an email address", body.email)).into());
@@ -151,7 +151,7 @@ async fn remove(
     Path((org, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let invitation = meta.invitation(&id).await?.filter(|i| i.org_id == org.id);
     let invitation = invitation.ok_or_else(|| Error::not_found(format!("invitation {id}")))?;
     let audit = ctx.audit(Some(&org.id), "invitation.delete", &id, json!({ "email": invitation.email }));
@@ -187,7 +187,7 @@ struct MyInvitation {
 /// Open invitations to the signed-in user's email.
 async fn mine(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Vec<MyInvitation>>, ApiError> {
     let (credential, user) = invitee(&ctx)?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let now = Utc::now();
     let mut views = Vec::new();
     for invitation in meta.invitations_for_email(&user.email).await? {
@@ -221,7 +221,7 @@ async fn accept(
     Path(id): Path<String>,
 ) -> Result<Json<Accepted>, ApiError> {
     let (credential, user) = invitee(&ctx)?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let not_found = || Error::not_found(format!("invitation {id}"));
     let invitation = meta.invitation(&id).await?.ok_or_else(not_found)?;
     if invitation.email != user.email.to_ascii_lowercase() || !trusted_for(credential, &invitation.org_id) {

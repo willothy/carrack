@@ -1,12 +1,12 @@
 //! Outbound HTTP to URLs that users configure: pull-through cache upstreams,
 //! OIDC discovery, key sets, and token endpoints, and whatever those point at
 //! (Docker's token realm, redirects). An org administrator chooses these
-//! URLs, so without a guard they could make Gantry fetch cloud metadata
+//! URLs, so without a guard they could make Carrack fetch cloud metadata
 //! (`169.254.169.254`), its own loopback services, or the private network,
 //! and read the answer back.
 //!
 //! [`Client`] refuses every address that is not globally routable, unless
-//! the operator allows it (`GANTRY_OUTBOUND_ALLOW_CIDRS`):
+//! the operator allows it (`CARRACK_OUTBOUND_ALLOW_CIDRS`):
 //! - hostnames are checked by its DNS resolver as they are connected to, so
 //!   a name that resolves differently at request time (DNS rebinding) and
 //!   names reached through redirects are covered;
@@ -33,7 +33,7 @@ use url::{Host, Url};
 /// How many redirects a request follows at most.
 pub const MAX_REDIRECTS: usize = 5;
 
-/// A request Gantry will not send.
+/// A request Carrack will not send.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Refused(String);
@@ -57,7 +57,7 @@ impl Policy {
 
     fn refuse(&self, host: &str, ip: IpAddr) -> Refused {
         Refused(format!(
-            "{host} is {ip}, which is not a public address; to reach it, add it to GANTRY_OUTBOUND_ALLOW_CIDRS"
+            "{host} is {ip}, which is not a public address; to reach it, add it to CARRACK_OUTBOUND_ALLOW_CIDRS"
         ))
     }
 

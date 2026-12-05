@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
-# Runs Gantry Cloud for dashboard development and the cloud Playwright tests, as scripts/cloud-e2e.sh sets it up:
-# gantry-cloud on Postgres (dev mode: sign-in links go to its log), a hosted registry server (GANTRY_CLOUD_PRIMARY),
+# Runs Carrack Cloud for dashboard development and the cloud Playwright tests, as scripts/cloud-e2e.sh sets it up:
+# carrack-cloud on Postgres (dev mode: sign-in links go to its log), a hosted registry server (CARRACK_CLOUD_PRIMARY),
 # and a linked server registered with a tenant's token. Every start is fresh. It seeds, through the real sign-in:
 # - hosted: ada@example.com administers acme (Acme Inc., teams platform and web) and is a member of globex (Globex,
 #   from grace@example.com); bill@initech.example invited her to initech (Initech).
 # - linked: tenant umbrella (Umbrella), owned by ada in the cloud, with org umbrella that ada administers.
-# The dashboard then runs with GANTRY_CLOUD_PRIMARY_HOST=localhost and GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost.
+# The dashboard then runs with CARRACK_CLOUD_PRIMARY_HOST=localhost and CARRACK_CLOUD_TENANT_DOMAIN=carrack.localhost.
 # Sign in as any email; the link is in $state/cloud.log. Needs docker, jq, curl, openssl, and
-# cargo build -p gantry-server -p gantry-cloud.
+# cargo build -p carrack-server -p carrack-cloud.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-cloud_bin=${GANTRY_CLOUD_BIN:-$root/target/debug/gantry-cloud}
-cloud_port=${GANTRY_DEV_CLOUD_PORT:-5581}
-hosted_port=${GANTRY_DEV_HOSTED_PORT:-5582}
-linked_port=${GANTRY_DEV_LINKED_PORT:-5583}
-pg_port=${GANTRY_DEV_CLOUD_PG_PORT:-5584}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
+cloud_bin=${CARRACK_CLOUD_BIN:-$root/target/debug/carrack-cloud}
+cloud_port=${CARRACK_DEV_CLOUD_PORT:-5581}
+hosted_port=${CARRACK_DEV_HOSTED_PORT:-5582}
+linked_port=${CARRACK_DEV_LINKED_PORT:-5583}
+pg_port=${CARRACK_DEV_CLOUD_PG_PORT:-5584}
 dashboard_port=${DASHBOARD_CLOUD_PORT:-3481}
-state=${GANTRY_DEV_CLOUD_DIR:-$here/.gantry-cloud}
-pg=${GANTRY_DEV_CLOUD_PG_CONTAINER:-gantry-dashboard-cloud-pg-$cloud_port}
+state=${CARRACK_DEV_CLOUD_DIR:-$here/.carrack-cloud}
+pg=${CARRACK_DEV_CLOUD_PG_CONTAINER:-carrack-dashboard-cloud-pg-$cloud_port}
 cloud="http://localhost:$cloud_port"
 hosted="http://localhost:$hosted_port"
 linked="http://localhost:$linked_port"
 dashboard="http://localhost:$dashboard_port"
-linked_dashboard="http://umbrella.gantry.localhost:$dashboard_port"
+linked_dashboard="http://umbrella.carrack.localhost:$dashboard_port"
 
 rm -rf "$state"
 mkdir -p "$state"
@@ -47,29 +47,29 @@ pkce() {
 
 step "Postgres on $pg_port"
 docker rm -f "$pg" >/dev/null 2>&1 || true
-docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=gantry -e POSTGRES_PASSWORD=gantry \
+docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=carrack -e POSTGRES_PASSWORD=carrack \
   -e POSTGRES_DB=cloud postgres:17 >/dev/null
 # Over TCP: during initdb the server listens on its socket only, then restarts.
-for _ in $(seq 200); do docker exec "$pg" pg_isready -h 127.0.0.1 -U gantry -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
+for _ in $(seq 200); do docker exec "$pg" pg_isready -h 127.0.0.1 -U carrack -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
 
-step "gantry-cloud at $cloud"
+step "carrack-cloud at $cloud"
 client_secret=$(openssl rand -hex 24)
-GANTRY_CLOUD_LISTEN="127.0.0.1:$cloud_port" GANTRY_CLOUD_PUBLIC_URL="$cloud" \
-  GANTRY_CLOUD_DATABASE_URL="postgres://gantry:gantry@127.0.0.1:$pg_port/cloud" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_DEV=true \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost \
-  GANTRY_CLOUD_PRIMARY_API_URL="$hosted" GANTRY_CLOUD_PRIMARY_CLIENT_ID=gantry-hosted \
-  GANTRY_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$state/cloud.log" 2>&1 &
+CARRACK_CLOUD_LISTEN="127.0.0.1:$cloud_port" CARRACK_CLOUD_PUBLIC_URL="$cloud" \
+  CARRACK_CLOUD_DATABASE_URL="postgres://carrack:carrack@127.0.0.1:$pg_port/cloud" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_DEV=true \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 CARRACK_CLOUD_TENANT_DOMAIN=carrack.localhost \
+  CARRACK_CLOUD_PRIMARY_API_URL="$hosted" CARRACK_CLOUD_PRIMARY_CLIENT_ID=carrack-hosted \
+  CARRACK_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$state/cloud.log" 2>&1 &
 pids+=($!)
 wait_for "$cloud/healthz"
 
 step "hosted server at $hosted"
-hosted_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$state/hosted" GANTRY_LISTEN="127.0.0.1:$hosted_port" GANTRY_PUBLIC_URL="$hosted" \
-  GANTRY_BOOTSTRAP_TOKEN="$hosted_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" GANTRY_CLOUD_PRIMARY=true \
-  GANTRY_CLOUD_CLIENT_ID=gantry-hosted GANTRY_CLOUD_CLIENT_SECRET="$client_secret" \
-  "$gantry" >"$state/hosted.log" 2>&1 &
+hosted_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$state/hosted" CARRACK_LISTEN="127.0.0.1:$hosted_port" CARRACK_PUBLIC_URL="$hosted" \
+  CARRACK_BOOTSTRAP_TOKEN="$hosted_admin" CARRACK_DASHBOARD_ORIGINS="$dashboard" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_URL="$cloud" CARRACK_CLOUD_PRIMARY=true \
+  CARRACK_CLOUD_CLIENT_ID=carrack-hosted CARRACK_CLOUD_CLIENT_SECRET="$client_secret" \
+  "$carrack" >"$state/hosted.log" 2>&1 &
 pids+=($!)
 wait_for "$hosted/healthz"
 
@@ -107,20 +107,20 @@ for who in ada@example.com grace@example.com bill@initech.example; do cloud_sign
 step "tenant umbrella and the linked server at $linked"
 jar="$state/ada@example.com.jar"
 pkce
-next=$(redirect -G "$cloud/oauth/authorize" --data-urlencode response_type=code --data-urlencode client_id=gantry-dashboard \
+next=$(redirect -G "$cloud/oauth/authorize" --data-urlencode response_type=code --data-urlencode client_id=carrack-dashboard \
   --data-urlencode "redirect_uri=$dashboard/cloud/callback" --data-urlencode scope=cloud --data-urlencode state=d1 \
   --data-urlencode "code_challenge=$challenge" --data-urlencode code_challenge_method=S256)
 cloud_token=$(curl -sf "$cloud/oauth/token" -d grant_type=authorization_code --data-urlencode "code=$(param code "$next")" \
-  --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=gantry-dashboard \
+  --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=carrack-dashboard \
   --data-urlencode "code_verifier=$verifier" | jq -r .access_token)
-[[ $cloud_token == gtc_* ]] || fail "no cloud token"
+[[ $cloud_token == ckc_* ]] || fail "no cloud token"
 registration=$(curl -sf "$cloud/v1/tenants" -H "Authorization: Bearer $cloud_token" -H 'content-type: application/json' \
   -d '{"slug":"umbrella","display_name":"Umbrella"}' | jq -r .registration_token)
-linked_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$state/linked" GANTRY_LISTEN="127.0.0.1:$linked_port" GANTRY_PUBLIC_URL="$linked" \
-  GANTRY_BOOTSTRAP_TOKEN="$linked_admin" GANTRY_DASHBOARD_ORIGINS="$linked_dashboard" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" \
-  GANTRY_CLOUD_REGISTRATION_TOKEN="$registration" "$gantry" >"$state/linked.log" 2>&1 &
+linked_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$state/linked" CARRACK_LISTEN="127.0.0.1:$linked_port" CARRACK_PUBLIC_URL="$linked" \
+  CARRACK_BOOTSTRAP_TOKEN="$linked_admin" CARRACK_DASHBOARD_ORIGINS="$linked_dashboard" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_URL="$cloud" \
+  CARRACK_CLOUD_REGISTRATION_TOKEN="$registration" "$carrack" >"$state/linked.log" 2>&1 &
 pids+=($!)
 wait_for "$linked/healthz"
 for _ in $(seq 150); do [[ $(curl -sf "$linked/auth/sso" | jq -r .enabled) == true ]] && break; sleep 0.2; done

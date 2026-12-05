@@ -12,17 +12,17 @@ unsound = "all"
 yanked = "deny"
 ignore = [
   # lru 0.16 (LruCache::pop is not panic safe) comes only through tantivy in turso_core 0.8.4, which pins it; turso
-  # 0.8.4 is pinned until it builds on Rust 1.100 (rust-toolchain.toml). Gantry never calls lru itself, and turso's
-  # full-text search, which uses tantivy, is not enabled by any Gantry query.
+  # 0.8.4 is pinned until it builds on Rust 1.100 (rust-toolchain.toml). Carrack never calls lru itself, and turso's
+  # full-text search, which uses tantivy, is not enabled by any Carrack query.
   { id = "RUSTSEC-2026-0253", reason = "only through turso_core 0.8.4's tantivy; no fixed turso release yet" },
-  # chrono and humantime are marked unmaintained with no successor release; chrono is part of Gantry's public
+  # chrono and humantime are marked unmaintained with no successor release; chrono is part of Carrack's public
   # types (timestamps everywhere) and humantime comes through object_store. Neither has a known vulnerability.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice, no vulnerability; no drop-in successor" },
   { id = "RUSTSEC-2026-0542", reason = "humantime unmaintained notice, through object_store; no vulnerability" },
 ]
 
 [licenses]
-# Permissive licenses compatible with distributing Gantry under Apache-2.0 (and binaries that link them).
+# Permissive licenses compatible with distributing Carrack under Apache-2.0 (and binaries that link them).
 allow = [
   "0BSD",
   "Apache-2.0",
@@ -46,7 +46,7 @@ exceptions = [
   # File-level copyleft, unmodified, through turso_core's tantivy: distributing binaries is fine; changes to its
   # files would have to be published.
   { allow = ["MPL-2.0"], crate = "htmlescape" },
-  # The same, unmodified, for passkeys in gantry-cloud (webauthn-rs and the crates it is built from).
+  # The same, unmodified, for passkeys in carrack-cloud (webauthn-rs and the crates it is built from).
   { allow = ["MPL-2.0"], crate = "webauthn-rs" },
   { allow = ["MPL-2.0"], crate = "webauthn-rs-core" },
   { allow = ["MPL-2.0"], crate = "webauthn-rs-proto" },
@@ -65,7 +65,7 @@ multiple-versions = "warn"
 wildcards = "warn"
 highlight = "all"
 deny = [
-  # OpenSSL: Gantry uses rustls everywhere, so a crate pulling native TLS in is a mistake.
+  # OpenSSL: Carrack uses rustls everywhere, so a crate pulling native TLS in is a mistake.
   { crate = "openssl-sys", use-instead = "rustls" },
   { crate = "native-tls", use-instead = "rustls" },
 ]

@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Metadata durability end to end with the real clients: run gantry with
-# GANTRY_META_LOG=bucket, push images with docker and publish npm and cargo
-# packages, then delete the data directory and restart. The restored gantry must
+# Metadata durability end to end with the real clients: run carrack with
+# CARRACK_META_LOG=bucket, push images with docker and publish npm and cargo
+# packages, then delete the data directory and restart. The restored carrack must
 # serve the same registries, versions, tags, tokens, and audit chain; everything
 # must pull, install, and build; and it must keep writing (a second wipe and
 # restart then restores that too).
-# Uses GANTRY_STORAGE_URL if set (for example MinIO, with AWS_* variables), or a
+# Uses CARRACK_STORAGE_URL if set (for example MinIO, with AWS_* variables), or a
 # directory outside the data directory standing in for the bucket.
-# Needs docker, node, cargo, jq, and a built gantry (cargo build -p gantry-server).
+# Needs docker, node, cargo, jq, and a built carrack (cargo build -p carrack-server).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5121}
 host="localhost:$port"
 base="http://$host"
 work=$(mktemp -d)
 data="$work/data"
-storage=${GANTRY_STORAGE_URL:-file://$work/bucket}
+storage=${CARRACK_STORAGE_URL:-file://$work/bucket}
 local_images() {
   docker images --format '{{.Repository}}:{{.Tag}}' | grep "^$host/" | xargs docker rmi -f >/dev/null 2>&1 || true
 }
@@ -27,16 +27,16 @@ trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; local_images; r
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-token=$("$gantry" token generate)
+token=$("$carrack" token generate)
 start() {
-  GANTRY_DATA_DIR="$data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" GANTRY_STORAGE_URL="$storage" \
-    GANTRY_META_LOG=bucket GANTRY_META_LOG_SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-10}" \
-    GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_GC_INTERVAL=0 \
-    "$gantry" >>"$work/gantry.log" 2>&1 &
+  CARRACK_DATA_DIR="$data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" CARRACK_STORAGE_URL="$storage" \
+    CARRACK_META_LOG=bucket CARRACK_META_LOG_SNAPSHOT_EVERY="${SNAPSHOT_EVERY:-10}" \
+    CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_GC_INTERVAL=0 \
+    "$carrack" >>"$work/carrack.log" 2>&1 &
   server=$!
   for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && return; sleep 0.2; done
-  tail -20 "$work/gantry.log"
-  fail "gantry did not start"
+  tail -20 "$work/carrack.log"
+  fail "carrack did not start"
 }
 stop() {
   kill -TERM "$server"
@@ -98,9 +98,9 @@ npm_publish() {
   echo "module.exports = () => \"$1 $2\";" >"$dir/index.js"
   (cd "$dir" && npm publish >/dev/null)
 }
-for version in 1.0.0 1.1.0 1.2.0; do npm_publish gantry-durable "$version"; done
-npm dist-tag add gantry-durable@1.0.0 stable >/dev/null
-npm unpublish gantry-durable@1.2.0 >/dev/null
+for version in 1.0.0 1.1.0 1.2.0; do npm_publish carrack-durable "$version"; done
+npm dist-tag add carrack-durable@1.0.0 stable >/dev/null
+npm unpublish carrack-durable@1.2.0 >/dev/null
 
 step "cargo: publish two versions and yank one"
 export CARGO_HOME="$work/cargo-home"
@@ -117,16 +117,16 @@ mkdir -p "$work/crate/src"
 for version in 0.1.0 0.1.1 0.2.0; do
   cat >"$work/crate/Cargo.toml" <<EOF
 [package]
-name = "gantry-durable"
+name = "carrack-durable"
 version = "$version"
 edition = "2021"
 license = "MIT"
-description = "Gantry metadata durability e2e crate"
+description = "Carrack metadata durability e2e crate"
 EOF
   echo "pub fn version() -> &'static str { \"$version\" }" >"$work/crate/src/lib.rs"
   (cd "$work/crate" && cargo publish -q --registry acme --allow-dirty)
 done
-cargo yank -q --registry acme gantry-durable@0.2.0
+cargo yank -q --registry acme carrack-durable@0.2.0
 
 api GET /orgs/acme/audit/verify | jq -e '.broken_at == null' >/dev/null || fail "audit chain broken before the wipe"
 state >"$work/before.json"
@@ -145,19 +145,19 @@ check_clients() {
   (
     cd "$work/npm-app"
     echo '{"name":"app","version":"0.0.0"}' >package.json
-    npm install -s gantry-durable@latest
-    test "$(node -p 'require("gantry-durable")()')" = "gantry-durable ${2:-1.1.0}" || fail "latest did not install"
-    npm install -s gantry-durable@stable
-    test "$(node -p 'require("gantry-durable")()')" = "gantry-durable 1.0.0" || fail "stable did not install"
-    if npm install -s gantry-durable@1.2.0 2>/dev/null; then fail "unpublished 1.2.0 installed"; fi
+    npm install -s carrack-durable@latest
+    test "$(node -p 'require("carrack-durable")()')" = "carrack-durable ${2:-1.1.0}" || fail "latest did not install"
+    npm install -s carrack-durable@stable
+    test "$(node -p 'require("carrack-durable")()')" = "carrack-durable 1.0.0" || fail "stable did not install"
+    if npm install -s carrack-durable@1.2.0 2>/dev/null; then fail "unpublished 1.2.0 installed"; fi
   )
 
   rm -rf "$work/consumer" "$CARGO_HOME/registry"
   mkdir -p "$work/consumer/src"
-  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ngantry-durable = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
-  echo 'fn main() { println!("{}", gantry_durable::version()); }' >"$work/consumer/src/main.rs"
+  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ncarrack-durable = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
+  echo 'fn main() { println!("{}", carrack_durable::version()); }' >"$work/consumer/src/main.rs"
   [ "$(cd "$work/consumer" && cargo run -q)" = 0.1.1 ] || fail "0.1.1 did not build"
-  curl -sf -H "Authorization: $writer" "$base/cargo/acme/crates/index/ga/nt/gantry-durable" |
+  curl -sf -H "Authorization: $writer" "$base/cargo/acme/crates/index/ca/rr/carrack-durable" |
     jq -se 'map(select(.vers == "0.2.0"))[0].yanked == true' >/dev/null || fail "0.2.0 is not yanked"
 }
 check_clients before
@@ -166,10 +166,10 @@ step "delete the data directory and restart"
 stop
 rm -rf "$data"
 start
-grep -q "restored metadata from the bucket" "$work/gantry.log" || fail "gantry did not restore"
-grep "restored metadata from the bucket" "$work/gantry.log" | tail -1
+grep -q "restored metadata from the bucket" "$work/carrack.log" || fail "carrack did not restore"
+grep "restored metadata from the bucket" "$work/carrack.log" | tail -1
 
-step "the restored gantry reports the same state"
+step "the restored carrack reports the same state"
 state >"$work/after.json"
 diff "$work/before.json" "$work/after.json" || fail "state differs after the restore (< before, > after)"
 api GET /orgs/acme/audit/verify | jq -e '.broken_at == null' >/dev/null || fail "audit chain broken after the restore"
@@ -178,8 +178,8 @@ echo "registries, versions, tags, tokens, and $(api GET '/orgs/acme/audit?limit=
 step "everything pulls, installs, and builds"
 check_clients after
 
-step "the restored gantry keeps writing, and a second wipe restores that too"
-npm_publish gantry-durable 2.0.0
+step "the restored carrack keeps writing, and a second wipe restores that too"
+npm_publish carrack-durable 2.0.0
 api GET /orgs/acme/audit/verify | jq -e '.broken_at == null' >/dev/null || fail "audit chain broken after writing"
 state >"$work/before-second.json"
 stop

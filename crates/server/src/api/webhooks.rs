@@ -9,13 +9,13 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     gc::Period,
     model::{Org, new_id},
     webhook::{self, DeliveryState, EVENT_TYPES, PING, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -45,13 +45,13 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<Webhook>>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(state.gantry.meta.list_webhooks(&org.id).await?))
+    Ok(Json(state.carrack.meta.list_webhooks(&org.id).await?))
 }
 
 async fn find(state: &ApiState, ctx: &Ctx, org: &str, id: &str) -> Result<(Org, Webhook), ApiError> {
     let org = member_org(state, ctx, org, true).await?;
     let webhook =
-        state.gantry.meta.webhook(&org.id, id).await?.ok_or_else(|| Error::not_found(format!("webhook {id}")))?;
+        state.carrack.meta.webhook(&org.id, id).await?.ok_or_else(|| Error::not_found(format!("webhook {id}")))?;
     Ok((org, webhook))
 }
 
@@ -75,7 +75,7 @@ struct CreateWebhook {
 async fn validate_url(state: &ApiState, url: &str) -> Result<(), ApiError> {
     match url::Url::parse(url) {
         Ok(parsed) if matches!(parsed.scheme(), "https" | "http") => {
-            state.gantry.outbound.check_url(url).await.map_err(Error::invalid)?;
+            state.carrack.outbound.check_url(url).await.map_err(Error::invalid)?;
             Ok(())
         }
         _ => Err(Error::invalid("url must be an http(s) URL").into()),
@@ -110,7 +110,7 @@ fn nonblank(value: Option<String>) -> Option<String> {
 
 fn seal(state: &ApiState, webhook_id: &str, secret: &str) -> Result<Vec<u8>, ApiError> {
     let key = state.settings.encryption_key.as_ref().ok_or_else(|| {
-        Error::invalid("webhooks need an encryption keyring to keep their signing secrets (GANTRY_ENCRYPTION_KEYS)")
+        Error::invalid("webhooks need an encryption keyring to keep their signing secrets (CARRACK_ENCRYPTION_KEYS)")
     })?;
     Ok(key.encrypt(webhook_id, secret.as_bytes())?)
 }
@@ -156,7 +156,7 @@ async fn create(
         created_by: ctx.actor_id(),
     };
     let audit = ctx.audit(Some(&org.id), "webhook.create", &webhook.id, details(&webhook));
-    state.gantry.meta.create_webhook(&webhook, &audit).await?;
+    state.carrack.meta.create_webhook(&webhook, &audit).await?;
     Ok((StatusCode::CREATED, Json(with_secret(&webhook, &secret))))
 }
 
@@ -202,7 +202,7 @@ async fn update(
     }
     webhook.updated_at = Utc::now();
     let audit = ctx.audit(Some(&org.id), "webhook.update", &webhook.id, details(&webhook));
-    if !state.gantry.meta.update_webhook(&webhook, &audit).await? {
+    if !state.carrack.meta.update_webhook(&webhook, &audit).await? {
         return Err(Error::not_found(format!("webhook {id}")).into());
     }
     Ok(Json(webhook))
@@ -215,7 +215,7 @@ async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let (org, webhook) = find(&state, &ctx, &org, &id).await?;
     let audit = ctx.audit(Some(&org.id), "webhook.delete", &webhook.id, json!({ "url": webhook.url }));
-    state.gantry.meta.delete_webhook(&webhook.id, &audit).await?;
+    state.carrack.meta.delete_webhook(&webhook.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -251,7 +251,7 @@ async fn rotate(
         &webhook.id,
         json!({ "previous_secret_until": webhook.previous_secret_until }),
     );
-    if !state.gantry.meta.update_webhook(&webhook, &audit).await? {
+    if !state.carrack.meta.update_webhook(&webhook, &audit).await? {
         return Err(Error::not_found(format!("webhook {id}")).into());
     }
     Ok(Json(with_secret(&webhook, &secret)))
@@ -271,7 +271,7 @@ async fn deliveries(
     let (_, webhook) = find(&state, &ctx, &org, &id).await?;
     let keep = usize::try_from(state.webhooks.config().keep_attempts).unwrap_or(usize::MAX);
     let limit = query.limit.unwrap_or(50).clamp(1, keep.max(1));
-    Ok(Json(state.gantry.meta.webhook_attempts(&webhook.id, limit).await?))
+    Ok(Json(state.carrack.meta.webhook_attempts(&webhook.id, limit).await?))
 }
 
 async fn redeliver(
@@ -280,16 +280,16 @@ async fn redeliver(
     Path((org, id, delivery)): Path<(String, String, String)>,
 ) -> Result<(StatusCode, Json<WebhookDelivery>), ApiError> {
     let (org, webhook) = find(&state, &ctx, &org, &id).await?;
-    let found = match state.gantry.meta.webhook_delivery(&delivery).await? {
+    let found = match state.carrack.meta.webhook_delivery(&delivery).await? {
         Some(found) if found.webhook_id == webhook.id => found,
         _ => return Err(Error::not_found(format!("delivery {delivery}")).into()),
     };
     let details = json!({ "delivery_id": found.id, "event_id": found.event_id, "event_type": found.event_type });
     let audit = ctx.audit(Some(&org.id), "webhook.redeliver", &webhook.id, details);
-    if !state.gantry.meta.redeliver_webhook(&found.id, &audit).await? {
+    if !state.carrack.meta.redeliver_webhook(&found.id, &audit).await? {
         return Err(Error::not_found(format!("delivery {delivery}")).into());
     }
-    let found = state.gantry.meta.webhook_delivery(&found.id).await?.unwrap_or(found);
+    let found = state.carrack.meta.webhook_delivery(&found.id).await?.unwrap_or(found);
     Ok((StatusCode::ACCEPTED, Json(found)))
 }
 
@@ -317,12 +317,12 @@ async fn ping(
         retry_from: now,
         next_attempt_at: now,
     };
-    state.gantry.meta.enqueue_webhook_delivery(&delivery).await?;
+    state.carrack.meta.enqueue_webhook_delivery(&delivery).await?;
     state.webhooks.deliver_due().await?;
     // Another replica's worker may have claimed it first.
     let deadline = tokio::time::Instant::now() + state.webhooks.config().timeout + Duration::from_secs(5);
     loop {
-        let attempts = state.gantry.meta.webhook_attempts(&webhook.id, 20).await?;
+        let attempts = state.carrack.meta.webhook_attempts(&webhook.id, 20).await?;
         if let Some(attempt) = attempts.into_iter().find(|a| a.delivery_id == delivery.id) {
             return Ok((StatusCode::OK, Json(json!(attempt))));
         }

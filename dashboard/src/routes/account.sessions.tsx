@@ -16,7 +16,7 @@ import { useTarget } from '@/lib/context'
 import { useCredentials } from '@/lib/session'
 
 export const Route = createFileRoute('/account/sessions')({
-  head: () => ({ meta: [{ title: 'Sessions · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Sessions · Carrack' }] }),
   component: Sessions,
 })
 
@@ -52,7 +52,7 @@ const methods: Record<string, string> = { github: 'GitHub', google: 'Google', em
 
 function signedInWith(method: string | null, amr: string[] = []): string {
   const first = amr.find((m) => methods[m]) ?? method ?? ''
-  const name = methods[first] ?? (first.startsWith('company:') ? 'Company SSO' : 'Gantry Cloud')
+  const name = methods[first] ?? (first.startsWith('company:') ? 'Company SSO' : 'Carrack Cloud')
   return amr.includes('mfa') || amr.includes('otp') || amr.includes('hwk') ? `${name} + two-factor` : name
 }
 
@@ -110,7 +110,7 @@ function Sessions() {
   const revokeCloud = useMutation({
     mutationFn: (session: CloudSession) => cloud.client!.revokeSession(session.id),
     onSuccess: async () => {
-      toast.success('Signed out of Gantry Cloud on that device')
+      toast.success('Signed out of Carrack Cloud on that device')
       await refresh()
     },
   })
@@ -132,7 +132,7 @@ function Sessions() {
               </Button>
             }
             title="Sign out every other session?"
-            description="Every session except this browser's ends now, here and on Gantry Cloud."
+            description="Every session except this browser's ends now, here and on Carrack Cloud."
             confirm="Sign out others"
             onConfirm={() => revokeOthers.mutate()}
             pending={revokeOthers.isPending}
@@ -187,20 +187,20 @@ function Sessions() {
         {hosted && (
           <Card>
             <CardHeader>
-              <CardTitle>Gantry Cloud</CardTitle>
-              <CardDescription>Browsers signed in to your Gantry Cloud account, which sign you in to every registry for seven days.</CardDescription>
+              <CardTitle>Carrack Cloud</CardTitle>
+              <CardDescription>Browsers signed in to your Carrack Cloud account, which sign you in to every registry for seven days.</CardDescription>
             </CardHeader>
             <CardContent>
               {!cloud.client || cloudSessions.isPending ? (
                 cloud.stalled ? (
-                  <ErrorState error={new Error('Gantry Cloud did not let you in.')} retry={cloud.connect} />
+                  <ErrorState error={new Error('Carrack Cloud did not let you in.')} retry={cloud.connect} />
                 ) : (
                   <SkeletonRows rows={2} columns={2} />
                 )
               ) : cloudSessions.isError ? (
                 <ErrorState error={cloudSessions.error} retry={() => cloudSessions.refetch()} />
               ) : (
-                <ul className="divide-y" aria-label="Gantry Cloud sessions">
+                <ul className="divide-y" aria-label="Carrack Cloud sessions">
                   {cloudSessions.data.map((session) => (
                     <Device
                       key={session.id}

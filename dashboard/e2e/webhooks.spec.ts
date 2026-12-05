@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, test } from '@playwright/test'
-import { gantry, instanceToken, seeded, signIn } from './support'
+import { carrack, instanceToken, seeded, signIn } from './support'
 
 type Received = { event: string; id: string; signature: string; body: string }
 
@@ -15,9 +15,9 @@ async function receiver() {
     req.on('data', (chunk) => (body += chunk))
     req.on('end', () => {
       received.push({
-        event: String(req.headers['gantry-event']),
-        id: String(req.headers['gantry-event-id']),
-        signature: String(req.headers['gantry-signature']),
+        event: String(req.headers['carrack-event']),
+        id: String(req.headers['carrack-event-id']),
+        signature: String(req.headers['carrack-signature']),
         body,
       })
       res.writeHead(state.status).end(state.status === 200 ? 'ok' : 'endpoint down')
@@ -41,9 +41,9 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
   try {
     const auth = { authorization: `Bearer ${instanceToken()}` }
     // Leftovers of an earlier run would make the list ambiguous.
-    const existing = await (await request.get(`${gantry}/api/v1/orgs/acme/webhooks`, { headers: auth })).json()
+    const existing = await (await request.get(`${carrack}/api/v1/orgs/acme/webhooks`, { headers: auth })).json()
     for (const hook of existing as { id: string; description: string | null }[]) {
-      if (hook.description === 'playwright') await request.delete(`${gantry}/api/v1/orgs/acme/webhooks/${hook.id}`, { headers: auth })
+      if (hook.description === 'playwright') await request.delete(`${carrack}/api/v1/orgs/acme/webhooks/${hook.id}`, { headers: auth })
     }
     await signIn(page)
     await page.getByRole('link', { name: 'Webhooks' }).click()
@@ -60,7 +60,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
 
     await expect(dialog.getByRole('heading', { name: 'Webhook created' })).toBeVisible()
     const secret = await dialog.getByTestId('webhook-secret').inputValue()
-    expect(secret).toMatch(/^gtw_/)
+    expect(secret).toMatch(/^ckw_/)
     await dialog.getByRole('button', { name: 'Done' }).click()
     await expect(page).toHaveURL(/\/acme\/webhooks\/[0-9a-z]+$/)
     const title = page.getByRole('heading', { level: 1 })
@@ -70,7 +70,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
     const webhookId = page.url().split('/').pop()!
 
     // The secret is not shown again anywhere.
-    const listed = await request.get(`${gantry}/api/v1/orgs/acme/webhooks/${webhookId}`, { headers: auth })
+    const listed = await request.get(`${carrack}/api/v1/orgs/acme/webhooks/${webhookId}`, { headers: auth })
     expect(await listed.json()).not.toHaveProperty('secret')
 
     await page.getByRole('button', { name: 'Send test' }).click()
@@ -82,7 +82,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
 
     // A real event: creating a token is token.create. Other tests create tokens too, so pick ours by name.
     const name = `hook-${Date.now()}`
-    const created = await request.post(`${gantry}/api/v1/orgs/acme/tokens`, {
+    const created = await request.post(`${carrack}/api/v1/orgs/acme/tokens`, {
       headers: auth,
       data: { name, grants: [{ registries: '*', actions: ['read'] }], user_bound: false },
     })

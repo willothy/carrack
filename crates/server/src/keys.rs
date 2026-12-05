@@ -2,7 +2,7 @@
 //! key is re-encrypted under the active one, so the older key can leave the
 //! keyring.
 
-use gantry_core::{
+use carrack_core::{
     Result,
     audit::{Actor, AuditRecord},
     encryption::{EncryptionKey, SealedSecret},

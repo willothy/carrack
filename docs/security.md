@@ -1,6 +1,6 @@
 # Security and threat model
 
-This is Gantry's threat model of record: what it protects, where trust changes hands, what can go wrong at each
+This is Carrack's threat model of record: what it protects, where trust changes hands, what can go wrong at each
 boundary, what already stops it, and the gaps we know about. [SECURITY.md](../SECURITY.md) says how to report a
 vulnerability. Change this document with any change that moves a boundary or a mitigation, and keep each gap here
 until it is closed.
@@ -11,25 +11,25 @@ until it is closed.
 | --- | --- | --- |
 | Package content (images, tarballs, crates) | The bucket, `blobs/<alg>/<xx>/<hex>` | Integrity: what clients install and run. Confidentiality for private registries |
 | The package index (versions, tags, digests, refs, tombstones) | The metadata store | Which bytes a name and version mean; a forged row redirects installs |
-| Credentials: API tokens, sessions (`gtu_`, `gts_`), trusted publishing tokens | Metadata store (SHA-256 of the secret only); clients | Act as their holder |
-| Sealed secrets: SSO client secrets, upstream passwords, webhook secrets, the cloud client key | Metadata store, AES-256-GCM under the keyring, bound to the row id | Impersonate Gantry to IdPs and upstreams; forge webhooks |
-| The encryption keyring and KMS data keys | `GANTRY_ENCRYPTION_KEY(S)`, or wrapped by AWS KMS / Vault | Unseal every secret above |
-| Session signing keys | `session_keys` | Forge `gts_` protocol sessions |
+| Credentials: API tokens, sessions (`cku_`, `cks_`), trusted publishing tokens | Metadata store (SHA-256 of the secret only); clients | Act as their holder |
+| Sealed secrets: SSO client secrets, upstream passwords, webhook secrets, the cloud client key | Metadata store, AES-256-GCM under the keyring, bound to the row id | Impersonate Carrack to IdPs and upstreams; forge webhooks |
+| The encryption keyring and KMS data keys | `CARRACK_ENCRYPTION_KEY(S)`, or wrapped by AWS KMS / Vault | Unseal every secret above |
+| Session signing keys | `session_keys` | Forge `cks_` protocol sessions |
 | Audit chains | Metadata store, exported to the bucket or a SIEM | Evidence of who changed what; tamper-evident by hash chain |
 | Operator credentials: database URL and password, Turso token, bucket credentials, bootstrap token | Environment, files, workload identity | Full control of the instance |
-| Gantry Cloud: accounts, identities, OIDC signing keys, tenant registrations | The cloud's Postgres, keys sealed | Sign-in to every linked and hosted server |
+| Carrack Cloud: accounts, identities, OIDC signing keys, tenant registrations | The cloud's Postgres, keys sealed | Sign-in to every linked and hosted server |
 | Release artifacts: images, binaries, the Helm chart | ghcr.io, GitHub releases | What operators deploy |
 
 ## Actors
 
 - **Anonymous internet clients**: can reach the public listener; read public registries.
 - **Authenticated users and CI** (tokens, sessions, trusted publishing): act within their grants.
-- **Org administrators**: administer one org, including URLs Gantry will fetch (upstreams, SSO issuers, trust
+- **Org administrators**: administer one org, including URLs Carrack will fetch (upstreams, SSO issuers, trust
   policy issuers, webhooks). Not trusted with the host or other orgs.
 - **Instance administrators and operators**: run the server and hold its configuration; fully trusted.
 - **IdPs and upstream registries**: trusted only for what they sign or for content that verifies.
 - **The bucket and the metadata store**: trusted by the server that the operator configured; not exposed to clients.
-- **Gantry Cloud** (linked and hosted shapes): trusted for identity; not for authorization.
+- **Carrack Cloud** (linked and hosted shapes): trusted for identity; not for authorization.
 
 ## Trust boundaries
 
@@ -41,11 +41,11 @@ flowchart LR
     receivers[Webhook receivers, SIEM]
   end
   idps[(OIDC IdPs)]
-  cloud[Gantry Cloud]
-  subgraph server[Registry server: gantry]
+  cloud[Carrack Cloud]
+  subgraph server[Registry server: carrack]
     http[HTTP: formats, /api, /auth]
     core[Authorization, audit]
-    outbound[gantry_outbound]
+    outbound[carrack_outbound]
   end
   bucket[(Bucket)]
   meta[(Metadata store)]
@@ -64,11 +64,11 @@ flowchart LR
 | Boundary | Between | Crosses it |
 | --- | --- | --- |
 | B1 | Clients and the server's listener | Every protocol request, the management API, sign-in, the dashboard's API calls |
-| B2 | Gantry (server or cloud) and IdPs | Discovery, key sets, the code exchange, ID tokens, trusted publishing tokens |
-| B3 | The registry server and Gantry Cloud | Registration, the OIDC code flow, `private_key_jwt` assertions, tenant lookups |
-| B4 | Gantry and the bucket (and clients following presigned URLs) | Blob and upload objects, the change log, audit exports, presigned downloads |
-| B5 | Gantry and the metadata store | Every row, including hashed credentials and sealed secrets |
-| B6 | Gantry and upstreams and receivers chosen by org administrators | Pull-through cache fetches, webhook deliveries, audit export to an HTTP endpoint |
+| B2 | Carrack (server or cloud) and IdPs | Discovery, key sets, the code exchange, ID tokens, trusted publishing tokens |
+| B3 | The registry server and Carrack Cloud | Registration, the OIDC code flow, `private_key_jwt` assertions, tenant lookups |
+| B4 | Carrack and the bucket (and clients following presigned URLs) | Blob and upload objects, the change log, audit exports, presigned downloads |
+| B5 | Carrack and the metadata store | Every row, including hashed credentials and sealed secrets |
+| B6 | Carrack and upstreams and receivers chosen by org administrators | Pull-through cache fetches, webhook deliveries, audit export to an HTTP endpoint |
 | B7 | The source repository and what operators deploy | Dependencies, CI, release artifacts (the supply chain) |
 
 ## Threats and mitigations
@@ -80,14 +80,14 @@ Each row is a threat, what stands against it today, and a gap where one is known
 | Threat | Mitigation | Gap |
 | --- | --- | --- |
 | Credential theft from storage | Only SHA-256 of a token's secret is stored; tokens can expire and be limited to CIDRs; revocation is immediate | |
-| Credential guessing and stuffing | Secrets are 40 random alphanumeric characters (about 238 bits); `GANTRY_AUTH_FAILURE_RATE_LIMIT` per IP and per credential | Limits are per replica (G1) |
+| Credential guessing and stuffing | Secrets are 40 random alphanumeric characters (about 238 bits); `CARRACK_AUTH_FAILURE_RATE_LIMIT` per IP and per credential | Limits are per replica (G1) |
 | Privilege escalation across orgs, registries, or packages | Every check through `Principal::can`; user-bound tokens intersect with the owner's live permissions; sessions are org-scoped | |
 | Malformed or hostile protocol input (manifests, packuments, publish framing, paths, ranges) | Parsers validate names, digests, versions, and framing; body limits per document type; content is hashed and checked against declared digests, `integrity`, and `shasum` before it is recorded; the parsers are fuzzed (`fuzz/`, nightly CI) | Package contents are not checked against their metadata (G2) |
 | Replacing a published version | Versions are immutable; republish is a conflict; npm and cargo tombstones keep deleted numbers taken | OCI tags move by design |
 | Resource exhaustion | Body limits, upload slots, request and body idle timeouts, API rate limit | Rate limits per replica (G1); no per-org storage quota (G3) |
-| Browser attacks on the dashboard and API | CORS and SSO redirect URIs only for `GANTRY_DASHBOARD_ORIGINS`; the dashboard sends a nonce CSP whose `connect-src` is parsed origins; credentials sit in `sessionStorage`, not cookies, so there is no ambient authority to forge | A script injected into the dashboard could read the tab's session (G4) |
-| Sniffing credentials in transit | TLS is terminated in front of Gantry (ingress, load balancer, Fly) | Gantry serves plain HTTP and does not refuse an `http://` public URL (G5) |
-| Spoofed client IP in audit and CIDR checks | `X-Forwarded-For` is used only with `GANTRY_TRUST_PROXY_HEADERS` | Turning it on without a proxy that overwrites the header lets clients choose their IP (documented) |
+| Browser attacks on the dashboard and API | CORS and SSO redirect URIs only for `CARRACK_DASHBOARD_ORIGINS`; the dashboard sends a nonce CSP whose `connect-src` is parsed origins; credentials sit in `sessionStorage`, not cookies, so there is no ambient authority to forge | A script injected into the dashboard could read the tab's session (G4) |
+| Sniffing credentials in transit | TLS is terminated in front of Carrack (ingress, load balancer, Fly) | Carrack serves plain HTTP and does not refuse an `http://` public URL (G5) |
+| Spoofed client IP in audit and CIDR checks | `X-Forwarded-For` is used only with `CARRACK_TRUST_PROXY_HEADERS` | Turning it on without a proxy that overwrites the header lets clients choose their IP (documented) |
 | First-run takeover | The setup token is logged once, lives an hour, is single use, and exists only while the instance has no administrator | Anyone with log access in that hour can claim the instance |
 
 ### B2: IdPs and trusted publishing
@@ -98,13 +98,13 @@ Each row is a threat, what stands against it today, and a gap where one is known
 | Account takeover by email | Users are keyed by `(issuer, subject)`; emails must be verified; per-org SSO sessions only act in that org; invitations only accept trusted IdPs | |
 | Trusted publishing from someone else's CI | Policies must pin an owner (numeric ids preferred) with literal text; audience defaults to the public URL; short-lived tokens; the workload is audited | Name-based pins survive a rename and re-registration (documented; ids recommended) |
 | IdP key rotation abuse (refetch storms) | Key sets cached 15 minutes, refetched on an unknown `kid` at most every 30 s | |
-| SSRF through issuer URLs | Issuers, `jwks_uri`, and token endpoints go through `gantry_outbound` (B6) | |
+| SSRF through issuer URLs | Issuers, `jwks_uri`, and token endpoints go through `carrack_outbound` (B6) | |
 
-### B3: the registry server and Gantry Cloud
+### B3: the registry server and Carrack Cloud
 
 | Threat | Mitigation | Gap |
 | --- | --- | --- |
-| A tenant claiming someone else's URL | Registration answers a challenge at `{public_url}/cloud/challenge` with `HMAC(token, nonce)`; the callback goes through `gantry_outbound` | |
+| A tenant claiming someone else's URL | Registration answers a challenge at `{public_url}/cloud/challenge` with `HMAC(token, nonce)`; the callback goes through `carrack_outbound` | |
 | Stolen client credentials | `private_key_jwt` with the key sealed on the server; assertions live at most five minutes and their `jti` is accepted once; key sets rotate | |
 | The cloud granting access on a server | Identity only: authorization stays on each server, from its own memberships and grants | |
 | Company SSO signing in other people's addresses | Domains are verified by TXT record and belong to one company; only verified emails at them are accepted | Verified company domains do not yet force company SSO for their users |
@@ -116,18 +116,18 @@ Each row is a threat, what stands against it today, and a gap where one is known
 
 | Threat | Mitigation | Gap |
 | --- | --- | --- |
-| Tampered blobs in the bucket | Content is addressed by digest; clients verify digests, `integrity`, and `cksum` themselves | Gantry does not re-verify blobs it reads back (G6) |
-| Presigned URL leakage | Signed for one object and `GET`, short TTL (`GANTRY_STORAGE_REDIRECT_TTL`, 5 minutes); issued only after authorization | A CDN that caches by path serves blobs to anyone who knows the digest (documented) |
+| Tampered blobs in the bucket | Content is addressed by digest; clients verify digests, `integrity`, and `cksum` themselves | Carrack does not re-verify blobs it reads back (G6) |
+| Presigned URL leakage | Signed for one object and `GET`, short TTL (`CARRACK_STORAGE_REDIRECT_TTL`, 5 minutes); issued only after authorization | A CDN that caches by path serves blobs to anyone who knows the digest (documented) |
 | Bucket credentials leaking | Workload identity recommended (no static keys, [secrets.md](secrets.md)); file references reload | |
 | A second writer forking the change log | Conditional writes fence the bucket change log to one writer | |
-| Tampering with exported audit objects | Objects are create-only; `gantry audit verify-export` recomputes every hash and checks names, dates, order, and overlap | A bucket without object lock lets someone with write access delete the newest objects; compare the head with the API |
+| Tampering with exported audit objects | Objects are create-only; `carrack audit verify-export` recomputes every hash and checks names, dates, order, and overlap | A bucket without object lock lets someone with write access delete the newest objects; compare the head with the API |
 | Hostile responses from the storage endpoint | object_store parses S3/Azure XML (quick-xml 0.41, advisories fixed) | The endpoint is the operator's; it is trusted for availability |
 
 ### B5: the metadata store
 
 | Threat | Mitigation | Gap |
 | --- | --- | --- |
-| Database read access exposing credentials | Token secrets are hashed; SSO, upstream, and webhook secrets are sealed with the keyring (bound to the row id); KMS-wrapped data keys keep the root key out of Gantry | A database reader sees package names, emails, and audit details |
+| Database read access exposing credentials | Token secrets are hashed; SSO, upstream, and webhook secrets are sealed with the keyring (bound to the row id); KMS-wrapped data keys keep the root key out of Carrack | A database reader sees package names, emails, and audit details |
 | Silent tampering with history | Per-org hash chains; `/audit/verify`; continuous export to the bucket or a SIEM | Someone with write access can rewrite a chain from any point and recompute hashes; exports kept elsewhere are the check (G7) |
 | SQL injection | Queries are parameterized (sqlx, Turso statements); search terms are bound, not interpolated | |
 | Two writers on one embedded database | The bucket log fences writers; Turso Cloud sync and embedded Turso document one replica | Turso Cloud sync does not fence a second writer (documented in the architecture) |
@@ -136,10 +136,10 @@ Each row is a threat, what stands against it today, and a gap where one is known
 
 | Threat | Mitigation | Gap |
 | --- | --- | --- |
-| SSRF to metadata services, loopback, or the private network | `gantry_outbound` admits only globally routable addresses, judges IPv4-in-IPv6 forms, checks at connect time (rebinding), limits redirects and never downgrades to http, and refuses on save; `GANTRY_OUTBOUND_ALLOW_CIDRS` widens it deliberately | |
+| SSRF to metadata services, loopback, or the private network | `carrack_outbound` admits only globally routable addresses, judges IPv4-in-IPv6 forms, checks at connect time (rebinding), limits redirects and never downgrades to http, and refuses on save; `CARRACK_OUTBOUND_ALLOW_CIDRS` widens it deliberately | |
 | A hostile upstream serving altered content | Every fetched blob, manifest, tarball, and crate is verified against its digest, `integrity`/`shasum`, or `cksum` before it is stored or the last byte reaches the client; credentials go only to the upstream's own origin | The upstream itself chooses which digest a tag or version names (G8) |
 | A hostile upstream exhausting resources | Manifests are read up to 4 MiB; upstream failures time out; concurrent fetches of one object share one request | Packuments and index files have no size cap of their own beyond the request timeout (G9) |
-| Webhook forgery and replay at receivers | HMAC-SHA256 over `<t>.<body>` with a per-webhook secret, `Gantry-Event-Id` for deduplication, a documented tolerance check | |
+| Webhook forgery and replay at receivers | HMAC-SHA256 over `<t>.<body>` with a per-webhook secret, `Carrack-Event-Id` for deduplication, a documented tolerance check | |
 | Webhook secrets leaking | Shown once, sealed, rotated with overlap | |
 
 ### B7: the supply chain
@@ -159,10 +159,10 @@ Findings from the review that wrote this document. Each is open unless marked.
 | # | Gap | Severity | Suggested fix |
 | --- | --- | --- | --- |
 | G1 | Rate limits (API and failed authentication) are counted per replica, so N replicas allow N times the budget | Low | A shared counter in Postgres or a proxy-level limit for multi-replica deployments |
-| G2 | Gantry stores `.crate` files and npm tarballs without opening them: a crate whose `Cargo.toml` names another crate or version, or an npm tarball whose `package.json` differs from the published manifest ("manifest confusion"), is accepted. crates.io checks the former; npmjs does not check the latter | Medium | Read the `.crate`'s `Cargo.toml` and the tarball's `package.json` at publish and refuse mismatches (a size-limited, fuzzed tar/gzip reader) |
+| G2 | Carrack stores `.crate` files and npm tarballs without opening them: a crate whose `Cargo.toml` names another crate or version, or an npm tarball whose `package.json` differs from the published manifest ("manifest confusion"), is accepted. crates.io checks the former; npmjs does not check the latter | Medium | Read the `.crate`'s `Cargo.toml` and the tarball's `package.json` at publish and refuse mismatches (a size-limited, fuzzed tar/gzip reader) |
 | G3 | No storage quota per org or registry: an authenticated publisher can fill the bucket | Low | Quotas on blob bytes per org, checked when linking |
 | G4 | The dashboard keeps the session token in `sessionStorage`, readable by any script that runs on the page; the CSP (nonces, parsed `connect-src`) is what keeps scripts out | Low | Short-lived tokens with refresh, or an HttpOnly cookie session with CSRF tokens |
-| G5 | Gantry does not terminate TLS and accepts an `http://` `GANTRY_PUBLIC_URL` outside loopback, so a misconfigured deployment sends tokens in clear | Low | Warn at startup (or refuse without an override) when the public URL is `http` on a non-loopback host |
+| G5 | Carrack does not terminate TLS and accepts an `http://` `CARRACK_PUBLIC_URL` outside loopback, so a misconfigured deployment sends tokens in clear | Low | Warn at startup (or refuse without an override) when the public URL is `http` on a non-loopback host |
 | G6 | Blobs read back from the bucket are not re-hashed before serving, so a bucket writer can change content under a digest; clients that verify (docker, npm, cargo do) reject it | Low | Optional verify-on-read for local and untrusted buckets |
 | G7 | The audit hash chain is tamper-evident only against someone who cannot also rewrite every later event; an attacker with database write access can recompute it | Medium | Anchor chain heads outside the database (signed heads, the bucket export with object lock, or a transparency log) |
 | G8 | A pull-through cache trusts its upstream for which digest a tag or version means; there is no signature check | Medium | Signature-required pulls (in progress in another crew) |
@@ -198,11 +198,11 @@ Findings from the review that wrote this document. Each is open unless marked.
 | `npm_route` | Paths under an npm mount, scoped names, revisions, search and audit bodies |
 | `cargo_publish` | cargo's publish framing and metadata (the `.crate`'s index line), then the index and download |
 | `upstream` | What caches parse from upstreams: OCI manifests and bearer challenges, npm packuments and search, cargo `config.json` and index files, and the downloads they lead to |
-| `config_file` | The `gantry` TOML config file, parsed into the real settings and rendered as `config check` does |
-| `audit_export` | `gantry audit verify-export` over exported objects, raw or valid chains with corruption |
-| `webhook_signature` | `Gantry-Signature` headers as a receiver verifies them |
+| `config_file` | The `carrack` TOML config file, parsed into the real settings and rendered as `config check` does |
+| `audit_export` | `carrack audit verify-export` over exported objects, raw or valid chains with corruption |
+| `webhook_signature` | `Carrack-Signature` headers as a receiver verifies them |
 
-Gantry never opens npm tarballs or `.crate` archives (G2), so there is no tarball reader to fuzz; the targets cover
+Carrack never opens npm tarballs or `.crate` archives (G2), so there is no tarball reader to fuzz; the targets cover
 what is parsed from them: the base64 attachment and its hashes, and the publish metadata.
 
 ## Repository settings

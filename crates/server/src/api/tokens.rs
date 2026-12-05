@@ -4,12 +4,12 @@ use axum::{
     http::StatusCode,
     routing::{delete, get, post},
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     auth::{Grant, Token, TokenKind},
     service::NewToken,
 };
+use chrono::{DateTime, Utc};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -36,8 +36,8 @@ struct TokenView {
 impl TokenView {
     async fn new(state: &ApiState, org_id: &str, token: Token) -> Result<Self, ApiError> {
         let needs_sso_authorization = match (&token.user_id, token.kind) {
-            (Some(user_id), TokenKind::Api) => match state.gantry.meta.user(user_id).await? {
-                Some(user) => state.gantry.sso_required(org_id, &token, &user, &mut None).await?,
+            (Some(user_id), TokenKind::Api) => match state.carrack.meta.user(user_id).await? {
+                Some(user) => state.carrack.sso_required(org_id, &token, &user, &mut None).await?,
                 None => false,
             },
             _ => false,
@@ -60,7 +60,7 @@ async fn list(
         return Err(Error::forbidden("listing org tokens needs an org administrator").into());
     }
     let mut views = Vec::new();
-    for token in state.gantry.meta.list_tokens(Some(&org.id)).await? {
+    for token in state.carrack.meta.list_tokens(Some(&org.id)).await? {
         if !matches!(token.kind, TokenKind::Session | TokenKind::Scim) && (admin || token.user_id.as_deref() == user_id)
         {
             views.push(TokenView::new(&state, &org.id, token).await?);
@@ -123,12 +123,12 @@ async fn create(
         allowed_cidrs: body.allowed_cidrs,
         expires_at: body.expires_at,
     };
-    let (token, secret) = state.gantry.issue_token(&ctx, new).await?;
+    let (token, secret) = state.carrack.issue_token(&ctx, new).await?;
     if token.user_id.is_some()
         && let Some(caller) = ctx.principal.token()
-        && let Some(sign_in) = state.gantry.meta.session_sign_in(&caller.id).await?
+        && let Some(sign_in) = state.carrack.meta.session_sign_in(&caller.id).await?
     {
-        state.gantry.meta.put_session_sign_in(&token.id, &sign_in).await?;
+        state.carrack.meta.put_session_sign_in(&token.id, &sign_in).await?;
     }
     Ok((StatusCode::CREATED, Json(CreatedToken { token, secret })))
 }
@@ -143,7 +143,7 @@ async fn authorize_sso(
     Path((org, token_id)): Path<(String, String)>,
 ) -> Result<Json<TokenView>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    let token = match state.gantry.meta.token(&token_id).await? {
+    let token = match state.carrack.meta.token(&token_id).await? {
         Some((token, _)) if token.org_id.as_deref() == Some(org.id.as_str()) && token.kind == TokenKind::Api => token,
         _ => return Err(Error::not_found(format!("token {token_id}")).into()),
     };
@@ -156,18 +156,18 @@ async fn authorize_sso(
     if caller.kind != TokenKind::Session {
         return Err(Error::forbidden("authorize tokens for SSO from a sign-in session, not with another token").into());
     }
-    if state.gantry.sso_required(&org.id, caller, user, &mut None).await? {
+    if state.carrack.sso_required(&org.id, caller, user, &mut None).await? {
         return Err(Error::forbidden(format!(
             "this session did not sign in through {}'s SSO; sign in through it, then authorize the token",
             org.slug
         ))
         .into());
     }
-    if let Some(sign_in) = state.gantry.meta.session_sign_in(&caller.id).await? {
-        state.gantry.meta.put_session_sign_in(&token.id, &sign_in).await?;
+    if let Some(sign_in) = state.carrack.meta.session_sign_in(&caller.id).await? {
+        state.carrack.meta.put_session_sign_in(&token.id, &sign_in).await?;
     }
     let audit = ctx.audit(Some(&org.id), "token.sso_authorize", &token.id, json!({ "name": token.name }));
-    state.gantry.meta.record_audit(&audit).await?;
+    state.carrack.meta.record_audit(&audit).await?;
     Ok(Json(TokenView::new(&state, &org.id, token).await?))
 }
 
@@ -179,7 +179,7 @@ async fn revoke(
     Path((org, token_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    let token = match state.gantry.meta.token(&token_id).await? {
+    let token = match state.carrack.meta.token(&token_id).await? {
         Some((token, _)) if token.org_id.as_deref() == Some(org.id.as_str()) => token,
         _ => return Err(Error::not_found(format!("token {token_id}")).into()),
     };
@@ -189,6 +189,6 @@ async fn revoke(
         return Err(Error::forbidden("revoking this token needs an org administrator").into());
     }
     let audit = ctx.audit(Some(&org.id), "token.revoke", &token.id, json!({ "name": token.name }));
-    state.gantry.meta.revoke_token(&token.id, &audit).await?;
+    state.carrack.meta.revoke_token(&token.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -30,14 +30,14 @@ test('searches packages across the org from the header and inside a registry', a
   const search = page.getByLabel('Search packages in this registry')
   await search.fill('GREET')
   await expect(page.getByRole('link', { name: '@acme/greet' })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'gantry-hello' })).toBeHidden()
+  await expect(page.getByRole('link', { name: 'carrack-hello' })).toBeHidden()
   await search.fill('nothing-here')
   await expect(page.getByText('No package matches “nothing-here”.')).toBeVisible()
 })
 
 test('lists latest versions and shows image sizes, layers, and platforms', async ({ page }) => {
   await page.goto('/acme/registries/js')
-  const hello = page.getByRole('row', { name: /gantry-hello/ })
+  const hello = page.getByRole('row', { name: /carrack-hello/ })
   await expect(hello).toContainText('2.0.0-beta.1')
 
   await page.goto('/acme/registries/containers/packages/api')

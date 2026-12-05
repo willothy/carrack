@@ -17,7 +17,7 @@ import { useOrg, useTarget } from '@/lib/context'
 import { beginCloudConnect } from '@/lib/pkce'
 
 /**
- * A company's single sign-on at Gantry Cloud, which signs everyone in to cloud-mode servers: its identity provider
+ * A company's single sign-on at Carrack Cloud, which signs everyone in to cloud-mode servers: its identity provider
  * (OIDC or SAML), the email domains it proves, and whether those domains must use it. The browser calls the cloud
  * with a cloud API token from the cloud's own code flow, as the Self-host area does.
  */
@@ -45,8 +45,8 @@ function Section({ children, actions }: { children: React.ReactNode; actions?: R
             Company single sign-on
           </h2>
           <p className="text-sm text-muted-foreground">
-            Gantry Cloud signs people in to this server. Connect your company's identity provider there and prove your email domains, and people at
-            those domains sign in with it. You can then require it for Gantry Cloud as a whole, and for this org below.
+            Carrack Cloud signs people in to this server. Connect your company's identity provider there and prove your email domains, and people at
+            those domains sign in with it. You can then require it for Carrack Cloud as a whole, and for this org below.
           </p>
         </div>
         {actions}
@@ -65,10 +65,10 @@ function Connected({ cloudUrl }: { cloudUrl: string }) {
       <Section>
         <Card size="sm">
           <CardContent className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-muted-foreground">Setting up company SSO needs your Gantry Cloud account.</p>
+            <p className="text-sm text-muted-foreground">Setting up company SSO needs your Carrack Cloud account.</p>
             <Button variant="outline" disabled={connect.isPending} onClick={() => connect.mutate()}>
               {connect.isPending && <Spinner />}
-              Connect to Gantry Cloud
+              Connect to Carrack Cloud
             </Button>
           </CardContent>
         </Card>
@@ -133,7 +133,7 @@ function CreateCompany({ client, queryKey }: { client: CloudClient; queryKey: st
           <Building2Icon className="size-4 text-muted-foreground" />
           Add your company
         </CardTitle>
-        <CardDescription>A company holds your identity provider connection and the email domains it signs in. You own it from your Gantry Cloud account.</CardDescription>
+        <CardDescription>A company holds your identity provider connection and the email domains it signs in. You own it from your Carrack Cloud account.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <form
@@ -174,7 +174,7 @@ function CompanyPanel({ company, client, cloudUrl, queryKey }: { company: Compan
         <p className="text-sm text-muted-foreground">
           {saved && saved !== protocol
             ? `Saving replaces ${company.name}'s ${saved === 'saml' ? 'SAML' : 'OpenID Connect'} connection.`
-            : `How Gantry Cloud talks to ${company.name}'s identity provider.`}
+            : `How Carrack Cloud talks to ${company.name}'s identity provider.`}
         </p>
         <Choice
           label="Company protocol"
@@ -235,8 +235,8 @@ function CompanyPanel({ company, client, cloudUrl, queryKey }: { company: Compan
         enforced={company.enforce_sso}
         domains={verified}
         blocker={!company.sso ? 'Set up single sign-on first.' : verified.length === 0 ? 'Verify a domain first.' : null}
-        description={`When on, people whose email is at ${company.name}'s verified domains can sign in to Gantry Cloud only through ${company.name}'s identity provider. Email links, GitHub, and Google are refused for them, and their Gantry Cloud sessions and tokens from those sign-ins stop working at once. People at other domains are not affected. Every change is recorded in Gantry Cloud's audit log.`}
-        confirmDescription={`People at ${verified.join(', ')} will have to sign in to Gantry Cloud through ${company.name}'s identity provider. You must have signed in that way yourself.`}
+        description={`When on, people whose email is at ${company.name}'s verified domains can sign in to Carrack Cloud only through ${company.name}'s identity provider. Email links, GitHub, and Google are refused for them, and their Carrack Cloud sessions and tokens from those sign-ins stop working at once. People at other domains are not affected. Every change is recorded in Carrack Cloud's audit log.`}
+        confirmDescription={`People at ${verified.join(', ')} will have to sign in to Carrack Cloud through ${company.name}'s identity provider. You must have signed in that way yourself.`}
         onSet={async (enforced) => update(await client.setCompanyEnforcement(company.id, enforced))}
       />
     </div>
@@ -258,7 +258,7 @@ function CompanyOidcForm({
   const [issuer, setIssuer] = useState(config?.issuer ?? '')
   const [clientId, setClientId] = useState(config?.client_id ?? '')
   const [secret, setSecret] = useState('')
-  // Gantry Cloud keeps the stored secret only while the issuer and client are unchanged.
+  // Carrack Cloud keeps the stored secret only while the issuer and client are unchanged.
   const keepsSecret = config !== null && issuer.trim() === config.issuer && clientId.trim() === config.client_id
   const invalid = !issuer.trim() || !clientId.trim() || (!secret && !keepsSecret)
   const save = useMutation({
@@ -279,7 +279,7 @@ function CompanyOidcForm({
       <Card size="sm">
         <CardHeader>
           <CardTitle>Client application</CardTitle>
-          <CardDescription>Register Gantry Cloud as a web application at {company.name}'s identity provider with this redirect URI.</CardDescription>
+          <CardDescription>Register Carrack Cloud as a web application at {company.name}'s identity provider with this redirect URI.</CardDescription>
         </CardHeader>
         <CardContent>
           <CopyRow label="Redirect URI" value={config?.redirect_uri ?? redirectUri} />

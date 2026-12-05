@@ -1,5 +1,5 @@
 //! An org's SSO connection: OIDC or SAML (see `saml`). The OIDC client
-//! secret is encrypted with `GANTRY_ENCRYPTION_KEY` and never returned.
+//! secret is encrypted with `CARRACK_ENCRYPTION_KEY` and never returned.
 
 use axum::{
     Json, Router,
@@ -7,12 +7,12 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     identity::{Role, SsoConnection},
     model::Org,
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ fn view(state: &ApiState, connection: SsoConnection) -> SsoView {
         groups_claim: connection.groups_claim,
         allowed_domains: connection.allowed_domains,
         default_role: connection.default_role,
-        redirect_uri: callback_url(&state.gantry),
+        redirect_uri: callback_url(&state.carrack),
     }
 }
 
@@ -56,7 +56,7 @@ async fn show(
     Path(org): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     if let Some(connection) = meta.sso_connection(&org.id).await? {
         return Ok(Json(json!(view(&state, connection))));
     }
@@ -89,7 +89,7 @@ async fn put(
 ) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
     if state.settings.cloud.is_some() {
-        return Err(Error::conflict("per-org SSO is disabled: this server signs in through Gantry Cloud").into());
+        return Err(Error::conflict("per-org SSO is disabled: this server signs in through Carrack Cloud").into());
     }
     match body.get("protocol").and_then(Value::as_str).unwrap_or("oidc") {
         "oidc" => {
@@ -111,7 +111,7 @@ async fn put_oidc(state: &ApiState, ctx: &Ctx, org: Org, body: PutSso) -> Result
         .settings
         .encryption_key
         .as_ref()
-        .ok_or_else(|| Error::invalid("configuring SSO needs GANTRY_ENCRYPTION_KEY on the server"))?;
+        .ok_or_else(|| Error::invalid("configuring SSO needs CARRACK_ENCRYPTION_KEY on the server"))?;
     let issuer = body.issuer.trim().to_owned();
     validate_issuer(state, &issuer).await?;
     if body.client_id.trim().is_empty() {
@@ -119,14 +119,14 @@ async fn put_oidc(state: &ApiState, ctx: &Ctx, org: Org, body: PutSso) -> Result
     }
     let metadata = state.oidc.metadata(&issuer).await.map_err(Error::invalid)?;
     for url in [Some(&metadata.jwks_uri), metadata.token_endpoint.as_ref()].into_iter().flatten() {
-        state.gantry.outbound.check_url(url).await.map_err(Error::invalid)?;
+        state.carrack.outbound.check_url(url).await.map_err(Error::invalid)?;
     }
     let scopes = body.scopes.unwrap_or_else(|| ["openid", "email", "profile"].map(str::to_owned).to_vec());
     if !scopes.iter().any(|s| s == "openid") {
         return Err(Error::invalid("scopes must include openid").into());
     }
 
-    let existing = state.gantry.meta.sso_connection(&org.id).await?;
+    let existing = state.carrack.meta.sso_connection(&org.id).await?;
     let secret_changed = body.client_secret.as_ref().is_some_and(|s| !s.is_empty());
     let client_secret = match (body.client_secret, &existing) {
         (Some(secret), _) if !secret.is_empty() => key.encrypt(&org.id, secret.as_bytes())?,
@@ -163,7 +163,7 @@ async fn put_oidc(state: &ApiState, ctx: &Ctx, org: Org, body: PutSso) -> Result
         "secret_changed": secret_changed,
     });
     let audit = ctx.audit(Some(&org.id), "sso.update", &org.slug, details);
-    state.gantry.meta.put_sso_connection(&connection, &audit).await?;
+    state.carrack.meta.put_sso_connection(&connection, &audit).await?;
     Ok(view(state, connection))
 }
 
@@ -173,7 +173,7 @@ async fn remove(
     Path(org): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let audit = ctx.audit(Some(&org.id), "sso.delete", &org.slug, json!({}));
     if !meta.delete_sso_connection(&org.id, &audit).await? && !meta.delete_saml_connection(&org.id, &audit).await? {
         return Err(Error::not_found(format!("SSO connection for {}", org.slug)).into());

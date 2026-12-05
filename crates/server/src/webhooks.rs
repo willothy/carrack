@@ -1,14 +1,13 @@
 //! Sends webhook deliveries: claims due ones, signs and posts each through
-//! `gantry_outbound`, and records the attempt with what to do next. Every
+//! `carrack_outbound`, and records the attempt with what to do next. Every
 //! replica runs a worker; claims keep them from sending one delivery twice at
 //! once. Delivery is at least once: a replica that dies after sending but
 //! before recording lets its claim expire, and the delivery is sent again.
 
 use std::{sync::Arc, time::Duration};
 
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
-    Gantry, Result,
+use carrack_core::{
+    Carrack, Result,
     audit::{Actor, AuditRecord},
     encryption::EncryptionKey,
     model::new_id,
@@ -17,6 +16,7 @@ use gantry_core::{
         AttemptOutcome, AttemptRecorded, PING, RESPONSE_SNIPPET, Webhook, WebhookAttempt, WebhookDelivery, signature,
     },
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use rand::Rng;
 use tracing::Instrument;
 
@@ -64,19 +64,19 @@ impl Default for WebhookConfig {
 }
 
 pub struct Deliverer {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     key: Option<EncryptionKey>,
     client: outbound::Client,
     config: WebhookConfig,
 }
 
 impl Deliverer {
-    pub fn new(gantry: Arc<Gantry>, key: Option<EncryptionKey>, config: WebhookConfig) -> Self {
+    pub fn new(carrack: Arc<Carrack>, key: Option<EncryptionKey>, config: WebhookConfig) -> Self {
         let builder = reqwest::Client::builder()
             .timeout(config.timeout)
-            .user_agent(concat!("Gantry-Webhooks/", env!("CARGO_PKG_VERSION")));
-        let client = gantry.outbound.client(builder, false);
-        Self { gantry, key, client, config }
+            .user_agent(concat!("Carrack-Webhooks/", env!("CARGO_PKG_VERSION")));
+        let client = carrack.outbound.client(builder, false);
+        Self { carrack, key, client, config }
     }
 
     pub fn config(&self) -> &WebhookConfig {
@@ -103,7 +103,7 @@ impl Deliverer {
         let claim = new_id();
         // Long enough that a claim outlives its requests and the recording.
         let lease = TimeDelta::from_std(self.config.timeout * 2).unwrap_or(TimeDelta::MAX) + TimeDelta::seconds(30);
-        let due = self.gantry.meta.claim_webhook_deliveries(&claim, Utc::now(), lease, self.config.batch).await?;
+        let due = self.carrack.meta.claim_webhook_deliveries(&claim, Utc::now(), lease, self.config.batch).await?;
         let sent = futures::future::join_all(due.iter().map(|delivery| self.attempt(&claim, delivery))).await;
         for (delivery, result) in due.iter().zip(sent) {
             if let Err(err) = result {
@@ -120,7 +120,7 @@ impl Deliverer {
         delivery: &WebhookDelivery,
     ) -> Result<Option<(WebhookAttempt, AttemptRecorded)>> {
         // A deleted webhook takes its deliveries with it.
-        let Some(webhook) = self.gantry.meta.webhook(&delivery.org_id, &delivery.webhook_id).await? else {
+        let Some(webhook) = self.carrack.meta.webhook(&delivery.org_id, &delivery.webhook_id).await? else {
             return Ok(None);
         };
         let at = Utc::now();
@@ -169,7 +169,7 @@ impl Deliverer {
                 user_agent: None,
             },
         };
-        let recorded = self.gantry.meta.record_webhook_attempt(&outcome).await?;
+        let recorded = self.carrack.meta.record_webhook_attempt(&outcome).await?;
         if recorded.disabled {
             tracing::warn!(webhook = webhook.id, url = webhook.url, "disabled a failing webhook");
         }
@@ -206,10 +206,10 @@ impl Deliverer {
             .post(&webhook.url)
             .map_err(|refused| refused.to_string())?
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header("Gantry-Event", &delivery.event_type)
-            .header("Gantry-Event-Id", &delivery.event_id)
-            .header("Gantry-Delivery", &delivery.id)
-            .header("Gantry-Signature", signature(&secrets, at.timestamp(), &body))
+            .header("Carrack-Event", &delivery.event_type)
+            .header("Carrack-Event-Id", &delivery.event_id)
+            .header("Carrack-Delivery", &delivery.id)
+            .header("Carrack-Signature", signature(&secrets, at.timestamp(), &body))
             .body(body);
         let span = tracing::debug_span!(
             "webhook",
@@ -232,7 +232,7 @@ impl Deliverer {
             }
             Err(_) => "error",
         };
-        metrics::histogram!("gantry_webhook_request_duration_seconds", "outcome" => outcome)
+        metrics::histogram!("carrack_webhook_request_duration_seconds", "outcome" => outcome)
             .record(started.elapsed().as_secs_f64());
         let mut response = sent.map_err(outbound::describe)?;
         let status = response.status();

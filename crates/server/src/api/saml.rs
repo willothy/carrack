@@ -8,14 +8,14 @@ use axum::{
     extract::{Path, State},
     routing::post,
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     identity::{Role, SamlConnection},
     limits::cpu_bound,
     model::Org,
 };
-use gantry_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
+use carrack_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ pub(super) struct SamlView {
     default_role: Role,
     idp_initiated: bool,
     idp_initiated_redirect_uri: Option<String>,
-    /// What to configure at the IdP: Gantry's entity id, ACS URL, and the
+    /// What to configure at the IdP: Carrack's entity id, ACS URL, and the
     /// URL of its SP metadata.
     sp_entity_id: String,
     acs_url: String,
@@ -55,7 +55,7 @@ pub(super) struct SamlView {
 }
 
 pub(super) fn view(state: &ApiState, org: &Org, connection: SamlConnection) -> SamlView {
-    let sp = saml_sp(&state.gantry, &org.slug);
+    let sp = saml_sp(&state.carrack, &org.slug);
     let certificates = connection
         .certificates
         .iter()
@@ -112,11 +112,11 @@ fn attribute(value: Option<String>) -> Option<String> {
 /// and options change.
 pub(super) async fn put(
     state: &ApiState,
-    ctx: &gantry_core::Ctx,
+    ctx: &carrack_core::Ctx,
     org: Org,
     body: PutSaml,
 ) -> Result<SamlView, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let existing = meta.saml_connection(&org.id).await?;
     let metadata_url = attribute(body.metadata_url);
     let metadata_xml = body.metadata_xml.filter(|xml| !xml.trim().is_empty());
@@ -127,8 +127,8 @@ pub(super) async fn put(
         (Some(url), None, _) => {
             validate_issuer(state, &url)
                 .await
-                .map_err(|_| Error::invalid("metadata_url must be an http(s) URL Gantry may reach"))?;
-            let http = state.gantry.outbound.client(reqwest::Client::builder(), false);
+                .map_err(|_| Error::invalid("metadata_url must be an http(s) URL Carrack may reach"))?;
+            let http = state.carrack.outbound.client(reqwest::Client::builder(), false);
             let xml = fetch_metadata(&http, &url).await.map_err(Error::invalid)?;
             (cpu_bound(move || parse_idp_metadata(&xml)).await?.map_err(Error::invalid)?, Some(url))
         }
@@ -219,7 +219,7 @@ async fn test(
     let org = member_org(&state, &ctx, &org, true).await?;
     let redirect_uri = allowed_redirect(&state, &body.redirect_uri)?;
     let connection = state
-        .gantry
+        .carrack
         .meta
         .saml_connection(&org.id)
         .await?

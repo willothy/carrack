@@ -5,7 +5,7 @@
 //! new backend runs the whole contract with one line, and a new trait method
 //! gets its cases here rather than in one backend's crate.
 //!
-//! The Postgres fixture needs `GANTRY_TEST_POSTGRES_URL`; without it the
+//! The Postgres fixture needs `CARRACK_TEST_POSTGRES_URL`; without it the
 //! Postgres cases pass without running and say so on stderr.
 
 mod audit;

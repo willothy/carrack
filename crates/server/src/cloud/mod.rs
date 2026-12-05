@@ -1,4 +1,4 @@
-//! Cloud mode: Gantry Cloud is the identity provider for every org on this
+//! Cloud mode: Carrack Cloud is the identity provider for every org on this
 //! server. A linked server registers itself with a registration token on
 //! startup; the hosted server is configured with its client credentials.
 //! Authorization (members, teams, roles, tokens) stays here.
@@ -13,9 +13,8 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use chrono::Utc;
-use gantry_core::{
-    Error, Gantry,
+use carrack_core::{
+    Carrack, Error,
     audit::{Actor, AuditRecord},
     auth::hash_secret,
     encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey},
@@ -23,7 +22,8 @@ use gantry_core::{
     outbound::Policy,
     security::CloudSessions,
 };
-use gantry_oidc::{ClientAuth, Oidc};
+use carrack_oidc::{ClientAuth, Oidc};
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,15 +41,15 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// at the cloud ends the sessions it opened here within this long.
 const SESSION_CHECK_TTL: Duration = Duration::from_secs(60);
 
-/// How this server reaches Gantry Cloud.
+/// How this server reaches Carrack Cloud.
 #[derive(Clone, Debug)]
 pub struct CloudConfig {
-    /// `GANTRY_CLOUD_URL`, also the OIDC issuer.
+    /// `CARRACK_CLOUD_URL`, also the OIDC issuer.
     pub url: Url,
-    /// `GANTRY_CLOUD_REGISTRATION_TOKEN`: a linked server registers with it.
+    /// `CARRACK_CLOUD_REGISTRATION_TOKEN`: a linked server registers with it.
     pub registration_token: Option<String>,
-    /// The hosted server's client credentials (`GANTRY_CLOUD_PRIMARY` with
-    /// `GANTRY_CLOUD_CLIENT_ID` and `GANTRY_CLOUD_CLIENT_SECRET`); on the
+    /// The hosted server's client credentials (`CARRACK_CLOUD_PRIMARY` with
+    /// `CARRACK_CLOUD_CLIENT_ID` and `CARRACK_CLOUD_CLIENT_SECRET`); on the
     /// hosted server any signed-in user may create an org.
     pub primary: Option<(String, String)>,
 }
@@ -64,7 +64,7 @@ pub enum Credentials {
     Secret(String),
 }
 
-/// This server's OIDC client at Gantry Cloud.
+/// This server's OIDC client at Carrack Cloud.
 #[derive(Clone, Debug)]
 pub struct CloudClient {
     pub issuer: String,
@@ -82,7 +82,7 @@ impl CloudClient {
         code: &str,
         redirect_uri: &str,
         verifier: &str,
-    ) -> gantry_oidc::Result<String> {
+    ) -> carrack_oidc::Result<String> {
         match &self.credentials {
             Credentials::Secret(secret) => {
                 oidc.exchange_code(&self.issuer, (&self.client_id, secret), code, redirect_uri, verifier).await
@@ -173,14 +173,14 @@ impl CloudMode {
     /// background, retrying with backoff until the cloud accepts. Call it
     /// once the listener is bound: the cloud calls back before it answers.
     /// A registration from before keys rolls to a key in the background.
-    pub async fn start(self: &Arc<Self>, gantry: Arc<Gantry>, key: EncryptionKey) -> gantry_core::Result<()> {
+    pub async fn start(self: &Arc<Self>, carrack: Arc<Carrack>, key: EncryptionKey) -> carrack_core::Result<()> {
         let Some(token) = self.config.registration_token.clone() else {
             return Ok(());
         };
-        if let Some(link) = gantry.meta.cloud_link().await?
+        if let Some(link) = carrack.meta.cloud_link().await?
             && link.cloud_url == self.config.url.as_str()
             && link.token_hash == hash_secret(&token)
-            && link.public_url == gantry.config.public_url.as_str()
+            && link.public_url == carrack.config.public_url.as_str()
         {
             let credentials = stored_credentials(&link, &key)?;
             let legacy = matches!(credentials, Credentials::Secret(_));
@@ -190,14 +190,14 @@ impl CloudMode {
                 credentials,
                 dashboard_origin: link.dashboard_origin.as_deref().and_then(|o| o.parse().ok()),
             });
-            tracing::info!(tenant = link.tenant, cloud = %self.config.url, "linked to Gantry Cloud");
+            tracing::info!(tenant = link.tenant, cloud = %self.config.url, "linked to Carrack Cloud");
             if legacy {
                 let cloud = self.clone();
                 tokio::spawn(async move {
-                    match cloud.roll_key(&gantry, &key).await {
-                        Ok(()) => tracing::info!("moved from a client secret to a key for Gantry Cloud"),
+                    match cloud.roll_key(&carrack, &key).await {
+                        Ok(()) => tracing::info!("moved from a client secret to a key for Carrack Cloud"),
                         Err(err) => {
-                            tracing::warn!(error = %err, "rolling to a key for Gantry Cloud failed; keeping the client secret")
+                            tracing::warn!(error = %err, "rolling to a key for Carrack Cloud failed; keeping the client secret")
                         }
                     }
                 });
@@ -208,10 +208,10 @@ impl CloudMode {
         tokio::spawn(async move {
             let mut backoff = Duration::from_secs(1);
             loop {
-                match cloud.register(&gantry, &key, &token).await {
+                match cloud.register(&carrack, &key, &token).await {
                     Ok(()) => return,
                     Err(err) => {
-                        tracing::warn!(error = %err, retry_in = ?backoff, "registering with Gantry Cloud failed");
+                        tracing::warn!(error = %err, retry_in = ?backoff, "registering with Carrack Cloud failed");
                         tokio::time::sleep(backoff).await;
                         backoff = (backoff * 2).min(MAX_BACKOFF);
                     }
@@ -221,9 +221,9 @@ impl CloudMode {
         Ok(())
     }
 
-    async fn register(&self, gantry: &Gantry, key: &EncryptionKey, token: &str) -> Result<(), String> {
+    async fn register(&self, carrack: &Carrack, key: &EncryptionKey, token: &str) -> Result<(), String> {
         let url = self.config.url.join("v1/servers/register").map_err(|e| e.to_string())?;
-        let public_url = gantry.config.public_url.as_str();
+        let public_url = carrack.config.public_url.as_str();
         let client_key = ClientKey::generate().map_err(|e| e.to_string())?;
         let body = json!({ "registration_token": token, "public_url": public_url, "jwks": client_key.jwks() });
         let response = reqwest::Client::new()
@@ -273,8 +273,8 @@ impl CloudMode {
             ip: None,
             user_agent: None,
         };
-        gantry.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
-        tracing::info!(tenant, cloud = %self.config.url, "registered with Gantry Cloud");
+        carrack.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
+        tracing::info!(tenant, cloud = %self.config.url, "registered with Carrack Cloud");
         self.set_client(CloudClient {
             issuer: registration.issuer,
             client_id: registration.client_id,
@@ -287,9 +287,9 @@ impl CloudMode {
     /// Replaces this server's key at the cloud with a new one, proving
     /// itself with the current key (or the client secret it registered with
     /// before keys), then stores the new key sealed and uses it.
-    pub async fn roll_key(&self, gantry: &Gantry, key: &EncryptionKey) -> Result<(), String> {
-        let client = self.client().ok_or("not registered with Gantry Cloud")?;
-        let mut link = gantry.meta.cloud_link().await.map_err(|e| e.to_string())?.ok_or("no stored registration")?;
+    pub async fn roll_key(&self, carrack: &Carrack, key: &EncryptionKey) -> Result<(), String> {
+        let client = self.client().ok_or("not registered with Carrack Cloud")?;
+        let mut link = carrack.meta.cloud_link().await.map_err(|e| e.to_string())?.ok_or("no stored registration")?;
         let new_key = ClientKey::generate().map_err(|e| e.to_string())?;
         let url = self.config.url.join("v1/servers/keys").map_err(|e| e.to_string())?;
         let mut body = json!({ "jwks": new_key.jwks() });
@@ -315,7 +315,7 @@ impl CloudMode {
             ip: None,
             user_agent: None,
         };
-        gantry.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
+        carrack.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
         self.set_client(CloudClient { credentials: Credentials::Key(Arc::new(new_key)), ..client });
         Ok(())
     }
@@ -334,7 +334,7 @@ impl CloudMode {
     /// Asks the cloud whether the session `sid`, which signed in to this
     /// server, is still signed in.
     async fn session_active(&self, sid: &str) -> Result<bool, String> {
-        let client = self.client().ok_or("not registered with Gantry Cloud")?;
+        let client = self.client().ok_or("not registered with Carrack Cloud")?;
         let url = self.config.url.join("v1/servers/sessions").map_err(|e| e.to_string())?;
         let mut body = json!({ "sid": sid });
         let mut request = reqwest::Client::new().post(url).timeout(Duration::from_secs(10));
@@ -363,7 +363,7 @@ impl CloudSessions for CloudMode {
         let live = match self.session_active(sid).await {
             Ok(live) => live,
             Err(err) => {
-                tracing::warn!(error = err, "could not ask Gantry Cloud whether a session is live; keeping it");
+                tracing::warn!(error = err, "could not ask Carrack Cloud whether a session is live; keeping it");
                 return true;
             }
         };
@@ -375,7 +375,7 @@ impl CloudSessions for CloudMode {
 }
 
 /// The credentials a stored registration holds.
-pub fn stored_credentials(link: &CloudLink, key: &EncryptionKey) -> gantry_core::Result<Credentials> {
+pub fn stored_credentials(link: &CloudLink, key: &EncryptionKey) -> carrack_core::Result<Credentials> {
     Ok(match &link.private_key {
         Some(sealed) => Credentials::Key(Arc::new(ClientKey::from_der(key.decrypt(CLOUD_KEY_CONTEXT, sealed)?)?)),
         None => {
@@ -427,6 +427,6 @@ pub(crate) async fn challenge(
         .cloud
         .as_ref()
         .and_then(|cloud| cloud.challenge_response(&params.nonce))
-        .ok_or_else(|| Error::not_found("this server is not registering with Gantry Cloud"))?;
+        .ok_or_else(|| Error::not_found("this server is not registering with Carrack Cloud"))?;
     Ok(Json(json!({ "response": response })))
 }

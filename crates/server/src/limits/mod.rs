@@ -2,7 +2,7 @@
 //! API and for failed authentication, a timeout on producing a response, and
 //! an idle timeout on request bodies. Limits on documents the formats read
 //! whole, and on concurrent uploads, are the formats' (see
-//! [`gantry_core::limits`]).
+//! [`carrack_core::limits`]).
 //!
 //! Rate limits are token buckets in memory: each replica counts on its own,
 //! so N replicas behind a load balancer allow up to N times the rate.
@@ -25,10 +25,10 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use gantry_cargo::CargoError;
-use gantry_core::Gantry;
-use gantry_npm::NpmError;
-use gantry_oci::OciError;
+use carrack_cargo::CargoError;
+use carrack_core::Carrack;
+use carrack_npm::NpmError;
+use carrack_oci::OciError;
 use serde_json::json;
 
 pub use self::rate::{Rate, RateLimit};
@@ -79,7 +79,7 @@ enum Key {
 }
 
 pub(crate) struct Limiter {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     limits: Limits,
     hasher: RandomState,
     api: Option<Buckets<Key>>,
@@ -87,10 +87,10 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    pub fn new(gantry: Arc<Gantry>, limits: Limits) -> Self {
+    pub fn new(carrack: Arc<Carrack>, limits: Limits) -> Self {
         let api = limits.api_rate.map(Buckets::new);
         let failures = limits.auth_failure_rate.map(Buckets::new);
-        Self { gantry, limits, hasher: RandomState::new(), api, failures }
+        Self { carrack, limits, hasher: RandomState::new(), api, failures }
     }
 }
 
@@ -100,7 +100,7 @@ impl Limiter {
 pub(crate) async fn enforce(State(limiter): State<Arc<Limiter>>, request: Request, next: Next) -> Response {
     let now = Instant::now();
     let surface = Surface::of(request.uri().path());
-    let ip = limiter.gantry.client_ip(request.headers(), request.extensions()).map(Key::Ip);
+    let ip = limiter.carrack.client_ip(request.headers(), request.extensions()).map(Key::Ip);
     let credential = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -127,7 +127,7 @@ pub(crate) async fn enforce(State(limiter): State<Arc<Limiter>>, request: Reques
         Some(timeout) => match tokio::time::timeout(timeout, next.run(request)).await {
             Ok(response) => response,
             Err(_) => {
-                metrics::counter!("gantry_http_timeouts_total", "format" => surface.as_str()).increment(1);
+                metrics::counter!("carrack_http_timeouts_total", "format" => surface.as_str()).increment(1);
                 let message = format!("the request took longer than {}s", timeout.as_secs());
                 return reject(surface, StatusCode::SERVICE_UNAVAILABLE, &message);
             }
@@ -135,7 +135,7 @@ pub(crate) async fn enforce(State(limiter): State<Arc<Limiter>>, request: Reques
         None => next.run(request).await,
     };
     if response.status() == StatusCode::UNAUTHORIZED && credential.is_some() {
-        metrics::counter!("gantry_auth_failures_total", "format" => surface.as_str()).increment(1);
+        metrics::counter!("carrack_auth_failures_total", "format" => surface.as_str()).increment(1);
         if let Some(failures) = &limiter.failures {
             for key in [ip, credential].into_iter().flatten() {
                 failures.charge(key, now);
@@ -146,7 +146,7 @@ pub(crate) async fn enforce(State(limiter): State<Arc<Limiter>>, request: Reques
 }
 
 fn refuse(surface: Surface, limit: &'static str, wait: Duration, message: &str) -> Response {
-    metrics::counter!("gantry_rate_limited_total", "format" => surface.as_str(), "limit" => limit).increment(1);
+    metrics::counter!("carrack_rate_limited_total", "format" => surface.as_str(), "limit" => limit).increment(1);
     let seconds = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let mut response = reject(
         surface,

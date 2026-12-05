@@ -19,12 +19,12 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
 };
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_server::Settings;
+use carrack_server::Settings;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header, redirect::Policy};
@@ -35,7 +35,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 use url::Url;
 
 const DASHBOARD: &str = "http://dash.test";
-const CLIENT_ID: &str = "gantry-dashboard";
+const CLIENT_ID: &str = "carrack-dashboard";
 const CLIENT_SECRET: &str = "idp-client-secret";
 
 /// What the provider does wrong on its next ID token.
@@ -125,7 +125,7 @@ async fn authorize(State(idp): State<Idp>, Query(q): Query<HashMap<String, Strin
     assert_eq!((q["response_type"].as_str(), q["client_id"].as_str()), ("code", CLIENT_ID));
     assert_eq!(q["code_challenge_method"], "S256");
     assert!(q["scope"].split(' ').any(|s| s == "openid"));
-    let code = gantry_oidc::random_secret();
+    let code = carrack_oidc::random_secret();
     let entry = (q["nonce"].clone(), q["code_challenge"].clone(), q["redirect_uri"].clone());
     idp.0.lock().unwrap().codes.insert(code.clone(), entry);
     Redirect::to(&format!("{}?code={code}&state={}", q["redirect_uri"], q["state"])).into_response()
@@ -142,7 +142,7 @@ async fn token(State(idp): State<Idp>, headers: HeaderMap, Form(form): Form<Hash
             return (IdpStatus::BAD_REQUEST, Json(json!({ "error": "invalid_grant" }))).into_response();
         };
         assert_eq!(form["redirect_uri"], redirect_uri);
-        if gantry_oidc::pkce_challenge(&form["code_verifier"]) != challenge {
+        if carrack_oidc::pkce_challenge(&form["code_verifier"]) != challenge {
             return (IdpStatus::BAD_REQUEST, Json(json!({ "error": "invalid_grant" }))).into_response();
         }
         let mut claims = state.user.clone();
@@ -194,22 +194,22 @@ async fn start() -> Harness {
         .with_state(idp.clone());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
 
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
     // The fake IdP listens on loopback, which outbound requests may not reach by default.
-    let outbound = gantry_core::outbound::Policy::new(vec!["127.0.0.1/32".parse().unwrap()]);
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap().with_outbound(outbound));
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let outbound = carrack_core::outbound::Policy::new(vec!["127.0.0.1/32".parse().unwrap()]);
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap().with_outbound(outbound));
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
     let settings = Settings {
         dashboard_origins: vec![DASHBOARD.parse().unwrap()],
         encryption_key: Some(STANDARD.encode([42u8; 32]).parse().unwrap()),
         ..Default::default()
     };
-    let app = gantry_server::app_with(gantry, settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack, settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let harness = Harness {
@@ -253,7 +253,7 @@ async fn start() -> Harness {
 }
 
 fn verifier_and_challenge() -> (String, String) {
-    let verifier = gantry_oidc::random_secret();
+    let verifier = carrack_oidc::random_secret();
     let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)
 }
@@ -431,7 +431,7 @@ async fn sign_in_provisions_users_and_syncs_teams() {
     assert_eq!(enabled("nobody").await.unwrap().json::<Value>().await.unwrap(), json!({ "enabled": false }));
 
     let (session, user) = h.sign_in().await;
-    assert!(session.starts_with("gtu_"));
+    assert!(session.starts_with("cku_"));
     assert_eq!(user["email"], "ada@acme.dev");
     let user_id = user["id"].as_str().unwrap().to_owned();
     let (status, me) = h.api(Method::GET, "/api/v1/me", &session, None).await;
@@ -552,7 +552,7 @@ async fn members_publish_with_sessions_and_user_bound_tokens() {
         StatusCode::FORBIDDEN,
         "outside the team's grants"
     );
-    assert_eq!(h.npm_publish(&session, "gantry-hello", "1.0.0").await, StatusCode::CREATED);
+    assert_eq!(h.npm_publish(&session, "carrack-hello", "1.0.0").await, StatusCode::CREATED);
 
     let admin_token = json!({ "name": "ci", "grants": [{ "actions": ["read"] }] });
     assert_eq!(
@@ -572,9 +572,9 @@ async fn members_publish_with_sessions_and_user_bound_tokens() {
     assert_eq!(names, ["laptop"], "members see only their own tokens, and sessions are not listed");
 
     assert_eq!(h.push_image(&bound, "acme/containers/team-web").await, StatusCode::CREATED);
-    assert_eq!(h.npm_publish(&bound, "gantry-hello", "1.0.1").await, StatusCode::CREATED);
+    assert_eq!(h.npm_publish(&bound, "carrack-hello", "1.0.1").await, StatusCode::CREATED);
     let (status, _) =
-        h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/gantry-hello", &bound, None).await;
+        h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/carrack-hello", &bound, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "a bound token's delete grant is capped by its owner's team");
     let (_, me) = h.api(Method::GET, "/api/v1/me", &bound, None).await;
     assert_eq!(
@@ -585,14 +585,14 @@ async fn members_publish_with_sessions_and_user_bound_tokens() {
     let membership = format!("/api/v1/orgs/acme/teams/platform/members/{user_id}");
     assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
     assert_eq!(h.push_image(&bound, "acme/containers/team-web").await, StatusCode::FORBIDDEN);
-    assert_eq!(h.npm_publish(&bound, "gantry-hello", "1.0.2").await, StatusCode::FORBIDDEN);
-    assert_eq!(h.npm_publish(&session, "gantry-hello", "1.0.2").await, StatusCode::FORBIDDEN);
+    assert_eq!(h.npm_publish(&bound, "carrack-hello", "1.0.2").await, StatusCode::FORBIDDEN);
+    assert_eq!(h.npm_publish(&session, "carrack-hello", "1.0.2").await, StatusCode::FORBIDDEN);
 
     let membership = format!("/api/v1/orgs/acme/members/{user_id}");
     let (status, _) = h.api(Method::PUT, &membership, &h.admin, Some(json!({ "role": "admin" }))).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) =
-        h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/gantry-hello", &bound, None).await;
+        h.api(Method::DELETE, "/api/v1/orgs/acme/registries/js/packages/carrack-hello", &bound, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "an admin owner lifts the cap to the token's own grants");
     assert_eq!(h.api(Method::DELETE, &membership, &h.admin, None).await.0, StatusCode::NO_CONTENT);
     let (status, _) = h.api(Method::GET, "/api/v1/orgs/acme/registries", &bound, None).await;
@@ -883,7 +883,7 @@ async fn trusted_publishing_exchanges_ci_tokens() {
     let (status, minted) = h.exchange(ci_token(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{minted}");
     let token = minted["token"].as_str().unwrap();
-    assert!(token.starts_with("gty_") && minted["expires_at"].is_string());
+    assert!(token.starts_with("cky_") && minted["expires_at"].is_string());
     assert_eq!(h.npm_publish(token, "widgets", "1.0.0").await, StatusCode::CREATED);
     assert_eq!(
         h.push_image(token, "acme/containers/team-api").await,

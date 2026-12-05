@@ -8,13 +8,13 @@ mod support;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_server::{
+use carrack_server::{
     Settings,
     cloud::{ASSERTION_TYPE, ClientKey, CloudConfig, CloudMode, Credentials},
 };
@@ -29,7 +29,7 @@ const DASHBOARD: &str = "http://dash.test";
 struct Registry {
     base: String,
     admin: String,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     key: EncryptionKey,
     http: Client,
     _meta: Box<dyn std::any::Any + Send + Sync>,
@@ -48,12 +48,12 @@ async fn listener() -> (tokio::net::TcpListener, String) {
 }
 
 async fn registry(listener: tokio::net::TcpListener, base: String, config: CloudConfig) -> (Registry, Arc<CloudMode>) {
-    let (guard, meta) = gantry_meta_tests::fixtures::turso().await.unwrap();
-    let config_g = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let (guard, meta) = carrack_meta_tests::fixtures::turso().await.unwrap();
+    let config_g = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(Arc::new(meta), blobs, config_g).await.unwrap().with_encryption_key(key()));
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let carrack = Arc::new(Carrack::new(Arc::new(meta), blobs, config_g).await.unwrap().with_encryption_key(key()));
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
     // Every request asks the cloud whether its cloud session is still live.
     let cloud = Arc::new(CloudMode::new(config).with_session_check_ttl(std::time::Duration::ZERO));
     let settings = Settings {
@@ -62,10 +62,10 @@ async fn registry(listener: tokio::net::TcpListener, base: String, config: Cloud
         cloud: Some(cloud.clone()),
         ..Default::default()
     };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    cloud.start(gantry.clone(), key()).await.unwrap();
-    let registry = Registry { base, admin, gantry, key: key(), http: Client::new(), _meta: Box::new(guard) };
+    cloud.start(carrack.clone(), key()).await.unwrap();
+    let registry = Registry { base, admin, carrack, key: key(), http: Client::new(), _meta: Box::new(guard) };
     (registry, cloud)
 }
 
@@ -143,10 +143,10 @@ async fn access_comes_only_from_invitations_and_domains() {
     let (server, _) = linked(&cloud).await;
     let status: Value =
         server.http.get(format!("{}/auth/sso", server.base)).send().await.unwrap().json().await.unwrap();
-    assert_eq!(status, json!({ "enabled": true, "provider": "gantry-cloud" }));
+    assert_eq!(status, json!({ "enabled": true, "provider": "carrack-cloud" }));
     let status: Value =
         server.http.get(format!("{}/auth/acme/sso", server.base)).send().await.unwrap().json().await.unwrap();
-    assert_eq!(status["provider"], "gantry-cloud");
+    assert_eq!(status["provider"], "carrack-cloud");
 
     for org in ["acme", "beta"] {
         server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": org }))).await;
@@ -313,7 +313,7 @@ async fn scim_through_the_cloud_provisions_and_cuts_off_access() {
     let endpoint = format!("{}/scim/v2/{client_id}/acme", cloud.url.trim_end_matches('/'));
     assert_eq!(
         (created["endpoint_url"].as_str(), created["served_by"].as_str()),
-        (Some(endpoint.as_str()), Some("gantry-cloud"))
+        (Some(endpoint.as_str()), Some("carrack-cloud"))
     );
 
     let http = Client::new();
@@ -335,7 +335,7 @@ async fn scim_through_the_cloud_provisions_and_cuts_off_access() {
     let id = user["id"].as_str().unwrap().to_owned();
     assert_eq!(location.as_deref(), Some(format!("{endpoint}/Users/{id}").as_str()), "locations name the cloud");
     assert_eq!(user["meta"]["location"], format!("{endpoint}/Users/{id}"));
-    let (status, _, body) = scim(Method::GET, "/Users", "gty_wrong", None).await;
+    let (status, _, body) = scim(Method::GET, "/Users", "cky_wrong", None).await;
     assert_eq!((status, body["status"].clone()), (StatusCode::UNAUTHORIZED, json!("401")));
     let (status, _, body) = http
         .get(format!("{}/scim/v2/srv_nobody/acme/Users", cloud.url.trim_end_matches('/')))
@@ -599,7 +599,7 @@ async fn the_hosted_server_lets_users_create_orgs() {
 async fn registrations_persist_and_allow_the_tenant_dashboard() {
     let Some(cloud) = support::cloud(Options::default()).await else { return };
     let (server, mode) = linked(&cloud).await;
-    let link = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    let link = server.carrack.meta.cloud_link().await.unwrap().unwrap();
     let Credentials::Key(client_key) = mode.client().unwrap().credentials else { panic!("a key, not a secret") };
     assert!(link.client_secret.is_empty(), "no shared secret");
     let sealed = link.private_key.unwrap();
@@ -609,27 +609,27 @@ async fn registrations_persist_and_allow_the_tenant_dashboard() {
     // A restarted server with the same token uses what it stored: the token
     // is spent, so registering again would fail.
     let restarted = Arc::new(CloudMode::new(mode.config.clone()));
-    restarted.start(server.gantry.clone(), key()).await.unwrap();
+    restarted.start(server.carrack.clone(), key()).await.unwrap();
     assert_eq!(restarted.client().unwrap().client_id, mode.client().unwrap().client_id);
 
     let (_, challenge) = support::pkce();
     let url = format!(
-        "{}/auth/login?redirect_uri=https://acme.gantry.test/cb&state=s&code_challenge={challenge}&code_challenge_method=S256",
+        "{}/auth/login?redirect_uri=https://acme.carrack.test/cb&state=s&code_challenge={challenge}&code_challenge_method=S256",
         server.base
     );
     let response = Browser::new().get(&url).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER, "the tenant dashboard may receive sign-ins");
-    let response = Browser::new().get(&url.replace("acme.gantry.test", "evil.test")).await;
+    let response = Browser::new().get(&url.replace("acme.carrack.test", "evil.test")).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let preflight = server
         .http
         .request(Method::OPTIONS, format!("{}/api/v1/me", server.base))
-        .header("origin", "https://acme.gantry.test")
+        .header("origin", "https://acme.carrack.test")
         .header("access-control-request-method", "GET")
         .send()
         .await
         .unwrap();
-    assert_eq!(preflight.headers()["access-control-allow-origin"], "https://acme.gantry.test");
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "https://acme.carrack.test");
 }
 
 /// Posts to the token endpoint with a client assertion and a code that does
@@ -691,10 +691,10 @@ async fn servers_authenticate_with_single_use_assertions_and_roll_keys() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
-    mode.roll_key(&server.gantry, &server.key).await.unwrap();
+    mode.roll_key(&server.carrack, &server.key).await.unwrap();
     let Credentials::Key(rolled) = mode.client().unwrap().credentials else { panic!("a key") };
     assert_ne!(rolled.kid(), key.kid());
-    let stored = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    let stored = server.carrack.meta.cloud_link().await.unwrap().unwrap();
     assert_eq!(server.key.decrypt(CLOUD_KEY_CONTEXT, &stored.private_key.unwrap()).unwrap(), rolled.der());
     let old = key.assertion(&client.client_id, &token_endpoint).unwrap();
     assert_eq!(redeem_with(&cloud, &old).await, refused, "the old key is gone");
@@ -719,24 +719,24 @@ async fn secret_registrations_roll_to_a_key() {
     let secret = "legacy-client-secret";
     let mut db = sqlx::PgConnection::connect(&cloud.db_url()).await.unwrap();
     sqlx::query("UPDATE oauth_clients SET secret_hash = $1, jwks = NULL WHERE id = $2")
-        .bind(gantry_core::auth::hash_secret(secret))
+        .bind(carrack_core::auth::hash_secret(secret))
         .bind(&client.client_id)
         .execute(&mut db)
         .await
         .unwrap();
-    let mut link = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    let mut link = server.carrack.meta.cloud_link().await.unwrap().unwrap();
     link.client_secret = server.key.encrypt(CLOUD_SECRET_CONTEXT, secret.as_bytes()).unwrap();
     link.private_key = None;
-    let record = gantry_core::audit::AuditRecord {
+    let record = carrack_core::audit::AuditRecord {
         org_id: None,
-        actor: gantry_core::audit::Actor::system(),
+        actor: carrack_core::audit::Actor::system(),
         action: "cloud.register".into(),
         target: "acme".into(),
         details: json!({}),
         ip: None,
         user_agent: None,
     };
-    server.gantry.meta.put_cloud_link(&link, &record).await.unwrap();
+    server.carrack.meta.put_cloud_link(&link, &record).await.unwrap();
     let basic = || {
         cloud
             .http
@@ -748,7 +748,7 @@ async fn secret_registrations_roll_to_a_key() {
     assert_eq!(basic().await.unwrap().status(), StatusCode::BAD_REQUEST, "the secret authenticates");
 
     let restarted = Arc::new(CloudMode::new(mode.config.clone()));
-    restarted.start(server.gantry.clone(), key()).await.unwrap();
+    restarted.start(server.carrack.clone(), key()).await.unwrap();
     let mut rolled = None;
     for _ in 0..100 {
         if let Some(Credentials::Key(key)) = restarted.client().map(|c| c.credentials) {
@@ -759,7 +759,7 @@ async fn secret_registrations_roll_to_a_key() {
     }
     let rolled = rolled.expect("the server rolled to a key");
     assert_eq!(basic().await.unwrap().status(), StatusCode::UNAUTHORIZED, "the secret is retired");
-    let stored = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    let stored = server.carrack.meta.cloud_link().await.unwrap().unwrap();
     assert!(stored.client_secret.is_empty() && stored.private_key.is_some());
     let token_endpoint = format!("{}/oauth/token", cloud.url.trim_end_matches('/'));
     let assertion = rolled.assertion(&client.client_id, &token_endpoint).unwrap();
@@ -769,10 +769,10 @@ async fn secret_registrations_roll_to_a_key() {
 /// Has `org` verify `domain` and enforce SSO for it, as if its TXT record
 /// had been seen.
 async fn enforce_sso(server: &Registry, org: &str, domain: &str) {
-    let org = server.gantry.meta.org_by_slug(org).await.unwrap().unwrap();
-    let audit = |action: &str| gantry_core::audit::AuditRecord {
+    let org = server.carrack.meta.org_by_slug(org).await.unwrap().unwrap();
+    let audit = |action: &str| carrack_core::audit::AuditRecord {
         org_id: Some(org.id.clone()),
-        actor: gantry_core::audit::Actor::system(),
+        actor: carrack_core::audit::Actor::system(),
         action: action.into(),
         target: domain.into(),
         details: json!({}),
@@ -780,17 +780,17 @@ async fn enforce_sso(server: &Registry, org: &str, domain: &str) {
         user_agent: None,
     };
     let now = chrono::Utc::now();
-    let verified = gantry_core::identity::VerifiedDomain {
+    let verified = carrack_core::identity::VerifiedDomain {
         org_id: org.id.clone(),
         domain: domain.into(),
         token: "t".into(),
         verified_at: Some(now),
         created_at: now,
     };
-    server.gantry.meta.put_verified_domain(&verified, &audit("sso.domain.verify")).await.unwrap();
+    server.carrack.meta.put_verified_domain(&verified, &audit("sso.domain.verify")).await.unwrap();
     let policy =
-        gantry_core::identity::SsoPolicy { org_id: org.id.clone(), enforced: true, updated_at: now, updated_by: None };
-    server.gantry.meta.put_sso_policy(&policy, &audit("sso.enforcement.update")).await.unwrap();
+        carrack_core::identity::SsoPolicy { org_id: org.id.clone(), enforced: true, updated_at: now, updated_by: None };
+    server.carrack.meta.put_sso_policy(&policy, &audit("sso.enforcement.update")).await.unwrap();
 }
 
 /// An org enforcing SSO for acme.test lets a sign-in claim its SCIM-pending
@@ -800,7 +800,7 @@ async fn enforcing_orgs_pending_users_are_claimed_only_through_company_sso() {
     let Some(cloud) = support::cloud(Options::default()).await else { return };
     let (server, mode) = linked(&cloud).await;
     let client_id = mode.client().unwrap().client_id;
-    let idp = gantry_saml::testing::TestIdp::rsa("https://idp.acme.test");
+    let idp = carrack_saml::testing::TestIdp::rsa("https://idp.acme.test");
     let mut it = Browser::new();
     cloud.sign_in_by_email(&mut it, "it@acme.test").await;
     let it_token = cloud.dashboard_token(&mut it).await;
@@ -853,7 +853,7 @@ async fn enforcing_orgs_pending_users_are_claimed_only_through_company_sso() {
 async fn enforcement_refuses_user_tokens_not_authorized_through_company_sso() {
     let Some(cloud) = support::cloud(Options::default()).await else { return };
     let (server, _) = linked(&cloud).await;
-    let idp = gantry_saml::testing::TestIdp::rsa("https://idp.acme.test");
+    let idp = carrack_saml::testing::TestIdp::rsa("https://idp.acme.test");
     let mut it = Browser::new();
     cloud.sign_in_by_email(&mut it, "it@acme.test").await;
     let it_token = cloud.dashboard_token(&mut it).await;
@@ -936,7 +936,7 @@ async fn the_server_and_the_cloud_seed_the_same_avatar() {
 
     let user_id = me["user"]["id"].as_str().unwrap().to_owned();
     let issuer = mode.client().unwrap().issuer;
-    let subjects = server.gantry.meta.identity_subjects(&issuer, std::slice::from_ref(&user_id)).await.unwrap();
+    let subjects = server.carrack.meta.identity_subjects(&issuer, std::slice::from_ref(&user_id)).await.unwrap();
     let subject = &subjects[0].1;
     assert_ne!(drawn, subject);
     let users = server.admin(Method::GET, "/api/v1/users", None).await;
@@ -1026,7 +1026,7 @@ async fn servers_ask_only_about_sessions_that_signed_in_to_them() {
     assert_eq!(status(PRIMARY_SECRET).await, (StatusCode::OK, json!({ "active": false })), "signed out");
 }
 
-/// An org's sign-in rules hold Gantry Cloud sessions to how they signed in to
+/// An org's sign-in rules hold Carrack Cloud sessions to how they signed in to
 /// the cloud (the ID token's `amr`), on every request, and an administrator
 /// cannot save rules that would keep their own session out.
 #[tokio::test]

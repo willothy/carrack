@@ -17,8 +17,8 @@ pub(crate) use signatures::sync_signatures;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{
-    Error, Gantry, Result,
+use carrack_core::{
+    Carrack, Error, Result,
     model::{Registry, RegistryFormat},
     outbound,
     upstream::{self, Credentials},
@@ -28,7 +28,7 @@ use serde::Deserialize;
 
 use crate::names::RepoName;
 
-/// Every manifest type Gantry stores, so the upstream never downgrades one.
+/// Every manifest type Carrack stores, so the upstream never downgrades one.
 const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, \
      application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
 
@@ -39,21 +39,21 @@ const DOCKER_HUB_HOSTS: &[&str] = &["docker.io", "index.docker.io", "registry-1.
 /// it sent needs. Owned, so fetches can run as tasks of their own.
 #[derive(Clone)]
 pub(crate) struct Remote {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     registry: Registry,
     base: String,
     repository: String,
     package: String,
-    /// The repository's full name in Gantry, `org/registry/package`.
+    /// The repository's full name in Carrack, `org/registry/package`.
     full: String,
 }
 
 impl Remote {
-    pub fn new(gantry: &Arc<Gantry>, registry: &Registry, name: &RepoName<'_>) -> Result<Self> {
+    pub fn new(carrack: &Arc<Carrack>, registry: &Registry, name: &RepoName<'_>) -> Result<Self> {
         let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
         let (base, repository) = locate(&upstream.url, name.package)?;
         Ok(Self {
-            gantry: gantry.clone(),
+            carrack: carrack.clone(),
             registry: registry.clone(),
             base,
             repository,
@@ -71,7 +71,7 @@ impl Remote {
         let scope = format!("repository:{}:pull", self.repository);
         let token_key = format!("{}|{scope}", self.registry.id);
         let send = |authorization: Option<String>| {
-            let request = self.gantry.upstream.http.request(method.clone(), &url);
+            let request = self.carrack.upstream.http.request(method.clone(), &url);
             async move {
                 let mut request = request.map_err(Error::upstream)?;
                 if let Some(accept) = accept {
@@ -83,17 +83,17 @@ impl Remote {
                 upstream::send(RegistryFormat::Oci, request).await
             }
         };
-        let cached = self.gantry.upstream.cached_token(&token_key).map(|token| format!("Bearer {token}"));
+        let cached = self.carrack.upstream.cached_token(&token_key).map(|token| format!("Bearer {token}"));
         let response = send(cached).await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
         let challenge = response.headers().get(header::WWW_AUTHENTICATE).and_then(|v| v.to_str().ok()).unwrap_or("");
         let (scheme, params) = parse_challenge(challenge);
-        let credentials = self.gantry.upstream.credentials(&self.registry)?;
+        let credentials = self.carrack.upstream.credentials(&self.registry)?;
         let authorization = if scheme.eq_ignore_ascii_case("bearer") {
             let token = self.token(&params, &scope, credentials.as_ref()).await?;
-            self.gantry.upstream.cache_token(&token_key, &token.0, token.1);
+            self.carrack.upstream.cache_token(&token_key, &token.0, token.1);
             format!("Bearer {}", token.0)
         } else if let (true, Some(credentials)) = (scheme.eq_ignore_ascii_case("basic"), credentials.as_ref()) {
             basic(credentials)
@@ -125,7 +125,7 @@ impl Remote {
         if let Some(service) = params.get("service") {
             query.push(("service", service));
         }
-        let mut request = self.gantry.upstream.http.get(realm).map_err(Error::upstream)?.query(&query);
+        let mut request = self.carrack.upstream.http.get(realm).map_err(Error::upstream)?.query(&query);
         if let Some(credentials) = credentials {
             request = request.header(header::AUTHORIZATION, basic(credentials));
         }

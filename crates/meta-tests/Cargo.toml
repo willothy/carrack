@@ -1,6 +1,6 @@
 [package]
-name = "gantry-meta-tests"
-description = "The behavioral test suite every Gantry MetaStore runs"
+name = "carrack-meta-tests"
+description = "The behavioral test suite every Carrack MetaStore runs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,9 +12,9 @@ publish = false
 async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
-gantry-core.workspace = true
-gantry-meta-postgres.workspace = true
-gantry-meta-turso.workspace = true
+carrack-core.workspace = true
+carrack-meta-postgres.workspace = true
+carrack-meta-turso.workspace = true
 object_store.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

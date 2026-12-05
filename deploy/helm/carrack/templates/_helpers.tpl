@@ -1,8 +1,8 @@
-{{- define "gantry.name" -}}
+{{- define "carrack.name" -}}
 {{- .Chart.Name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "gantry.fullname" -}}
+{{- define "carrack.fullname" -}}
 {{- if contains .Chart.Name .Release.Name }}
 {{- .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- else }}
@@ -10,27 +10,27 @@
 {{- end }}
 {{- end }}
 
-{{- define "gantry.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "gantry.name" . }}
+{{- define "carrack.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "carrack.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
-{{- define "gantry.labels" -}}
+{{- define "carrack.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
-{{ include "gantry.selectorLabels" . }}
+{{ include "carrack.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{- define "gantry.serviceAccountName" -}}
+{{- define "carrack.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
-{{- .Values.serviceAccount.name | default (include "gantry.fullname" .) }}
+{{- .Values.serviceAccount.name | default (include "carrack.fullname" .) }}
 {{- else }}
 {{- .Values.serviceAccount.name | default "default" }}
 {{- end }}
 {{- end }}
 
-{{- define "gantry.publicUrl" -}}
+{{- define "carrack.publicUrl" -}}
 {{- if .Values.publicUrl }}
 {{- .Values.publicUrl }}
 {{- else if and .Values.ingress.enabled .Values.ingress.hosts }}
@@ -39,12 +39,12 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- range .Values.ingress.tls }}{{ if has $host .hosts }}{{ $tls = true }}{{ end }}{{ end }}
 {{- printf "%s://%s" (ternary "https" "http" $tls) $host }}
 {{- else }}
-{{- printf "http://%s:%v" (include "gantry.fullname" .) .Values.service.port }}
+{{- printf "http://%s:%v" (include "carrack.fullname" .) .Values.service.port }}
 {{- end }}
 {{- end }}
 
 {{/* Refuse configurations that would lose data or fork the metadata. */}}
-{{- define "gantry.validate" -}}
+{{- define "carrack.validate" -}}
 {{- $backend := .Values.metadata.backend }}
 {{- if not (has $backend (list "embedded" "bucketLog" "tursoCloud" "postgres")) }}
 {{- fail (printf "metadata.backend must be embedded, bucketLog, tursoCloud, or postgres, not %q" $backend) }}
@@ -69,21 +69,21 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 {{- end }}
 
-{{- define "gantry.dashboard.fullname" -}}
-{{- printf "%s-dashboard" (include "gantry.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- define "carrack.dashboard.fullname" -}}
+{{- printf "%s-dashboard" (include "carrack.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "gantry.dashboard.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "gantry.name" . }}-dashboard
+{{- define "carrack.dashboard.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "carrack.name" . }}-dashboard
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/* Whether the dashboard shares the registry's ingress hosts, taking / there. */}}
-{{- define "gantry.dashboard.sharesHost" -}}
+{{- define "carrack.dashboard.sharesHost" -}}
 {{- if and .Values.dashboard.enabled .Values.ingress.enabled (not .Values.dashboard.ingress.host) }}true{{ end }}
 {{- end }}
 
-{{- define "gantry.dashboard.publicUrl" -}}
+{{- define "carrack.dashboard.publicUrl" -}}
 {{- $d := .Values.dashboard }}
 {{- if $d.publicUrl }}
 {{- $d.publicUrl }}
@@ -91,30 +91,30 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $tls := false }}
 {{- range $d.ingress.tls }}{{ if has $d.ingress.host .hosts }}{{ $tls = true }}{{ end }}{{ end }}
 {{- printf "%s://%s" (ternary "https" "http" $tls) $d.ingress.host }}
-{{- else if include "gantry.dashboard.sharesHost" . }}
-{{- include "gantry.publicUrl" . }}
+{{- else if include "carrack.dashboard.sharesHost" . }}
+{{- include "carrack.publicUrl" . }}
 {{- else }}
 {{- fail "dashboard.enabled needs dashboard.publicUrl (the URL browsers open), or ingress.enabled to derive it" }}
 {{- end }}
 {{- end }}
 
-{{/* The Secret's keys Gantry reads, as files under /run/secrets/gantry, each with the _FILE variable naming it. */}}
-{{- define "gantry.secretFiles" -}}
+{{/* The Secret's keys Carrack reads, as files under /run/secrets/carrack, each with the _FILE variable naming it. */}}
+{{- define "carrack.secretFiles" -}}
 {{- $secret := .Values.secret }}
 {{- $backend := .Values.metadata.backend }}
 {{- $files := list }}
 {{- if $secret.name }}
-{{- with $secret.keys.encryptionKey }}{{ $files = append $files (dict "env" "GANTRY_ENCRYPTION_KEY_FILE" "key" .) }}{{ end }}
-{{- with $secret.keys.bootstrapToken }}{{ $files = append $files (dict "env" "GANTRY_BOOTSTRAP_TOKEN_FILE" "key" .) }}{{ end }}
+{{- with $secret.keys.encryptionKey }}{{ $files = append $files (dict "env" "CARRACK_ENCRYPTION_KEY_FILE" "key" .) }}{{ end }}
+{{- with $secret.keys.bootstrapToken }}{{ $files = append $files (dict "env" "CARRACK_BOOTSTRAP_TOKEN_FILE" "key" .) }}{{ end }}
 {{- if eq $backend "postgres" }}
 {{- if $.Values.metadata.databaseUrl }}
-{{- with $secret.keys.databasePassword }}{{ $files = append $files (dict "env" "GANTRY_DATABASE_PASSWORD_FILE" "key" .) }}{{ end }}
+{{- with $secret.keys.databasePassword }}{{ $files = append $files (dict "env" "CARRACK_DATABASE_PASSWORD_FILE" "key" .) }}{{ end }}
 {{- else }}
-{{- $files = append $files (dict "env" "GANTRY_DATABASE_URL_FILE" "key" $secret.keys.databaseUrl) }}
+{{- $files = append $files (dict "env" "CARRACK_DATABASE_URL_FILE" "key" $secret.keys.databaseUrl) }}
 {{- end }}
 {{- end }}
 {{- if eq $backend "tursoCloud" }}
-{{- $files = append $files (dict "env" "GANTRY_TURSO_AUTH_TOKEN_FILE" "key" $secret.keys.tursoAuthToken) }}
+{{- $files = append $files (dict "env" "CARRACK_TURSO_AUTH_TOKEN_FILE" "key" $secret.keys.tursoAuthToken) }}
 {{- end }}
 {{- end }}
 {{- toYaml $files }}

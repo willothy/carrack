@@ -1,4 +1,4 @@
-//! Two-factor authentication on Gantry Cloud accounts: enrolling an
+//! Two-factor authentication on Carrack Cloud accounts: enrolling an
 //! authenticator app, signing in with it, replays, recovery codes, rate
 //! limits, step-up for changes, sign-in methods, and sessions.
 
@@ -65,7 +65,7 @@ async fn audited(cloud: &TestCloud, action: &str) -> i64 {
 async fn enroll(cloud: &TestCloud, token: &str) -> (Totp, Vec<String>) {
     let (status, setup) = cloud.api(Method::POST, "/v1/me/two-factor/totp", token, None).await;
     assert_eq!(status, StatusCode::OK, "{setup}");
-    assert!(setup["uri"].as_str().unwrap().starts_with("otpauth://totp/Gantry:"));
+    assert!(setup["uri"].as_str().unwrap().starts_with("otpauth://totp/Carrack:"));
     assert!(setup["qr_svg"].as_str().unwrap().contains("<svg"));
     let app = totp(setup["secret"].as_str().unwrap());
     let (status, body) =
@@ -341,7 +341,7 @@ async fn company_sso_sign_ins_are_not_asked_for_a_second_factor() {
     let sso = json!({ "issuer": idp.issuer(), "client_id": "acme-client", "client_secret": "acme-secret", "domains": ["acme.test"] });
     let (_, company) = cloud.api(Method::PUT, &format!("/v1/companies/{id}/sso"), &token, Some(sso)).await;
     let value = company["domains"][0]["txt_record"]["value"].as_str().unwrap().to_owned();
-    cloud.dns.lock().await.insert("_gantry-verification.acme.test".into(), vec![value]);
+    cloud.dns.lock().await.insert("_carrack-verification.acme.test".into(), vec![value]);
     let (status, _) =
         cloud.api(Method::POST, &format!("/v1/companies/{id}/domains/acme.test/verify"), &token, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -365,7 +365,7 @@ async fn company_sso_sign_ins_are_not_asked_for_a_second_factor() {
 #[tokio::test]
 async fn github_links_from_the_account_settings_to_the_signed_in_account() {
     let (github, base) = support::FakeGitHub::start().await;
-    let config = gantry_cloud::GitHub {
+    let config = carrack_cloud::GitHub {
         client_id: "gh-client".into(),
         client_secret: "gh-secret".into(),
         url: base.parse().unwrap(),
@@ -404,7 +404,7 @@ async fn github_links_from_the_account_settings_to_the_signed_in_account() {
     let mut someone = first_factor(&cloud, "gus@example.com").await;
     let page = someone.follow_to_page(&format!("{}/account/link/github?return_to={back}", cloud.url)).await;
     assert_eq!(page.status(), StatusCode::BAD_REQUEST);
-    assert!(page.text().await.unwrap().contains("linked to another Gantry account"));
+    assert!(page.text().await.unwrap().contains("linked to another Carrack account"));
     cloud.cloud.verify_audit().await.unwrap();
 }
 
@@ -424,7 +424,7 @@ async fn the_second_factor_page_shows_the_generated_avatar() {
     let page = next.get(&format!("{}/login/two-factor?return_to=%2F", cloud.url)).await;
     let csp = page.headers()["content-security-policy"].to_str().unwrap().to_owned();
     let body = page.text().await.unwrap();
-    let seed = gantry_core::identity::avatar_seed(&user_id);
+    let seed = carrack_core::identity::avatar_seed(&user_id);
     assert!(body.contains(&format!(r#"data-blobatar="{seed}""#)), "{body}");
     assert!(body.contains("from '/assets/blobatar-2.7.0.js'"));
     assert!(csp.contains("script-src 'nonce-") && csp.contains(" 'self'"), "{csp}");

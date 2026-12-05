@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { resolveTarget } from '@/server/target'
 
-/** Readiness: this host resolves to a Gantry server (for Gantry Cloud, the cloud answered the lookup). */
+/** Readiness: this host resolves to a Carrack server (for Carrack Cloud, the cloud answered the lookup). */
 export const Route = createFileRoute('/readyz')({
   server: {
     handlers: {

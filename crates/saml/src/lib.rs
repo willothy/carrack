@@ -1,4 +1,4 @@
-//! A SAML 2.0 service provider for Gantry: reading an identity provider's
+//! A SAML 2.0 service provider for Carrack: reading an identity provider's
 //! metadata, describing the service provider in metadata of its own, sending
 //! the browser to the IdP with an AuthnRequest (HTTP-Redirect binding), and
 //! verifying the Response it posts back (HTTP-POST binding).

@@ -1,4 +1,4 @@
-//! GANT-30 security review of SAML sign-in (willothy/gantry#21). Each test
+//! GANT-30 security review of SAML sign-in (willothy/carrack#21). Each test
 //! asserts the secure behaviour, so it fails while the finding is open.
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
@@ -7,14 +7,14 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
 };
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_outbound::dns::Dns;
-use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
-use gantry_server::Settings;
+use carrack_outbound::dns::Dns;
+use carrack_saml::testing::{ResponseTemplate, TestIdp, encode};
+use carrack_server::Settings;
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header, redirect::Policy};
 use serde_json::{Value, json};
@@ -33,23 +33,23 @@ struct Harness {
 }
 
 async fn start(orgs: &[&str]) -> Harness {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let dns = Arc::new(Mutex::new(HashMap::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
     let settings = Settings {
         dashboard_origins: vec![DASHBOARD.parse().unwrap()],
         encryption_key: Some(STANDARD.encode([42u8; 32]).parse().unwrap()),
         dns: Dns::Static(dns.clone()),
         ..Default::default()
     };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
     let h = Harness {
         base,
         admin,
@@ -92,7 +92,7 @@ impl Harness {
     /// Signs in at `org` through `idp` as NameID `subject` with `email`;
     /// returns the session.
     async fn sign_in(&self, org: &str, idp: &TestIdp, subject: &str, email: &str) -> String {
-        let verifier = gantry_oidc::random_secret();
+        let verifier = carrack_oidc::random_secret();
         let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
         let mut url = Url::parse(&format!("{}/auth/{org}/login", self.base)).unwrap();
         url.query_pairs_mut()
@@ -141,7 +141,7 @@ impl Harness {
 /// Finding 2: users are found by (IdP entity id, NameID), and the entity id is
 /// whatever string an org administrator's metadata claims. The administrator
 /// of `evil` copies `acme`'s IdP entity id, signs with a key of their own,
-/// and asserts ada's NameID: Gantry hands them ada's user, rewrites her email
+/// and asserts ada's NameID: Carrack hands them ada's user, rewrites her email
 /// everywhere, and adds her to `evil`.
 #[tokio::test]
 async fn an_entity_id_from_another_org_does_not_reach_its_users() {

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gantry_core::{
+use carrack_core::{
     Digest,
     meta::MetaStore,
     model::{BlobLink, RefKind, VersionRef},

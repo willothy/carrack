@@ -18,7 +18,7 @@ import { useAdmin } from '@/lib/context'
 import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/admin/')({
-  head: () => ({ meta: [{ title: 'Instance administrators · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Instance administrators · Carrack' }] }),
   component: Administrators,
 })
 

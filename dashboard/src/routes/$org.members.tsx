@@ -33,7 +33,7 @@ export const Route = createFileRoute('/$org/members')({
   validateSearch: (search: Record<string, unknown>): { tab?: Tab } => ({
     tab: tabs.includes(search.tab as Tab) && search.tab !== 'members' ? (search.tab as Tab) : undefined,
   }),
-  head: () => ({ meta: [{ title: 'Members · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Members · Carrack' }] }),
   component: MembersPage,
 })
 

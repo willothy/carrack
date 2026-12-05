@@ -19,7 +19,7 @@ import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
 export const Route = createFileRoute('/$org/trust')({
-  head: () => ({ meta: [{ title: 'Trust policies · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Trust policies · Carrack' }] }),
   component: TrustPage,
 })
 
@@ -54,7 +54,7 @@ function TrustPage() {
     <>
       <PageHeader
         title="Trust policies"
-        description="CI jobs exchange their provider's OIDC token for a short-lived Gantry token, so pipelines never hold a long-lived secret."
+        description="CI jobs exchange their provider's OIDC token for a short-lived Carrack token, so pipelines never hold a long-lived secret."
         actions={policies.data?.length ? <CreatePolicy /> : null}
       />
       {policies.isPending ? (
@@ -197,14 +197,14 @@ function PolicyForm({ onClose }: { onClose: () => void }) {
   const exchange = `curl -sf -X POST ${registryUrl}/auth/oidc/exchange \\\n  -H 'content-type: application/json' \\\n  -d "{\\"org\\":\\"${scope.org.slug}\\",\\"token\\":\\"$OIDC\\"}" | jq -r .token`
   const usage =
     preset === 'gitlab'
-      ? `publish:\n  id_tokens:\n    GANTRY_OIDC:\n      aud: ${aud}\n  script:\n    - OIDC=$GANTRY_OIDC\n    - GANTRY_TOKEN=$(${exchange.replaceAll('\n', '\n      ')})`
-      : `permissions:\n  id-token: write\nsteps:\n  - run: |\n      OIDC=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\\n        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${aud}" | jq -r .value)\n      GANTRY_TOKEN=$(${exchange.replaceAll('\n', '\n        ')})\n      echo "::add-mask::$GANTRY_TOKEN"`
+      ? `publish:\n  id_tokens:\n    CARRACK_OIDC:\n      aud: ${aud}\n  script:\n    - OIDC=$CARRACK_OIDC\n    - CARRACK_TOKEN=$(${exchange.replaceAll('\n', '\n      ')})`
+      : `permissions:\n  id-token: write\nsteps:\n  - run: |\n      OIDC=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \\\n        "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${aud}" | jq -r .value)\n      CARRACK_TOKEN=$(${exchange.replaceAll('\n', '\n        ')})\n      echo "::add-mask::$CARRACK_TOKEN"`
 
   return (
     <>
       <DialogHeader>
         <DialogTitle>New trust policy</DialogTitle>
-        <DialogDescription>A CI job whose OIDC token matches every claim gets a Gantry token with these grants.</DialogDescription>
+        <DialogDescription>A CI job whose OIDC token matches every claim gets a Carrack token with these grants.</DialogDescription>
       </DialogHeader>
       <form
         id="trust-form"

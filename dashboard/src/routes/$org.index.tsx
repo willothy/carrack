@@ -18,7 +18,7 @@ import { queries } from '@/lib/queries'
 import { toast } from 'sonner'
 
 export const Route = createFileRoute('/$org/')({
-  head: () => ({ meta: [{ title: 'Registries · Gantry' }] }),
+  head: () => ({ meta: [{ title: 'Registries · Carrack' }] }),
   component: Registries,
 })
 
