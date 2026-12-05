@@ -22,7 +22,7 @@ kill_timeout = 40
   # Client addresses from the header Fly's proxy sets (the default on Fly; X-Forwarded-For can be spoofed).
   CARRACK_CLIENT_IP_HEADER = "fly-client-ip"
   CARRACK_LOG_JSON = "true"
-  CARRACK_CLOUD_MAIL_FROM = "Carrack <no-reply@willothy.dev>"
+  CARRACK_CLOUD_MAIL_FROM = "Carrack <no-reply@carrack.dev>"
   # The hosted dashboard (Vercel) and the hosted registry (Fly app gantry-registry), whose OIDC client this seeds.
   CARRACK_CLOUD_PRIMARY_HOST = "console.carrack.dev"
   CARRACK_CLOUD_PRIMARY_API_URL = "https://registry.carrack.dev"

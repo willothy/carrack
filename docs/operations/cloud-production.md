@@ -10,7 +10,7 @@ every hosted org, and the dashboard. Sign-ups are limited to an allowlist until 
 | Hosted registry | https://registry.carrack.dev | Fly app `gantry-registry` (org `personal`, iad), 2 machines | [deploy/fly/production/carrack-registry.toml](../../deploy/fly/production/carrack-registry.toml) |
 | Metadata | Fly Managed Postgres cluster `gantry-db` (`ey5qn0y39dvr8zmw`, iad, Basic plan): databases `gantry_cloud` and `gantry_registry` | Fly | |
 | Blobs | Tigris bucket `gantry-registry` (from `fly storage create`, org `personal`) | Fly / Tigris | |
-| Mail | Resend SMTP (`smtp.resend.com:465`), from `no-reply@willothy.dev`, with a sending-only API key `gantry-cloud` on the Resend account behind the Vercel Resend integration | Resend | |
+| Mail | Resend SMTP (`smtp.resend.com:465`), from `Carrack <no-reply@carrack.dev>`, with a sending-only API key `carrack-cloud` limited to the `carrack.dev` domain, on the Resend account behind the Vercel Resend integration (Pro plan, billed through Vercel) | Resend | |
 | GitHub sign-in | OAuth app "Carrack Cloud" (owner `willothy`), callback `https://auth.carrack.dev/login/github/callback` | GitHub | |
 | Homepage | https://carrack.dev | Vercel project `carrack-site` (scope `willothy`), root `site/` | [site/README.md](../../site/README.md) |
 | DNS | `carrack.dev` zone (nameservers `ns1.vercel-dns.com`, `ns2.vercel-dns.com`) | Vercel DNS, scope `willothy` | |
@@ -45,6 +45,11 @@ terminate TLS and issue the certificates; Fly validates `auth` and `registry` th
 | `auth` | CNAME | `gantry-cloud.fly.dev` |
 | `registry` | CNAME | `gantry-registry.fly.dev` |
 | `_acme-challenge.auth`, `_acme-challenge.registry` | CNAME | the targets `fly certs show <host> --app <app>` prints |
+| `resend._domainkey` | TXT | Resend's DKIM public key for `carrack.dev` |
+| `send` | MX | `10 feedback-smtp.us-east-1.amazonses.com` (Resend's bounce return path) |
+| `send` | TXT | `v=spf1 include:amazonses.com ~all` |
+| `rsend` | CNAME | `send.forge.rmta.net` |
+| `_dmarc` | TXT | `v=DMARC1; p=none;` (monitor only; tighten once reports look clean) |
 
 ### Names that predate the rename
 
@@ -58,7 +63,6 @@ the bucket would mean moving data, so these internal names stay:
 | Fly Managed Postgres cluster | `gantry-db` (`ey5qn0y39dvr8zmw`), databases and roles `gantry_cloud` and `gantry_registry` | metadata of both apps |
 | Tigris bucket | `gantry-registry` | the hosted registry's blobs |
 | OAuth client id | `gantry-hosted` (`CARRACK_CLOUD_PRIMARY_CLIENT_ID`, `CARRACK_CLOUD_CLIENT_ID`) | the hosted registry's client at the cloud, stored in `oauth_clients` |
-| Resend API key | `gantry-cloud` | the cloud's SMTP credential |
 
 ### Old hosts
 
@@ -188,7 +192,7 @@ v=$(openssl rand -hex 32); fly secrets set --app gantry-cloud PRIMARY_CLIENT_SEC
 - **Tigris keys.** Create new keys for the bucket in the Tigris console (`fly storage dashboard gantry-registry`), set
   `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` together in one `fly secrets set --app gantry-registry`, then revoke
   the old keys there.
-- **Resend key / GitHub OAuth secret.** Create the new one (a sending-only Resend key for the `willothy.dev` domain, or
+- **Resend key / GitHub OAuth secret.** Create the new one (a sending-only Resend key for the `carrack.dev` domain, or
   a new client secret on the GitHub OAuth app), set `SMTP_URL_B64` (`smtps://resend:<key>@smtp.resend.com:465`,
   base64) or `GITHUB_CLIENT_SECRET_B64`, then revoke the old one at Resend or GitHub.
 - **ID token signing keys** rotate on their own every 30 days (`CARRACK_CLOUD_KEY_ROTATION`); session signing keys
