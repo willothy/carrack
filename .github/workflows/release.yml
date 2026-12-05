@@ -164,7 +164,7 @@ jobs:
       - name: Package
         if: matrix.image == 'gantry'
         run: |
-          out/linux_amd64/gantry --version
+          "out/linux_$(dpkg --print-architecture)/gantry" --version
           .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" x86_64-unknown-linux-gnu out/linux_amd64 dist
           .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" aarch64-unknown-linux-gnu out/linux_arm64 dist
       - if: matrix.image == 'gantry'
@@ -190,7 +190,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=musl
       - name: Package
         run: |
-          out/x86_64-unknown-linux-musl/gantry --version
+          "out/$(uname -m)-unknown-linux-musl/gantry" --version
           for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
             .github/scripts/package.sh "${{ needs.prepare.outputs.version }}" "$triple" "out/$triple" dist
           done
