@@ -2,8 +2,10 @@
 # Signed pulls with the real clients. docker pushes as a writer and pulls as a
 # read-only token; cosign signs with key pairs, in its v3 bundle layout
 # (referrers) and the legacy `sha256-<digest>.sig` layout:
-#  1. an unsigned image is refused (DENIED naming the policy, audited);
-#  2. cosign sign makes it pullable, and cosign verify passes against Gantry;
+#  1. an unsigned image is refused (DENIED naming the policy, audited), to
+#     writers too when they pull by tag;
+#  2. cosign sign (by digest, audited as a bypass) makes it pullable, and
+#     cosign verify passes against Gantry;
 #  3. key rotation: trusting a second key, then retiring the first, refuses
 #     images only the old key signed until they are signed again;
 #  4. audit mode serves unsigned images and lists the violations;
@@ -64,10 +66,16 @@ as_reader() { DOCKER_CONFIG="$work/reader" "$@"; }
 export COSIGN_PASSWORD=e2e TUF_ROOT="$work/tuf"
 # Key-pair signatures go to no transparency log: an empty signing config.
 "$cosign" signing-config create --out "$work/offline.json" >/dev/null
-sign() { as_writer "$cosign" sign --key "$work/$1.key" --signing-config "$work/offline.json" --allow-http-registry -y "$2" >/dev/null 2>&1; }
+# Signs by digest, as cosign recommends: under enforce, writers read unsigned
+# manifests by digest only (audited as signature.bypass), never by tag.
+pinned() { local name=${1%:*} tag=${1##*:}; echo "$name@$(digest_of "${name#"$host/acme/apps/"}" "$tag")"; }
+sign() {
+  as_writer "$cosign" sign --key "$work/$1.key" --signing-config "$work/offline.json" --allow-http-registry -y \
+    "$(pinned "$2")" >/dev/null 2>&1
+}
 sign_legacy() {
   as_writer "$cosign" sign --key "$work/$1.key" --new-bundle-format=false --use-signing-config=false --tlog-upload=false \
-    --allow-http-registry -y "$2" >/dev/null 2>&1
+    --allow-http-registry -y "$(pinned "$2")" >/dev/null 2>&1
 }
 keypair() { (cd "$work" && "$cosign" generate-key-pair --output-key-prefix "$1" >/dev/null 2>&1); }
 policy() { api PUT "/orgs/acme/registries/$1/signature-policy" "$2" >/dev/null; }
@@ -106,9 +114,13 @@ build tool:1
 policy apps "{\"mode\":\"enforce\",\"keys\":$(keys old)}"
 expect_denied "$host/acme/apps/app:1" "is not signed: the signature policy of acme/apps (enforce mode)"
 api GET "/orgs/acme/audit?action=signature.deny" | jq -e 'length >= 1' >/dev/null || fail "no signature.deny audit event"
+status=$(curl -s -o /dev/null -w '%{http_code}' -u "ci:$token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
+  "$base/v2/acme/apps/app/manifests/1")
+[ "$status" = 403 ] || fail "a writer pulled an unsigned image by tag ($status)"
 
 step "2. cosign sign (bundle and legacy layouts) makes images pullable"
 sign old "$host/acme/apps/app:1"
+api GET "/orgs/acme/audit?action=signature.bypass" | jq -e 'length >= 1' >/dev/null || fail "signing was not audited as a bypass"
 expect_pull "$host/acme/apps/app:1"
 verify() {
   local out
