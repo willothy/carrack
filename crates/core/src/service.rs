@@ -248,6 +248,9 @@ impl Gantry {
                     return Err(Error::Unauthenticated);
                 }
                 for membership in self.meta.user_memberships(user_id).await? {
+                    if membership.suspended_at.is_some() {
+                        continue;
+                    }
                     let access = self.user_access(&membership.org_id, user_id).await?;
                     orgs.insert(membership.org_id, access);
                 }
