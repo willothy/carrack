@@ -278,6 +278,43 @@ jobs:
       - run: pnpm build
       - run: pnpm build:vercel
 
+  # The dashboard's cloud Playwright project against gantry-cloud, a hosted
+  # server, and a linked one (dashboard/scripts/dev-cloud.sh), so a server
+  # change that breaks the cloud dashboard fails here.
+  dashboard-cloud-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          package_json_file: dashboard/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: dashboard/pnpm-lock.yaml
+      - run: cargo build -p gantry-server -p gantry-cloud
+      - run: pnpm install --frozen-lockfile
+        working-directory: dashboard
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: dashboard
+      - run: pnpm exec playwright test --project=cloud-setup --project=cloud-screenshots --project=cloud
+        working-directory: dashboard
+        env:
+          GANTRY_E2E: cloud
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dashboard-cloud-e2e
+          path: dashboard/test-results
+          retention-days: 7
+
   site:
     needs: changes
     if: needs.changes.outputs.site == 'true'
@@ -309,7 +346,7 @@ jobs:
   # cancelled; a job the pull request does not need is skipped, which passes.
   ci-ok:
     if: always()
-    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, redirects, oci-conformance, dashboard, site]
+    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, redirects, oci-conformance, dashboard, dashboard-cloud-e2e, site]
     runs-on: ubuntu-latest
     steps:
       - env:
