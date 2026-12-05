@@ -201,16 +201,9 @@ impl FromRequestParts<Arc<Cloud>> for Origin {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, cloud: &Arc<Cloud>) -> Result<Self, Self::Rejection> {
-        let forwarded = cloud
-            .config
-            .trust_proxy_headers
-            .then(|| {
-                parts.headers.get("x-forwarded-for")?.to_str().ok()?.split(',').next().map(|s| s.trim().to_owned())
-            })
-            .flatten();
-        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(addr)| addr.ip().to_string());
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(addr)| addr.ip());
         Ok(Self {
-            ip: forwarded.or(peer),
+            ip: cloud.config.client_ip.resolve(&parts.headers, peer).map(|ip| ip.to_string()),
             user_agent: parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned),
         })
     }

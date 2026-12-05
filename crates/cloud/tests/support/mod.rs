@@ -62,6 +62,8 @@ pub struct Options {
     pub primary_api: Option<String>,
     /// Who may create an account; anyone by default.
     pub signup_allowlist: Vec<String>,
+    /// Where client addresses come from; the peer by default.
+    pub client_ip: gantry_core::client_ip::ClientIp,
 }
 
 pub async fn cloud(options: Options) -> Option<TestCloud> {
@@ -94,7 +96,7 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         }),
         tenant_domain: Some("gantry.test".into()),
         dev: true,
-        trust_proxy_headers: false,
+        client_ip: options.client_ip,
         key_rotation: chrono::TimeDelta::days(30),
         signup_allowlist: options.signup_allowlist,
     };

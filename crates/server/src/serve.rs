@@ -5,6 +5,7 @@ use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
     blob::{BlobStore, Bucket, Presigner},
+    client_ip::ClientIp,
     encryption::EncryptionKey,
     gc::Collector,
     limits::UploadSlots,
@@ -90,7 +91,8 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let mut gantry = Gantry::new(metadata.store.clone(), blobs, config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()))
-        .with_limits(body_limits, UploadSlots::new(args.upload_concurrency));
+        .with_limits(body_limits, UploadSlots::new(args.upload_concurrency))
+        .with_client_ip(ClientIp::configured(args.client_ip_header.clone(), args.trust_proxy_headers));
     if let Some(key) = &encryption_key {
         gantry = gantry.with_encryption_key(key.clone());
     }

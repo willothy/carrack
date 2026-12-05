@@ -2,7 +2,7 @@
 
 use chrono::TimeDelta;
 use gantry_config::Secret;
-use gantry_core::encryption::EncryptionKey;
+use gantry_core::{client_ip::ClientIp, encryption::EncryptionKey};
 use url::Url;
 
 use crate::{dns::Dns, mail::Mailer};
@@ -32,8 +32,8 @@ pub struct Config {
     /// Development: dashboards on `http://localhost:*` may sign in and call
     /// the API, and the session cookie is not `Secure`.
     pub dev: bool,
-    /// Use `X-Forwarded-For` for client addresses in audit events.
-    pub trust_proxy_headers: bool,
+    /// Where client addresses (audit events, sign-in link limits) come from.
+    pub client_ip: ClientIp,
     /// How long a signing key signs before the next one takes over.
     pub key_rotation: TimeDelta,
     /// Who may create an account: lowercase emails (`ada@example.com`) and

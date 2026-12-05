@@ -109,7 +109,8 @@ rotate each kind.
 | `public_url` | `GANTRY_PUBLIC_URL` | `http://localhost:8080` | The URL clients reach this server at. |
 | `data_dir` | `GANTRY_DATA_DIR` | `./data` | Local directory for the metadata database. |
 | `default_org` | `GANTRY_DEFAULT_ORG` |  | Create this org on startup if it does not exist. |
-| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Use X-Forwarded-For for client IPs. Enable only behind a trusted proxy. |
+| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from the last X-Forwarded-For entry, the one the proxy in front added. Enable only behind a trusted proxy that every request passes; GANTRY_CLIENT_IP_HEADER chooses another source. |
+| `client_ip_header` | `GANTRY_CLIENT_IP_HEADER` |  | Where client IPs (rate limits, token CIDRs, audit events) come from: a header the proxy in front sets itself (Fly-Client-IP, CF-Connecting-IP, X-Real-IP), x-forwarded-for for its last entry, or peer for the TCP connection. Default: Fly-Client-IP on Fly.io (FLY_APP_NAME is set), else x-forwarded-for with GANTRY_TRUST_PROXY_HEADERS, else peer. |
 | `dashboard_origins` | `GANTRY_DASHBOARD_ORIGINS` |  | Comma-separated dashboard origins allowed to call /api and /auth from browsers and to receive SSO sign-in results. |
 | `log_json` | `GANTRY_LOG_JSON` | `false` | Log as JSON lines instead of human-readable text. |
 | `shutdown_delay` | `GANTRY_SHUTDOWN_DELAY` | `0` | On SIGTERM, how long to keep accepting requests while /readyz fails, so load balancers stop routing here first. Match it to the load balancer's health check interval times its failure threshold. |
@@ -238,7 +239,8 @@ rotate each kind.
 | `public_url` | `GANTRY_CLOUD_PUBLIC_URL` |  | Where people and registry servers reach the cloud; also the OIDC issuer (https://cloud.gantry.dev). |
 | `tenant_domain` | `GANTRY_CLOUD_TENANT_DOMAIN` |  | Tenants' dashboards live at <slug>.<this domain> (gantry.dev). |
 | `dev` | `GANTRY_CLOUD_DEV` | `false` | Development: log sign-in links instead of mailing them, let dashboards on http://localhost sign in, and drop Secure from cookies. |
-| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Use X-Forwarded-For for client addresses. Only behind a trusted proxy. |
+| `trust_proxy_headers` | `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client addresses from the last X-Forwarded-For entry, the one the proxy in front added. Only behind a trusted proxy that every request passes; GANTRY_CLIENT_IP_HEADER chooses another source. |
+| `client_ip_header` | `GANTRY_CLIENT_IP_HEADER` |  | Where client addresses (audit events, sign-in link limits) come from: a header the proxy in front sets itself (Fly-Client-IP, CF-Connecting-IP, X-Real-IP), x-forwarded-for for its last entry, or peer for the TCP connection. Default: Fly-Client-IP on Fly.io (FLY_APP_NAME is set), else x-forwarded-for with GANTRY_TRUST_PROXY_HEADERS, else peer. |
 | `key_rotation` | `GANTRY_CLOUD_KEY_ROTATION` | `30d` | How long each ID token signing key signs before the next takes over. |
 | `log_json` | `GANTRY_LOG_JSON` | `false` | Log as JSON lines instead of human-readable text. |
 

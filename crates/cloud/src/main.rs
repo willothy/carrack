@@ -4,7 +4,7 @@ use anyhow::{Context, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use gantry_cloud::{Cloud, Config, Dns, GitHub, Google, Mailer, PrimaryServer};
 use gantry_config::{Layout, Secret, SecretRef, Section, keyring::KeyringArgs};
-use gantry_core::{encryption::EncryptionKey, gc::Period};
+use gantry_core::{client_ip::ClientIp, encryption::EncryptionKey, gc::Period};
 use ipnet::IpNet;
 use url::Url;
 
@@ -82,9 +82,19 @@ struct CloudArgs {
     /// dashboards on http://localhost sign in, and drop Secure from cookies.
     #[arg(help_heading = "Server", long, env = "GANTRY_CLOUD_DEV", default_value_t = false, action = clap::ArgAction::Set)]
     dev: bool,
-    /// Use X-Forwarded-For for client addresses. Only behind a trusted proxy.
+    /// Take client addresses from the last X-Forwarded-For entry, the one the
+    /// proxy in front added. Only behind a trusted proxy that every request
+    /// passes; GANTRY_CLIENT_IP_HEADER chooses another source.
     #[arg(help_heading = "Server", long, env = "GANTRY_TRUST_PROXY_HEADERS", default_value_t = false, action = clap::ArgAction::Set)]
     trust_proxy_headers: bool,
+    /// Where client addresses (audit events, sign-in link limits) come from:
+    /// a header the proxy in front sets itself (Fly-Client-IP,
+    /// CF-Connecting-IP, X-Real-IP), x-forwarded-for for its last entry, or
+    /// peer for the TCP connection. Default: Fly-Client-IP on Fly.io
+    /// (FLY_APP_NAME is set), else x-forwarded-for with
+    /// GANTRY_TRUST_PROXY_HEADERS, else peer.
+    #[arg(help_heading = "Server", long, env = "GANTRY_CLIENT_IP_HEADER")]
+    client_ip_header: Option<ClientIp>,
     /// How long each ID token signing key signs before the next takes over.
     #[arg(help_heading = "Server", long, env = "GANTRY_CLOUD_KEY_ROTATION", default_value = "30d")]
     key_rotation: Period,
@@ -234,7 +244,8 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
     let database_url = args.database_url.load("GANTRY_CLOUD_DATABASE_URL")?;
     let (public_url, outbound) = (args.public_url, gantry_outbound::Policy::new(args.outbound_allow_cidrs));
     let (primary_host, tenant_domain, dev) = (args.primary_host, args.tenant_domain, args.dev);
-    let (trust_proxy_headers, key_rotation) = (args.trust_proxy_headers, args.key_rotation.0);
+    let client_ip = ClientIp::configured(args.client_ip_header, args.trust_proxy_headers);
+    let key_rotation = args.key_rotation.0;
     let config = move |encryption_key| Config {
         public_url,
         encryption_key,
@@ -247,7 +258,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
         primary_server,
         tenant_domain,
         dev,
-        trust_proxy_headers,
+        client_ip,
         key_rotation,
         signup_allowlist,
     };

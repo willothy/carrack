@@ -159,6 +159,10 @@ fly secrets set --app gantry-cloud GANTRY_CLOUD_SIGNUP_ALLOWLIST="willothyh@gmai
 fly secrets unset --app gantry-cloud GANTRY_CLOUD_SIGNUP_ALLOWLIST     # opens sign-ups to everyone
 ```
 
+Client addresses (sign-in link limits, rate limits, token CIDRs, audit events) come from the `Fly-Client-IP` header
+Fly's proxy sets (`GANTRY_CLIENT_IP_HEADER = "fly-client-ip"` in both tomls), never from what a client writes into
+`X-Forwarded-For`.
+
 ## Scale
 
 - **Machines.** `fly scale count 3 --app gantry-registry` (or `gantry-cloud`); both keep all state in Postgres and

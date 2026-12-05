@@ -17,7 +17,8 @@ kill_timeout = 40
   GANTRY_CLOUD_LISTEN = "0.0.0.0:8080"
   # The OIDC issuer the hosted registry trusts: changing it signs everyone out and breaks registered servers.
   GANTRY_CLOUD_PUBLIC_URL = "https://auth.gantry.willothy.dev"
-  GANTRY_TRUST_PROXY_HEADERS = "true"
+  # Client addresses from the header Fly's proxy sets (the default on Fly; X-Forwarded-For can be spoofed).
+  GANTRY_CLIENT_IP_HEADER = "fly-client-ip"
   GANTRY_LOG_JSON = "true"
   GANTRY_CLOUD_MAIL_FROM = "Gantry <no-reply@willothy.dev>"
   # The hosted dashboard (Vercel) and the hosted registry (gantry-registry), whose OIDC client this seeds.

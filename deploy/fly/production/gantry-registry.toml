@@ -19,7 +19,8 @@ kill_timeout = 50
   GANTRY_LISTEN = "0.0.0.0:8080"
   # In Docker auth challenges, npm tarball URLs, and the cargo index: clients must reach Gantry at exactly this URL.
   GANTRY_PUBLIC_URL = "https://registry.gantry.willothy.dev"
-  GANTRY_TRUST_PROXY_HEADERS = "true"
+  # Client addresses from the header Fly's proxy sets (the default on Fly; X-Forwarded-For can be spoofed).
+  GANTRY_CLIENT_IP_HEADER = "fly-client-ip"
   GANTRY_LOG_JSON = "true"
   GANTRY_DASHBOARD_ORIGINS = "https://console.gantry.willothy.dev"
   # On SIGTERM, fail /readyz for 10s so Fly's proxy stops routing here before the listener closes.

@@ -479,3 +479,56 @@ async fn dashboards_go_straight_to_a_sign_in_method() {
     let landed = browser.follow(&authorize("email"), "http://localhost:3000/cloud/callback").await;
     assert!(query(&landed, "code").is_some());
 }
+
+/// Behind a proxy, a client's own X-Forwarded-For entries count for nothing:
+/// sign-in links are limited by the address the proxy saw, and audit events
+/// record it. Both proxy shapes: the last X-Forwarded-For entry, and a header
+/// the proxy sets itself (Fly-Client-IP).
+#[tokio::test]
+async fn spoofed_forwarded_for_neither_dodges_link_limits_nor_fakes_audit_ips() {
+    use gantry_core::client_ip::ClientIp;
+    let shapes = [
+        (ClientIp::ForwardedFor, "x-forwarded-for", "203.0.113.7"),
+        ("fly-client-ip".parse().unwrap(), "fly-client-ip", "203.0.113.7"),
+    ];
+    for (client_ip, header, real) in shapes {
+        let Some(cloud) = support::cloud(Options { client_ip, ..Default::default() }).await else { return };
+        // Each request claims another address in X-Forwarded-For; the proxy's
+        // own entry (or header) names the same client every time.
+        let send = |i: usize, client: &'static str| {
+            let spoofed = format!("198.51.100.{i}");
+            let mut request = cloud
+                .http
+                .post(format!("{}/login/email", cloud.url))
+                .form(&[("email", format!("user{i}@example.test"))]);
+            request = match header {
+                "x-forwarded-for" => request.header("x-forwarded-for", format!("{spoofed}, {client}")),
+                _ => request.header("x-forwarded-for", spoofed).header(header, client),
+            };
+            async move { assert_eq!(request.send().await.unwrap().status(), StatusCode::OK) }
+        };
+        for i in 0..21 {
+            send(i, real).await;
+        }
+        let mailed = |email: &str| cloud.outbox.lock().unwrap().iter().filter(|m| m.to == email).count();
+        assert_eq!(cloud.outbox.lock().unwrap().len(), 20, "{header}: one client gets 20 links an hour");
+        assert_eq!(mailed("user20@example.test"), 0, "{header}: the 21st link is refused");
+        send(21, "203.0.113.8").await;
+        assert_eq!(mailed("user21@example.test"), 1, "{header}: another client has its own limit");
+
+        // The sign-in that creates user0 is audited with the proxy's address.
+        let token = query(&cloud.link_for("user0@example.test"), "token").unwrap();
+        let verify = cloud.http.post(format!("{}/login/email/verify", cloud.url)).form(&[("token", &token)]);
+        let verify = match header {
+            "x-forwarded-for" => verify.header("x-forwarded-for", format!("6.6.6.6, {real}")),
+            _ => verify.header("x-forwarded-for", "6.6.6.6").header(header, real),
+        };
+        assert!(verify.send().await.unwrap().status().is_success());
+        let mut db = <sqlx::PgConnection as sqlx::Connection>::connect(&cloud.db_url()).await.unwrap();
+        let ip: Option<String> = sqlx::query_scalar("SELECT ip FROM audit_events WHERE action = 'user.create'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(ip.as_deref(), Some(real), "{header}: the audit event records the proxy's address");
+    }
+}
