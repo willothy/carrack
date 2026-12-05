@@ -57,13 +57,14 @@ function OrgLayout() {
 
 /**
  * Phase 3 screens appear only when the server answers their endpoints. On a cloud-mode server everyone signs in
- * through Gantry Cloud, so there is no per-org single sign-on to configure.
+ * through Gantry Cloud, so its single sign-on page has only verified domains and enforcement.
  */
 function OrgShell({ scope }: { scope: OrgScope }) {
   const queryClient = useQueryClient()
   const cloud = useTarget().mode !== 'self-hosted'
   const members = useQuery(queries.members(scope))
   const sso = useQuery({ ...queries.sso(scope), enabled: scope.isAdmin && !cloud })
+  const enforcement = useQuery({ ...queries.ssoEnforcement(scope), enabled: scope.isAdmin && cloud })
   const trust = useQuery({ ...queries.trustPolicies(scope), enabled: scope.isAdmin })
   const webhooks = useQuery({ ...queries.webhooks(scope), enabled: scope.isAdmin })
   const available = (query: { isError: boolean; error: unknown; isPending: boolean }) => !query.isPending && !(query.isError && isMissingEndpoint(query.error))
@@ -71,7 +72,7 @@ function OrgShell({ scope }: { scope: OrgScope }) {
     <Shell
       features={{
         members: available(members),
-        sso: scope.isAdmin && !cloud && available(sso),
+        sso: scope.isAdmin && available(cloud ? enforcement : sso),
         trust: scope.isAdmin && available(trust),
         webhooks: scope.isAdmin && available(webhooks),
       }}

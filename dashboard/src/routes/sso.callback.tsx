@@ -8,13 +8,20 @@ import { takePendingSignIn } from '@/lib/pkce'
 import { addCredential, identify } from '@/lib/session'
 import { Centered } from './__root'
 
-type Search = { code?: string; state?: string; error?: string; error_description?: string }
+type Search = { code?: string; state?: string; error?: string; error_description?: string; idp_initiated?: string; org?: string }
 
 export const Route = createFileRoute('/sso/callback')({
   ssr: false,
   validateSearch: (search: Record<string, unknown>): Search => {
     const pick = (key: string) => (typeof search[key] === 'string' ? (search[key] as string) : undefined)
-    return { code: pick('code'), state: pick('state'), error: pick('error'), error_description: pick('error_description') }
+    return {
+      code: pick('code'),
+      state: pick('state'),
+      error: pick('error'),
+      error_description: pick('error_description'),
+      idp_initiated: pick('idp_initiated'),
+      org: pick('org'),
+    }
   },
   component: Callback,
 })
@@ -30,6 +37,22 @@ function Callback() {
   useEffect(() => {
     if (started.current) return
     started.current = true
+    // A sign-in started at the identity provider (SAML, when the org allows it) has no pending sign-in or PKCE.
+    if (search.idp_initiated === 'true' && search.org) {
+      const org = search.org
+      if (search.error) return setError({ message: signInErrors[search.error] ?? 'Single sign-on failed.', detail: search.error_description, org })
+      if (!search.code) return setError({ message: 'The server did not return a sign-in code.', org })
+      createClient(apiUrl)
+        .exchangeCode({ code: search.code })
+        .then(({ token, expires_at }) => identify(createClient(apiUrl, { token }), token, expires_at, mode !== 'self-hosted'))
+        .then((credential) => {
+          addCredential(apiUrl, credential)
+          queryClient.clear()
+          return navigate({ to: '/$org', params: { org }, replace: true })
+        })
+        .catch((err: unknown) => setError({ message: err instanceof Error ? err.message : 'Sign-in failed.', org }))
+      return
+    }
     const pending = takePendingSignIn(search.state)
     if (search.error) {
       return setError({ message: signInErrors[search.error] ?? 'Single sign-on failed.', detail: search.error_description, org: pending?.org })

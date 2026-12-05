@@ -173,7 +173,8 @@ export type ChainVerification = { events: number; head: string; broken_at: numbe
 
 export type Role = 'admin' | 'member'
 export type User = { id: string; email: string; name: string | null; created_at?: string; last_login_at?: string | null }
-export type Membership = { org: Org; role: Role }
+/** `sso_required`: the org enforces SSO and this session did not sign in through it, so it cannot act there. */
+export type Membership = { org: Org; role: Role; sso_required?: boolean }
 
 /** `GET /api/v1/me` per the auth contract; older servers return the bare token. */
 export type Me =
@@ -186,6 +187,7 @@ export type Team = { slug: string; name: string; idp_group: string | null; grant
 export type NewTeam = { slug: string; name: string; idp_group?: string | null; grants: Grant[] }
 
 export type SsoConfig = {
+  protocol?: 'oidc'
   issuer: string
   client_id: string
   scopes: string[]
@@ -196,6 +198,56 @@ export type SsoConfig = {
 }
 /** `client_secret` may be omitted when the issuer and client ID are unchanged. */
 export type SsoInput = Omit<SsoConfig, 'redirect_uri'> & { client_secret?: string }
+
+export type SamlCertificate = { sha256: string; subject: string; not_after: string | null }
+export type SamlConfig = {
+  protocol: 'saml'
+  idp_entity_id: string
+  sso_url: string
+  metadata_url: string | null
+  certificates: SamlCertificate[]
+  email_attribute: string | null
+  name_attribute: string | null
+  groups_attribute: string | null
+  allowed_domains: string[]
+  default_role: Role
+  idp_initiated: boolean
+  idp_initiated_redirect_uri: string | null
+  sp_entity_id: string
+  acs_url: string
+  sp_metadata_url: string
+}
+/** Without `metadata_url` or `metadata_xml`, a saved SAML connection keeps its IdP. */
+export type SamlInput = {
+  protocol: 'saml'
+  metadata_url?: string
+  metadata_xml?: string
+  email_attribute: string | null
+  name_attribute: string | null
+  groups_attribute: string | null
+  allowed_domains: string[]
+  default_role: Role
+  idp_initiated: boolean
+  idp_initiated_redirect_uri: string | null
+}
+export type SsoConnection = SsoConfig | SamlConfig
+
+export type VerifiedDomain = {
+  domain: string
+  verified: boolean
+  verified_at: string | null
+  created_at: string
+  txt_record: { name: string; value: string }
+}
+export type SsoEnforcement = {
+  enforced: boolean
+  updated_at: string | null
+  updated_by: string | null
+  /** Verified domains it applies to. */
+  domains: string[]
+  /** What satisfies it: the org's connection, or Gantry Cloud. */
+  provider: 'oidc' | 'saml' | 'gantry-cloud' | null
+}
 
 /** An invitation to an org, as its admins see it. Teams are slugs. */
 export type Invitation = {
@@ -389,9 +441,17 @@ export function createClient(apiUrl: string, options: Options = {}) {
     removeTeamMember: (o: string, t: string, userId: string) =>
       call<void>('DELETE', `${org(o)}/teams/${seg(t)}/members/${seg(userId)}`),
 
-    sso: (o: string) => call<SsoConfig>('GET', `${org(o)}/sso`),
-    saveSso: (o: string, body: SsoInput) => call<SsoConfig>('PUT', `${org(o)}/sso`, body),
+    sso: (o: string) => call<SsoConnection>('GET', `${org(o)}/sso`),
+    saveSso: (o: string, body: SsoInput | SamlInput) => call<SsoConnection>('PUT', `${org(o)}/sso`, body),
     deleteSso: (o: string) => call<void>('DELETE', `${org(o)}/sso`),
+    /** Starts a test sign-in that returns to `redirect_uri` with what the IdP asserted; nobody is signed in. */
+    testSso: (o: string, redirectUri: string) => call<{ url: string }>('POST', `${org(o)}/sso/test`, { redirect_uri: redirectUri }),
+    ssoDomains: (o: string) => call<{ domains: VerifiedDomain[] }>('GET', `${org(o)}/sso/domains`),
+    addSsoDomain: (o: string, domain: string) => call<VerifiedDomain>('POST', `${org(o)}/sso/domains`, { domain }),
+    verifySsoDomain: (o: string, domain: string) => call<VerifiedDomain>('POST', `${org(o)}/sso/domains/${seg(domain)}/verify`),
+    deleteSsoDomain: (o: string, domain: string) => call<void>('DELETE', `${org(o)}/sso/domains/${seg(domain)}`),
+    ssoEnforcement: (o: string) => call<SsoEnforcement>('GET', `${org(o)}/sso/enforcement`),
+    setSsoEnforcement: (o: string, enforced: boolean) => call<SsoEnforcement>('PUT', `${org(o)}/sso/enforcement`, { enforced }),
 
     trustPolicies: (o: string) => call<TrustPolicy[]>('GET', `${org(o)}/trust-policies`),
     createTrustPolicy: (o: string, body: NewTrustPolicy) => call<TrustPolicy>('POST', `${org(o)}/trust-policies`, body),
@@ -426,7 +486,8 @@ export function createClient(apiUrl: string, options: Options = {}) {
     ssoEnabled: (o: string) => call<{ enabled: boolean; provider?: string }>('GET', `/auth/${seg(o)}/sso`),
     /** On a cloud-mode server, false until the server has registered with Gantry Cloud. */
     cloudSignInEnabled: () => call<{ enabled: boolean; provider?: string }>('GET', '/auth/sso'),
-    exchangeCode: (body: { code: string; code_verifier: string }) =>
+    /** `code_verifier` is omitted only for IdP-initiated SAML sign-ins, which no dashboard started. */
+    exchangeCode: (body: { code: string; code_verifier?: string }) =>
       call<{ token: string; expires_at: string; user: User }>('POST', '/auth/token', body),
     logout: () => call<void>('POST', '/auth/logout'),
   }

@@ -14,6 +14,10 @@ export const queries = {
     queryOptions({ queryKey: [org.slug, 'members'], queryFn: () => client.members(org.slug), retry: false }),
   teams: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'teams'], queryFn: () => client.teams(org.slug), retry: false }),
   sso: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'sso'], queryFn: () => client.sso(org.slug), retry: false }),
+  ssoDomains: ({ org, client }: OrgScope) =>
+    queryOptions({ queryKey: [org.slug, 'sso', 'domains'], queryFn: () => client.ssoDomains(org.slug), retry: false }),
+  ssoEnforcement: ({ org, client }: OrgScope) =>
+    queryOptions({ queryKey: [org.slug, 'sso', 'enforcement'], queryFn: () => client.ssoEnforcement(org.slug), retry: false }),
   invitations: ({ org, client }: OrgScope) =>
     queryOptions({ queryKey: [org.slug, 'invitations'], queryFn: () => client.invitations(org.slug), retry: false }),
   domains: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'domains'], queryFn: () => client.domains(org.slug), retry: false }),

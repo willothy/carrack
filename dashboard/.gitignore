@@ -6,5 +6,6 @@ node_modules/
 dist/
 .gantry/
 .gantry-cloud/
+.gantry-saml/
 test-results/
 playwright-report/

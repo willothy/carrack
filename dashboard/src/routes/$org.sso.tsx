@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ShieldCheckIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { Choice } from '@/components/choice'
 import { ConfirmDialog } from '@/components/confirm'
 import { CopyButton, Mono } from '@/components/copy'
+import { EnforcementCard, SamlForm, ServiceProviderCard, type TestResult, TestResultCard, VerifiedDomainsCard } from '@/components/sso'
 import { InlineError, PageHeader, QueryFailure, SkeletonRows } from '@/components/states'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,12 +15,26 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, type Role, type SsoConfig } from '@/lib/api'
+import { ApiError, type Role, type SamlConfig, type SsoConfig, type SsoConnection } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
+/** A test sign-in comes back with its result in the URL. */
+type Search = { sso_test?: string; email?: string; name?: string; name_id?: string; groups?: string; error_description?: string }
+
 export const Route = createFileRoute('/$org/sso')({
   head: () => ({ meta: [{ title: 'Single sign-on · Gantry' }] }),
+  validateSearch: (search: Record<string, unknown>): Search => {
+    const pick = (key: string) => (typeof search[key] === 'string' ? (search[key] as string) : undefined)
+    return {
+      sso_test: pick('sso_test'),
+      email: pick('email'),
+      name: pick('name'),
+      name_id: pick('name_id'),
+      groups: pick('groups'),
+      error_description: pick('error_description'),
+    }
+  },
   component: SsoPage,
 })
 
@@ -29,23 +45,119 @@ const roles = [
 
 function SsoPage() {
   const scope = useOrg()
-  const sso = useQuery(queries.sso(scope))
+  const cloud = useTarget().mode !== 'self-hosted'
+  const search = Route.useSearch()
+  const navigate = useNavigate()
+  const sso = useQuery({ ...queries.sso(scope), enabled: !cloud })
   const notConfigured = sso.isError && sso.error instanceof ApiError && sso.error.status === 404 && !sso.error.missingEndpoint
+  const testResult = useMemo<TestResult | null>(() => {
+    if (search.sso_test === 'ok') {
+      const groups = (search.groups ?? '').split(',').filter(Boolean)
+      return { ok: true, email: search.email ?? '', name: search.name ?? '', nameId: search.name_id ?? '', groups }
+    }
+    if (search.sso_test === 'error') return { ok: false, error: search.error_description ?? 'The identity provider refused the sign-in.' }
+    return null
+  }, [search])
+  const dismiss = () => navigate({ to: '/$org/sso', params: { org: scope.org.slug }, search: {}, replace: true })
+  if (cloud) {
+    return (
+      <>
+        <PageHeader
+          title="Single sign-on"
+          description="Everyone signs in to this server through Gantry Cloud, where companies connect their OIDC or SAML identity provider. Here you can require that people at your verified domains signed in through it."
+        />
+        <div className="flex flex-col gap-6">
+          <VerifiedDomainsCard />
+          <EnforcementCard />
+        </div>
+      </>
+    )
+  }
   return (
     <>
       <PageHeader
         title="Single sign-on"
-        description="Let people sign in with your OpenID Connect identity provider. Their role and teams come from the org and its IdP groups."
+        description="Let people sign in with your identity provider over OpenID Connect or SAML 2.0. Their role and teams come from the org and its IdP groups."
         actions={sso.data ? <Badge variant="success">Enabled</Badge> : notConfigured ? <Badge variant="secondary">Not configured</Badge> : null}
       />
-      {sso.isPending ? (
-        <SkeletonRows rows={3} columns={2} />
-      ) : sso.isError && !notConfigured ? (
-        <QueryFailure feature="Single sign-on" icon={<ShieldCheckIcon />} error={sso.error} retry={() => sso.refetch()} />
-      ) : (
-        <SsoForm key={sso.dataUpdatedAt} config={sso.data ?? null} />
-      )}
+      <div className="flex flex-col gap-6">
+        {testResult && <TestResultCard result={testResult} onDismiss={dismiss} />}
+        {sso.isPending ? (
+          <SkeletonRows rows={3} columns={2} />
+        ) : sso.isError && !notConfigured ? (
+          <QueryFailure feature="Single sign-on" icon={<ShieldCheckIcon />} error={sso.error} retry={() => sso.refetch()} />
+        ) : (
+          <Connection key={sso.dataUpdatedAt} config={sso.data ?? null} />
+        )}
+        <VerifiedDomainsCard />
+        <EnforcementCard />
+      </div>
     </>
+  )
+}
+
+/** The org's one connection: OIDC or SAML. Saving one protocol replaces the other. */
+function Connection({ config }: { config: SsoConnection | null }) {
+  const [protocol, setProtocol] = useState<'oidc' | 'saml'>(config?.protocol === 'saml' ? 'saml' : 'oidc')
+  const saved = config?.protocol === 'saml' ? 'saml' : config ? 'oidc' : null
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-0.5">
+          <h2 className="text-sm font-medium">Connection</h2>
+          <p className="text-sm text-muted-foreground">
+            {saved && saved !== protocol
+              ? `Saving replaces the ${saved === 'saml' ? 'SAML' : 'OpenID Connect'} connection.`
+              : 'How Gantry talks to your identity provider.'}
+          </p>
+        </div>
+        <Choice
+          label="Protocol"
+          value={protocol}
+          onChange={setProtocol}
+          options={[
+            { value: 'oidc', label: 'OpenID Connect' },
+            { value: 'saml', label: 'SAML 2.0' },
+          ]}
+        />
+      </div>
+      {protocol === 'saml' ? (
+        <div className="flex flex-col gap-6">
+          <ServiceProviderCard />
+          <SamlForm config={config?.protocol === 'saml' ? (config as SamlConfig) : null} onDisable={saved === 'saml' ? <DisableButton /> : null} />
+        </div>
+      ) : (
+        <SsoForm config={saved === 'oidc' ? (config as SsoConfig) : null} />
+      )}
+    </div>
+  )
+}
+
+function DisableButton() {
+  const scope = useOrg()
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const disable = useMutation({
+    mutationFn: () => scope.client.deleteSso(scope.org.slug),
+    onSuccess: async () => {
+      setOpen(false)
+      queryClient.removeQueries({ queryKey: queries.sso(scope).queryKey })
+      await queryClient.invalidateQueries({ queryKey: queries.sso(scope).queryKey })
+      toast.success('Disabled single sign-on')
+    },
+  })
+  return (
+    <ConfirmDialog
+      trigger={<Button variant="destructive">Disable single sign-on</Button>}
+      open={open}
+      onOpenChange={setOpen}
+      title="Disable single sign-on?"
+      description="People can no longer sign in with the identity provider. API tokens keep working."
+      confirm="Disable"
+      pending={disable.isPending}
+      error={disable.error}
+      onConfirm={() => disable.mutate()}
+    />
   )
 }
 
@@ -72,6 +184,7 @@ function SsoForm({ config }: { config: SsoConfig | null }) {
   const save = useMutation({
     mutationFn: () =>
       scope.client.saveSso(scope.org.slug, {
+        protocol: 'oidc',
         issuer: issuer.trim(),
         client_id: clientId.trim(),
         client_secret: secret || undefined,
