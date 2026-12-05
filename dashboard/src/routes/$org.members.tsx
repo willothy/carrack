@@ -4,6 +4,7 @@ import { EllipsisIcon, PlusIcon, UsersIcon } from 'lucide-react'
 import { type ReactElement, useId, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm'
+import { Avatar } from '@/components/avatar'
 import { Mono } from '@/components/copy'
 import { Domains, Invitations } from '@/components/invitations'
 import { emptyGrant, GrantsEditor, grantsError, GrantSummary } from '@/components/grants'
@@ -131,9 +132,12 @@ function Members() {
           {members.data.map((m) => (
             <TableRow key={m.user.id} data-testid={`member-${m.user.email}`} className={cn((m.suspended_at || m.user.suspended_at) && 'text-muted-foreground')}>
               <TableCell className="py-2.5">
-                <div className="flex flex-col">
-                  <span className="font-medium">{m.user.name || m.user.email}</span>
-                  {m.user.name && <span className="text-xs text-muted-foreground">{m.user.email}</span>}
+                <div className="flex items-center gap-3">
+                  <Avatar id={m.user.avatar_seed ?? m.user.id} />
+                  <div className="flex min-w-0 flex-col">
+                    <span className="font-medium">{m.user.name || m.user.email}</span>
+                    {m.user.name && <span className="text-xs text-muted-foreground">{m.user.email}</span>}
+                  </div>
                 </div>
               </TableCell>
               <TableCell>
@@ -382,11 +386,14 @@ function Teams() {
                 <TeamDialog
                   team={team}
                   trigger={
-                    <button type="button" className="flex flex-col text-left outline-offset-4">
-                      <span className="font-medium">{team.name}</span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {team.slug}
-                        {team.idp_group && ` · synced from ${team.idp_group}`}
+                    <button type="button" className="flex items-center gap-3 text-left outline-offset-4">
+                      <Avatar id={team.id} square />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="font-medium">{team.name}</span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {team.slug}
+                          {team.idp_group && ` · synced from ${team.idp_group}`}
+                        </span>
                       </span>
                     </button>
                   }
@@ -515,7 +522,8 @@ function TeamForm({ team, onClose }: { team: Team | null; onClose: () => void })
               <ul className="divide-y rounded-lg border">
                 {teamMembers.map((user) => (
                   <li key={user.id} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                    <span className="min-w-0 truncate">
+                    <Avatar id={user.avatar_seed ?? user.id} size={24} />
+                    <span className="min-w-0 flex-1 truncate">
                       {user.name || user.email}
                       {user.name && <span className="ml-2 text-muted-foreground">{user.email}</span>}
                     </span>

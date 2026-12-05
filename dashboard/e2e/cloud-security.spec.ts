@@ -56,6 +56,8 @@ test('turns on an authenticator app, signs in with its code, and each recovery c
   const next = await second.newPage()
   await cloudSignIn(next, hosted, email, async (page) => {
     await expect(page.getByLabel('Authentication code')).toBeVisible()
+    // The cloud's page shows the generated avatar, drawn from the user id with blobatar loaded from the cloud itself.
+    await expect(page.locator('.who img')).toHaveAttribute('src', /^data:image\/svg\+xml/)
     await answer(page, '123456' === totp(secret, 1) ? '654321' : '123456')
     await expect(page.getByRole('alert')).toBeVisible()
     await answer(page, totp(secret, 1))

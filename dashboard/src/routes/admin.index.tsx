@@ -3,6 +3,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { UserCogIcon, UserPlusIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { Avatar } from '@/components/avatar'
 import { ConfirmDialog } from '@/components/confirm'
 import { EmptyState, ErrorState, InlineError, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
@@ -62,12 +63,15 @@ function Administrators() {
             {list.map((admin) => (
               <TableRow key={admin.user.id}>
                 <TableCell>
-                  <div className="flex flex-col">
-                    <span className="flex items-center gap-2 font-medium">
-                      {admin.user.name || admin.user.email}
-                      {admin.user.id === credential.userId && <Badge variant="secondary">You</Badge>}
-                    </span>
-                    <span className="text-xs text-muted-foreground">{admin.user.email}</span>
+                  <div className="flex items-center gap-3">
+                    <Avatar id={admin.user.avatar_seed ?? admin.user.id} />
+                    <div className="flex min-w-0 flex-col">
+                      <span className="flex items-center gap-2 font-medium">
+                        {admin.user.name || admin.user.email}
+                        {admin.user.id === credential.userId && <Badge variant="secondary">You</Badge>}
+                      </span>
+                      <span className="text-xs text-muted-foreground">{admin.user.email}</span>
+                    </div>
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground">
@@ -176,10 +180,13 @@ function GrantAdmin({ current }: { current: Set<string> }) {
                   role="option"
                   aria-selected={chosen?.id === user.id}
                   onClick={() => setChosen(user)}
-                  className={cn('flex cursor-pointer flex-col px-3 py-2 text-sm hover:bg-muted/60', chosen?.id === user.id && 'bg-accent')}
+                  className={cn('flex cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-muted/60', chosen?.id === user.id && 'bg-accent')}
                 >
-                  <span className="font-medium">{user.name || user.email}</span>
-                  <span className="text-xs text-muted-foreground">{user.email}</span>
+                  <Avatar id={user.avatar_seed ?? user.id} size={24} />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-medium">{user.name || user.email}</span>
+                    <span className="text-xs text-muted-foreground">{user.email}</span>
+                  </span>
                 </li>
               ))}
             </ul>

@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { CheckIcon, ChevronRightIcon, ScrollTextIcon, SearchIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { Fragment, useEffect, useId, useState } from 'react'
+import { Avatar } from '@/components/avatar'
 import { EmptyState, ErrorState, PageHeader, SkeletonRows } from '@/components/states'
 import { Mono } from '@/components/copy'
 import { RelativeTime } from '@/components/time'
@@ -266,6 +267,7 @@ function EventRow({ event }: { event: AuditEvent }) {
         </TableCell>
         <TableCell>
           <span className="flex items-center gap-1.5">
+            {event.actor.kind === 'user' && event.actor.id && <Avatar id={event.actor_avatar_seed ?? event.actor.id} size={20} />}
             {event.actor.name ?? event.actor.id ?? event.actor.kind}
             {event.actor.kind !== 'token' && <Badge variant="secondary">{event.actor.kind}</Badge>}
           </span>

@@ -123,7 +123,7 @@ function Picker({ credential }: { credential: Credential }) {
                     params={{ org: m.org.slug }}
                     className="group flex items-center gap-3 px-4 py-3 outline-offset-[-2px] transition-colors duration-150 hover:bg-muted/60"
                   >
-                    <OrgTile name={m.org.name || m.org.slug} />
+                    <OrgTile org={m.org} />
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-sm font-medium">{m.org.name || m.org.slug}</span>
                       <span className="truncate font-mono text-xs text-muted-foreground">{m.org.slug}</span>
@@ -159,7 +159,7 @@ function InvitationRow({ credential, invitation }: { credential: Credential; inv
   const name = invitation.org.name || invitation.org.slug
   return (
     <li className="flex flex-wrap items-center gap-3 px-4 py-3">
-      <OrgTile name={name} />
+      <OrgTile org={invitation.org} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-medium">{name}</span>
         <span className="text-xs text-muted-foreground">
