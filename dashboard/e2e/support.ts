@@ -32,11 +32,12 @@ export async function dexSignIn(page: Page, email: string) {
 export async function signIn(page: Page, email = 'ada@example.com', org = 'acme') {
   await page.goto(`/sign-in?org=${org}`)
   const sso = page.getByRole('button', { name: 'Continue with single sign-on' })
-  // A click before hydration is lost, so retry until the page leaves for Dex.
+  // A click before hydration is lost, so click until the page leaves for Dex, however long the redirect takes on a
+  // cold start: once the page is leaving, there is no button left to click.
   await expect(async () => {
-    await sso.click({ timeout: 1000 })
+    if (await sso.isVisible()) await sso.click({ timeout: 1000 })
     await expect(page).toHaveURL(/\/dex\//, { timeout: 2000 })
-  }).toPass()
+  }).toPass({ timeout: 60_000 })
   await dexSignIn(page, email)
   await expect(page).toHaveURL(new RegExp(`/${org}$`))
   if (email === 'ada@example.com') await makeInstanceAdmin(page, email, org)
