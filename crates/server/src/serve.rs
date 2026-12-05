@@ -1,7 +1,4 @@
-use std::{
-    net::SocketAddr,
-    sync::{Arc, OnceLock},
-};
+use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use gantry_core::{
@@ -10,6 +7,7 @@ use gantry_core::{
     blob::{BlobStore, Bucket, Presigner},
     encryption::EncryptionKey,
     gc::Collector,
+    limits::UploadSlots,
     model::{Org, new_id, validate_slug},
     outbound,
     service::GantryConfig,
@@ -18,17 +16,17 @@ use gantry_core::{
 use gantry_server::{
     Settings,
     cloud::{CloudConfig, CloudMode},
+    health::{self, Draining, Health},
 };
 
 use crate::{
     cli::ServeArgs,
     meta,
     settings::{self, Secrets},
+    shutdown::{self, Drain},
     storage::{self, Storage},
+    telemetry::{self, Telemetry},
 };
-
-/// How long a fenced server waits for in-flight requests before exiting.
-const FENCED_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What every command that works on the server's data opens.
 pub struct Opened {
@@ -39,20 +37,6 @@ pub struct Opened {
     /// Presigns blob downloads, with GANTRY_STORAGE_REDIRECTS=on.
     pub presigner: Option<Presigner>,
     pub encryption_key: Option<EncryptionKey>,
-}
-
-/// Logs to stdout for the server, and to stderr for commands whose output
-/// is on stdout.
-pub fn init_logs(json: bool, stderr: bool) {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info,tower_http=info,turso_core=warn".into());
-    let logs = tracing_subscriber::fmt().with_env_filter(filter);
-    match (json, stderr) {
-        (true, true) => logs.json().with_writer(std::io::stderr).init(),
-        (true, false) => logs.json().init(),
-        (false, true) => logs.with_writer(std::io::stderr).init(),
-        (false, false) => logs.init(),
-    }
 }
 
 /// Checks the settings, then opens storage, metadata, and the keyring.
@@ -80,9 +64,16 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
 }
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
-    init_logs(args.log_json, false);
+    let telemetry = Telemetry::init(&args)?;
+    if args.metrics_listen.is_some() {
+        gantry_server::observability::install();
+    }
     let gc = settings::gc(&args)?;
+    let (limits, body_limits) = settings::limits(&args);
     let Opened { secrets, metadata, bucket, storage_location, presigner, encryption_key } = open(&args).await?;
+    if let Err(err) = health::mark(&bucket).await {
+        tracing::warn!(error = %err, "writing the readiness marker to the bucket failed");
+    }
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let mut blobs = BlobStore::new(bucket);
     if let Some(presigner) = presigner {
@@ -95,7 +86,8 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
     let mut gantry = Gantry::new(metadata.store.clone(), blobs, config)
         .await?
-        .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
+        .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()))
+        .with_limits(body_limits, UploadSlots::new(args.upload_concurrency));
     if let Some(key) = &encryption_key {
         gantry = gantry.with_encryption_key(key.clone());
     }
@@ -132,42 +124,33 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     if let (Some(cloud), Some(key)) = (&cloud, &encryption_key) {
         cloud.start(gantry.clone(), key.clone()).await?;
     }
-    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key, gc, cloud };
+    let draining = Draining::default();
+    if let Some(listen) = args.metrics_listen {
+        let health = Health { gantry: gantry.clone(), cloud: cloud.clone(), draining: draining.clone() };
+        telemetry::serve_metrics(listen, health).await?;
+    }
+    let settings = Settings {
+        dashboard_origins: args.dashboard_origins,
+        encryption_key,
+        gc,
+        cloud,
+        limits,
+        draining: draining.clone(),
+    };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
     // with an error, for the orchestrator to restart (it then refuses to
     // start until the data directory is removed and restored).
-    let fenced = Arc::new(OnceLock::new());
     let fencing = metadata.logged.as_ref().map(|logged| logged.fenced());
-    let shutdown = {
-        let fenced = fenced.clone();
-        async move {
-            let fencing = async move {
-                match fencing {
-                    Some(fencing) => fencing.await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = shutdown_signal() => {}
-                reason = fencing => {
-                    tracing::error!(reason, "fenced from the metadata log; shutting down");
-                    let _ = fenced.set(reason);
-                    // Nothing else will stop a client that holds its
-                    // connection open.
-                    tokio::spawn(async {
-                        tokio::time::sleep(FENCED_SHUTDOWN_GRACE).await;
-                        tracing::error!("connections still open after fencing; exiting");
-                        std::process::exit(1);
-                    });
-                }
-            }
+    let fenced = async move {
+        match fencing {
+            Some(fencing) => fencing.await,
+            None => std::future::pending().await,
         }
     };
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    if let Some(reason) = fenced.get() {
+    let drain = Drain { delay: args.shutdown_delay.0.to_std()?, timeout: args.shutdown_timeout.0.to_std()?, draining };
+    let fenced = shutdown::serve(listener, app, drain, fenced).await?;
+    if let Some(reason) = fenced {
         bail!("stopped: another gantry took over the metadata log ({reason})");
     }
     if let Some(logged) = &metadata.logged {
@@ -177,6 +160,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
             Err(err) => tracing::warn!(error = %err, "final metadata snapshot failed"),
         }
     }
+    telemetry.shutdown();
     Ok(())
 }
 
@@ -223,22 +207,4 @@ async fn ensure_org(gantry: &Gantry, slug: &str) -> anyhow::Result<()> {
     gantry.meta.create_org(&org, &audit).await?;
     tracing::info!(org = slug, "created default org");
     Ok(())
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("installing SIGTERM handler")
-            .recv()
-            .await;
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
-    }
-    tracing::info!("shutting down");
 }
