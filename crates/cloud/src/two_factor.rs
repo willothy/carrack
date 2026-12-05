@@ -23,7 +23,12 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential, RequestChallengeResponse, Uuid,
 };
 
-use crate::{Cloud, Origin, accounts::User, audit, db::db_err};
+use crate::{
+    Cloud, Origin,
+    accounts::{self, User},
+    audit,
+    db::db_err,
+};
 
 /// Second factors, as sessions and audit events name them.
 pub const TOTP: &str = "totp";
@@ -102,8 +107,9 @@ pub async fn enabled(conn: &mut PgConnection, user_id: &str) -> Result<bool> {
 /// What checking a second factor came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Passed with this factor.
-    Verified(&'static str),
+    /// Passed with this factor. For a sign-in, the cookie value of the new
+    /// session that replaced the one passing it.
+    Verified(&'static str, Option<String>),
     Wrong,
     /// Too many wrong attempts lately; nothing was checked.
     Limited,
@@ -169,17 +175,43 @@ impl Attempt<'_> {
     }
 
     async fn passed(&self, conn: &mut PgConnection, method: &'static str) -> Result<Outcome> {
-        if let Some(session) = self.session {
-            sqlx::query("UPDATE sessions SET second_factor = $2 WHERE id = $1 AND revoked_at IS NULL")
-                .bind(session)
-                .bind(method)
-                .execute(&mut *conn)
-                .await
-                .map_err(db_err)?;
-        }
+        let session = match self.session {
+            Some(old) => accounts::rotate_session(conn, self.origin, self.user, old, method).await?.map(|(_, v)| v),
+            None => None,
+        };
         self.audit(conn, "auth.two_factor", json!({ "method": method })).await?;
-        Ok(Outcome::Verified(method))
+        Ok(Outcome::Verified(method, session))
     }
+}
+
+/// How long confirming a second factor lets a session change the account
+/// without confirming again.
+pub const STEP_UP_TTL: Duration = Duration::minutes(5);
+
+/// Until when `session` may change the account without another second
+/// factor, if it confirmed one in the last `STEP_UP_TTL`.
+pub async fn stepped_up(conn: &mut PgConnection, session: &str) -> Result<Option<DateTime<Utc>>> {
+    let at: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        "SELECT step_up_at FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(session)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    Ok(at.flatten().map(|at| at + STEP_UP_TTL).filter(|until| *until > Utc::now()))
+}
+
+/// Records that `session` just confirmed a second factor.
+pub async fn record_step_up(conn: &mut PgConnection, session: &str) -> Result<DateTime<Utc>> {
+    let at: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE sessions SET step_up_at = now() WHERE id = $1 AND revoked_at IS NULL RETURNING step_up_at",
+    )
+    .bind(session)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .ok_or(Error::Unauthenticated)?;
+    Ok(at + STEP_UP_TTL)
 }
 
 /// Checks a code from the authenticator app (six digits) or a recovery
@@ -330,7 +362,7 @@ pub async fn confirm_totp(cloud: &Cloud, attempt: &Attempt<'_>, code: &str) -> R
     attempt.audit(&mut tx, "two_factor.totp.add", json!({})).await?;
     let codes = if first { Some(replace_recovery_codes(&mut tx, attempt).await?) } else { None };
     tx.commit().await.map_err(db_err)?;
-    Ok((Outcome::Verified(TOTP), codes))
+    Ok((Outcome::Verified(TOTP, None), codes))
 }
 
 /// Replaces the account's recovery codes with new ones, returned once.

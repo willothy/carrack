@@ -1,10 +1,12 @@
 //! `/v1/me/...`: the signed-in person's sign-in methods, two-factor
 //! authentication, and browser sessions, for the dashboard's account
 //! settings. Changes to factors and sign-in methods on an account with
-//! two-factor authentication need a current code (`code`: from the
-//! authenticator app, or a recovery code), so a stolen token alone cannot
-//! weaken the account. Passkeys are added on the cloud's own page
-//! (`/account/passkeys/new`).
+//! two-factor authentication need a current second factor, so a stolen
+//! token alone cannot weaken the account: a `code` (from the authenticator
+//! app, or a recovery code), or a confirmation in the last few minutes from
+//! the same browser session (`POST /v1/me/two-factor/step-up` with a code,
+//! or a passkey on the cloud's `/account/verify` page). Passkeys are added
+//! on the cloud's own page (`/account/passkeys/new`).
 
 use std::sync::Arc;
 
@@ -37,7 +39,9 @@ fn attempt<'a>(caller: &'a Caller, purpose: &'a str) -> Attempt<'a> {
     Attempt { user: &caller.user, origin: &caller.origin, credential: Some(&caller.credential), purpose, session: None }
 }
 
-/// Checks `code` when the account has two-factor authentication; `Some` is
+/// Checks the second factor when the account has two-factor
+/// authentication: `code`, or else a recent confirmation by the caller's
+/// browser session. A code confirms only the change it came with. `Some` is
 /// the refusal to send.
 async fn step_up(
     cloud: &Cloud,
@@ -49,13 +53,18 @@ async fn step_up(
     if !two_factor::enabled(&mut conn, &caller.user.id).await? {
         return Ok(None);
     }
-    drop(conn);
     let Some(code) = code.filter(|c| !c.trim().is_empty()) else {
-        let message = "confirm with a code from your authenticator app or a recovery code";
+        if let Some(session) = &caller.session
+            && two_factor::stepped_up(&mut conn, session).await?.is_some()
+        {
+            return Ok(None);
+        }
+        let message = "confirm with a code from your authenticator app, a recovery code, or a passkey";
         return Ok(Some(refused(StatusCode::FORBIDDEN, "two_factor_required", message)));
     };
+    drop(conn);
     Ok(match two_factor::verify_code(cloud, &attempt(caller, purpose), code).await? {
-        Outcome::Verified(_) => None,
+        Outcome::Verified(..) => None,
         Outcome::Wrong => Some(refused(StatusCode::FORBIDDEN, "two_factor_failed", "that code didn't work")),
         Outcome::Limited => Some(refused(
             StatusCode::TOO_MANY_REQUESTS,
@@ -103,6 +112,10 @@ pub async fn show(State(cloud): State<Arc<Cloud>>, caller: Caller) -> Result<Jso
     let unlinked = unlinked(&mut conn, &caller.user.id).await?;
     drop(conn);
     let status = two_factor::status(&cloud, &caller.user.id).await?;
+    let step_up_until = match &caller.session {
+        Some(session) => two_factor::stepped_up(&mut *cloud.db.acquire().await.map_err(db_err)?, session).await?,
+        None => None,
+    };
     Ok(Json(json!({
         "user": { "id": caller.user.id, "email": caller.user.email, "name": caller.user.name, "picture": caller.user.picture },
         "identities": identities,
@@ -114,7 +127,26 @@ pub async fn show(State(cloud): State<Arc<Cloud>>, caller: Caller) -> Result<Jso
             "passkeys": cloud.webauthn.is_some(),
         },
         "two_factor": status,
+        "step_up_until": step_up_until,
     })))
+}
+
+/// `POST /v1/me/two-factor/step-up`: confirms a second factor for the
+/// caller's browser session, which may then change the account without
+/// another one for a few minutes.
+pub async fn confirm_step_up(
+    State(cloud): State<Arc<Cloud>>,
+    caller: Caller,
+    Json(body): Json<Confirm>,
+) -> Result<Response, ApiError> {
+    let Some(session) = caller.session.clone() else {
+        return Err(Error::invalid("only a browser session can confirm a second factor").into());
+    };
+    if let Some(refusal) = step_up(&cloud, &caller, Some(&body.code), "step_up").await? {
+        return Ok(refusal);
+    }
+    let until = two_factor::record_step_up(&mut *cloud.db.acquire().await.map_err(db_err)?, &session).await?;
+    Ok(Json(json!({ "step_up_until": until })).into_response())
 }
 
 /// `POST /v1/me/two-factor/totp`: starts adding an authenticator app.
@@ -142,7 +174,7 @@ pub async fn confirm_totp(
     Json(body): Json<Confirm>,
 ) -> Result<Response, ApiError> {
     match two_factor::confirm_totp(&cloud, &attempt(&caller, "totp.add"), &body.code).await? {
-        (Outcome::Verified(_), codes) => Ok(Json(json!({ "recovery_codes": codes })).into_response()),
+        (Outcome::Verified(..), codes) => Ok(Json(json!({ "recovery_codes": codes })).into_response()),
         (Outcome::Wrong, _) => Ok(refused(StatusCode::BAD_REQUEST, "two_factor_failed", "that code didn't work")),
         (Outcome::Limited, _) => Ok(refused(
             StatusCode::TOO_MANY_REQUESTS,
@@ -278,9 +310,14 @@ pub async fn link_email(
     State(cloud): State<Arc<Cloud>>,
     caller: Caller,
     Path(provider): Path<String>,
-) -> Result<StatusCode, ApiError> {
+    body: Option<Json<Code>>,
+) -> Result<Response, ApiError> {
     if provider != "email" {
         return Err(Error::invalid("link GitHub from the account settings, which takes you to GitHub").into());
+    }
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    if let Some(refusal) = step_up(&cloud, &caller, body.code.as_deref(), "identity.link").await? {
+        return Ok(refusal);
     }
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     let removed = sqlx::query("DELETE FROM unlinked_providers WHERE user_id = $1 AND provider = 'email'")
@@ -298,7 +335,7 @@ pub async fn link_email(
         .await?;
     }
     tx.commit().await.map_err(db_err)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Serialize, sqlx::FromRow)]

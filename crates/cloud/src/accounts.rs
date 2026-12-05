@@ -13,7 +13,7 @@ use gantry_core::{
     audit::{Actor, ActorKind},
     model::new_id,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, types::Json};
 use url::Url;
@@ -25,7 +25,11 @@ use crate::{
     error::ApiError,
 };
 
-pub const SESSION_COOKIE: &str = "gantry_cloud";
+/// The session cookie. Over HTTPS it carries the `__Host-` prefix, so no
+/// other host (a sibling subdomain) can set or shadow it.
+fn session_cookie(cloud: &Cloud) -> &'static str {
+    if cloud.config.secure_cookies() { "__Host-gantry_cloud" } else { "gantry_cloud" }
+}
 const SESSION_TTL: Duration = Duration::days(7);
 
 #[derive(Clone, Debug, Serialize, sqlx::FromRow)]
@@ -83,6 +87,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
     let email = verified.email.to_ascii_lowercase();
     let now = Utc::now();
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    let mut pending = None;
     let by_identity: Option<User> = sqlx::query_as(concat!(
         "SELECT ",
         user_cols!(),
@@ -102,6 +107,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(db_err)?;
+            let existing = by_email.is_some();
             let user = match by_email {
                 Some(user) if unlinked(&mut tx, &user.id, &verified.provider).await? => {
                     return Err(Error::forbidden(format!(
@@ -140,20 +146,18 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                     user
                 }
             };
-            sqlx::query(
-                "INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(&verified.provider)
-            .bind(&verified.subject)
-            .bind(&user.id)
-            .bind(&email)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-            let details = json!({ "provider": verified.provider, "subject": verified.subject, "email": email });
-            audit::append(&mut tx, &audit::record(user.actor(None), origin, "identity.link", &user.id, details))
-                .await?;
+            // A first factor alone links nothing to an account with two-factor
+            // authentication: the identity waits on the session until it passes.
+            let identity = PendingIdentity {
+                provider: verified.provider.clone(),
+                subject: verified.subject.clone(),
+                email: email.clone(),
+            };
+            if existing && verified.company_id.is_none() && crate::two_factor::enabled(&mut tx, &user.id).await? {
+                pending = Some(identity);
+            } else {
+                link_identity(&mut tx, origin, &user, None, &identity).await?;
+            }
             user
         }
     };
@@ -171,7 +175,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
     let session = credentials::issue(SESSION_PREFIX);
     sqlx::query(
         "INSERT INTO sessions (id, secret_hash, user_id, company_id, created_at, expires_at, method, ip, user_agent, \
-         last_seen_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $5)",
+         last_seen_at, pending_identity) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $5, $10)",
     )
     .bind(&session.id)
     .bind(&session.secret_hash)
@@ -182,6 +186,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
     .bind(&verified.provider)
     .bind(&origin.ip)
     .bind(&origin.user_agent)
+    .bind(pending.as_ref().map(Json))
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -190,6 +195,89 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
         .await?;
     tx.commit().await.map_err(db_err)?;
     Ok((user, session.value))
+}
+
+/// An identity a sign-in named, linked to its account once the sign-in is
+/// complete.
+#[derive(Serialize, Deserialize)]
+pub struct PendingIdentity {
+    pub provider: String,
+    pub subject: String,
+    pub email: String,
+}
+
+/// Links `identity` to `user`, audited as `actor_session`'s doing.
+pub async fn link_identity(
+    conn: &mut PgConnection,
+    origin: &Origin,
+    user: &User,
+    actor_session: Option<&str>,
+    identity: &PendingIdentity,
+) -> Result<()> {
+    let linked = sqlx::query(
+        "INSERT INTO identities (provider, subject, user_id, email, created_at) VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&identity.provider)
+    .bind(&identity.subject)
+    .bind(&user.id)
+    .bind(&identity.email)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?
+    .rows_affected();
+    if linked == 1 {
+        let details = json!({ "provider": identity.provider, "subject": identity.subject, "email": identity.email });
+        audit::append(conn, &audit::record(user.actor(actor_session), origin, "identity.link", &user.id, details))
+            .await?;
+    }
+    Ok(())
+}
+
+/// Replaces a session that just passed its second factor with a new one
+/// (new id and secret) that has, revoking the old: a session value someone
+/// else planted or saw while it was pending is worth nothing afterwards. An
+/// identity the sign-in named is linked now. Returns the new session's id
+/// and cookie value.
+pub async fn rotate_session(
+    conn: &mut PgConnection,
+    origin: &Origin,
+    user: &User,
+    old: &str,
+    second_factor: &str,
+) -> Result<Option<(String, String)>> {
+    type Row = (Option<String>, Option<String>, DateTime<Utc>, Option<Json<PendingIdentity>>);
+    let row: Option<Row> = sqlx::query_as(
+        "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL \
+         AND expires_at > now() RETURNING company_id, method, expires_at, pending_identity",
+    )
+    .bind(old)
+    .bind(&user.id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let Some((company_id, method, expires_at, pending)) = row else { return Ok(None) };
+    let session = credentials::issue(SESSION_PREFIX);
+    sqlx::query(
+        "INSERT INTO sessions (id, secret_hash, user_id, company_id, created_at, expires_at, method, ip, user_agent, \
+         last_seen_at, second_factor) VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, now(), $9)",
+    )
+    .bind(&session.id)
+    .bind(&session.secret_hash)
+    .bind(&user.id)
+    .bind(&company_id)
+    .bind(expires_at)
+    .bind(&method)
+    .bind(&origin.ip)
+    .bind(&origin.user_agent)
+    .bind(second_factor)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    if let Some(Json(identity)) = pending {
+        link_identity(conn, origin, user, Some(&session.id), &identity).await?;
+    }
+    Ok(Some((session.id, session.value)))
 }
 
 /// A signed-in browser.
@@ -231,14 +319,15 @@ impl Session {
     }
 }
 
-pub fn cookie_value(headers: &HeaderMap) -> Option<&str> {
+pub fn cookie_value<'a>(cloud: &Cloud, headers: &'a HeaderMap) -> Option<&'a str> {
+    let name = session_cookie(cloud);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(name, value)| (name == SESSION_COOKIE).then_some(value))
+        .find_map(|(key, value)| (key == name).then_some(value))
 }
 
 /// The browser's signed-in session. One still owing its second factor is
@@ -249,7 +338,7 @@ pub async fn session(cloud: &Cloud, headers: &HeaderMap) -> Result<Option<Sessio
 
 /// The browser's session, including one that still owes its second factor.
 pub async fn pending_session(cloud: &Cloud, headers: &HeaderMap) -> Result<Option<Session>> {
-    let Some((id, secret)) = cookie_value(headers).and_then(|v| credentials::parse(SESSION_PREFIX, v)) else {
+    let Some((id, secret)) = cookie_value(cloud, headers).and_then(|v| credentials::parse(SESSION_PREFIX, v)) else {
         return Ok(None);
     };
     type Row = (String, Option<String>, String, Option<String>, Option<String>, Option<DateTime<Utc>>);
@@ -369,7 +458,8 @@ pub fn set_cookie(cloud: &Cloud, value: &str) -> HeaderValue {
     let max_age = if value.is_empty() { 0 } else { SESSION_TTL.num_seconds() };
     let secure = if cloud.config.secure_cookies() { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
+        "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
+        session_cookie(cloud)
     ))
     .expect("a valid cookie")
 }

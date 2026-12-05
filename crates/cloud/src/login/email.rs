@@ -158,7 +158,18 @@ pub struct ConfirmParams {
     token: String,
 }
 
-pub async fn confirm(Query(params): Query<ConfirmParams>) -> Response {
+pub async fn confirm(State(cloud): State<Arc<Cloud>>, Query(params): Query<ConfirmParams>) -> Response {
+    let return_to: Option<String> =
+        sqlx::query_scalar("SELECT return_to FROM magic_links WHERE id = $1 AND expires_at > now()")
+            .bind(hash_secret(&params.token))
+            .fetch_optional(&cloud.db)
+            .await
+            .ok()
+            .flatten();
+    let targets = match return_to {
+        Some(return_to) => super::return_origins(&cloud, &return_to).await,
+        None => Vec::new(),
+    };
     let body = format!(
         r#"<div class="card"><form method="post" action="/login/email/verify">
 <input type="hidden" name="token" value="{}">
@@ -166,12 +177,14 @@ pub async fn confirm(Query(params): Query<ConfirmParams>) -> Response {
 </form></div>"#,
         escape(&params.token)
     );
-    pages::page(
+    pages::scripted(
         StatusCode::OK,
         "Sign in",
         "Finish signing in",
         Some("Continue to sign in with your email link."),
         &body,
+        None,
+        &targets,
     )
 }
 

@@ -69,6 +69,12 @@ ALTER TABLE sessions ADD COLUMN second_factor TEXT;
 ALTER TABLE sessions ADD COLUMN ip TEXT;
 ALTER TABLE sessions ADD COLUMN user_agent TEXT;
 ALTER TABLE sessions ADD COLUMN last_seen_at TIMESTAMPTZ;
+-- When the session last confirmed it is the person with a second factor: changes to the account accept that for a
+-- few minutes instead of another code.
+ALTER TABLE sessions ADD COLUMN step_up_at TIMESTAMPTZ;
+-- An identity a first factor named for an account with two-factor authentication: it is linked only once the
+-- session passes the second factor.
+ALTER TABLE sessions ADD COLUMN pending_identity JSONB;
 
 -- The authentication methods (`amr`) an authorization code's ID token names, and the session behind codes and
 -- tokens, so revoking a session revokes the tokens it issued.

@@ -35,6 +35,7 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/v1/companies/{id}/domains/{domain}/verify", post(companies::verify_domain))
         .route("/v1/me/security", get(security::show))
         .route("/v1/me/two-factor/totp", post(security::begin_totp).delete(security::remove_totp))
+        .route("/v1/me/two-factor/step-up", post(security::confirm_step_up))
         .route("/v1/me/two-factor/totp/confirm", post(security::confirm_totp))
         .route("/v1/me/two-factor/passkeys/{id}", delete(security::remove_passkey))
         .route("/v1/me/two-factor/recovery-codes", post(security::regenerate))

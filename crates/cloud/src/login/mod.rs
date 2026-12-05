@@ -68,6 +68,27 @@ pub fn safe_return(return_to: Option<&str>) -> String {
     }
 }
 
+/// Where a form on a sign-in page that returns to `return_to` may land
+/// through the cloud's redirects: the origin of the OAuth client's
+/// registered redirect URI when it returns to `/oauth/authorize`. The
+/// pages' `form-action` allows these and the cloud itself, nothing else.
+pub async fn return_origins(cloud: &Cloud, return_to: &str) -> Vec<String> {
+    let Ok(url) = cloud.config.public_url.join(return_to) else { return Vec::new() };
+    if url.path() != "/oauth/authorize" {
+        return Vec::new();
+    }
+    let param = |name: &str| url.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    let (Some(client_id), Some(redirect_uri)) = (param("client_id"), param("redirect_uri")) else {
+        return Vec::new();
+    };
+    match crate::oauth::clients::find(cloud, &client_id).await {
+        Ok(Some(client)) if client.redirect_allowed(cloud, &redirect_uri) => {
+            url::Url::parse(&redirect_uri).map(|uri| vec![uri.origin().ascii_serialization()]).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// An upstream sign-in in progress.
 pub struct LoginState {
     pub method: String,
@@ -232,7 +253,8 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
         }
         Some("sso") => {
             let body = format!(r#"<div class="card">{sso_form}</div>"#);
-            return pages::page(StatusCode::OK, "Sign in", "Sign in with SSO", None, &body);
+            let any_idp = ["https:".to_owned(), "http:".to_owned()];
+            return pages::scripted(StatusCode::OK, "Sign in", "Sign in with SSO", None, &body, None, &any_idp);
         }
         _ => {}
     }
@@ -260,7 +282,17 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
     body.push_str(r#"<div class="or" aria-hidden="true">or</div>"#);
     body.push_str(&sso_form);
     body.push_str("</div>");
-    pages::page(StatusCode::OK, "Sign in", "Sign in to Gantry", Some("One account for every Gantry registry"), &body)
+    // Its SSO form redirects to whichever IdP the email's company uses.
+    let any_idp = ["https:".to_owned(), "http:".to_owned()];
+    pages::scripted(
+        StatusCode::OK,
+        "Sign in",
+        "Sign in to Gantry",
+        Some("One account for every Gantry registry"),
+        &body,
+        None,
+        &any_idp,
+    )
 }
 
 /// Signed in: who, and a way out. Signed out: the sign-in page.

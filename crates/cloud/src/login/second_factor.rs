@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::{
     Form, Json,
     extract::{Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use gantry_core::Error;
@@ -111,7 +111,7 @@ document.getElementById('passkey').addEventListener('click', async () => {{
     showError(error.name === 'NotAllowedError' ? 'The passkey prompt was dismissed or timed out. Try again.' : error.message);
   }}
 }});"#,
-            return_to = serde_json::to_string(return_to).expect("a string"),
+            return_to = pages::script_string(return_to),
         )
     });
     pages::scripted(
@@ -121,6 +121,7 @@ document.getElementById('passkey').addEventListener('click', async () => {{
         Some(&format!("Signing in as {}", session.user.email)),
         &body,
         script.as_deref(),
+        &super::return_origins(cloud, return_to).await,
     )
 }
 
@@ -154,7 +155,7 @@ pub async fn verify(
         session: Some(&session.id),
     };
     match two_factor::verify_code(&cloud, &attempt, &form.code).await {
-        Ok(Outcome::Verified(_)) => Redirect::to(&return_to).into_response(),
+        Ok(Outcome::Verified(_, session)) => signed_in(&cloud, Redirect::to(&return_to).into_response(), session),
         Ok(Outcome::Wrong) => {
             render(&cloud, &session, &return_to, Some((StatusCode::BAD_REQUEST, "That code didn't work. Try again.")))
                 .await
@@ -164,6 +165,15 @@ pub async fn verify(
         }
         Err(err) => failure(err),
     }
+}
+
+/// `response` with the cookie of the session that replaced the one passing
+/// its second factor.
+fn signed_in(cloud: &Cloud, mut response: Response, session: Option<String>) -> Response {
+    if let Some(value) = session {
+        response.headers_mut().insert(header::SET_COOKIE, accounts::set_cookie(cloud, &value));
+    }
+    response
 }
 
 pub const LIMITED: &str = "Too many wrong attempts. Wait 15 minutes, then try again.";
@@ -207,7 +217,10 @@ pub async fn passkey_finish(
         session: Some(&session.id),
     };
     match two_factor::finish_assertion(&cloud, &attempt, &body.handle, &body.credential).await? {
-        Outcome::Verified(_) => Ok(Json(json!({ "redirect": safe_return(body.return_to.as_deref()) })).into_response()),
+        Outcome::Verified(_, session) => {
+            let redirect = Json(json!({ "redirect": safe_return(body.return_to.as_deref()) })).into_response();
+            Ok(signed_in(&cloud, redirect, session))
+        }
         Outcome::Wrong => Err(Error::forbidden("the passkey was not accepted").into()),
         Outcome::Limited => {
             let body = json!({ "error": { "code": "rate_limited", "message": LIMITED } });
