@@ -491,13 +491,25 @@ pub fn invitation(
 
 macro_rules! cloud_link_cols {
     () => {
-        "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at"
+        "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at, \
+         private_key"
     };
 }
-pub type CloudLinkRow = (String, String, String, String, String, String, Vec<u8>, Option<String>, Ts);
+pub type CloudLinkRow = (String, String, String, String, String, String, Vec<u8>, Option<String>, Ts, Option<Vec<u8>>);
 
 pub fn cloud_link(
-    (cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at): CloudLinkRow,
+    (
+        cloud_url,
+        token_hash,
+        public_url,
+        tenant,
+        issuer,
+        client_id,
+        client_secret,
+        dashboard_origin,
+        registered_at,
+        private_key,
+    ): CloudLinkRow,
 ) -> Result<CloudLink> {
     Ok(CloudLink {
         cloud_url,
@@ -509,5 +521,6 @@ pub fn cloud_link(
         client_secret,
         dashboard_origin,
         registered_at,
+        private_key,
     })
 }

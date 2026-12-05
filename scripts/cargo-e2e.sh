@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Drives the real cargo CLI against a fresh Gantry: publish two crates where one
 # depends on the other through the registry, build a project that uses them,
-# yank and unyank, and check that a read-only token cannot publish.
+# yank and unyank, refuse a deleted version's number, and check that a
+# read-only token cannot publish.
 # Needs jq and a built gantry binary (cargo build -p gantry-server).
 set -euo pipefail
 
@@ -141,6 +142,16 @@ step "cargo owner explains that owners are Gantry token grants"
 if cargo owner --registry acme --list gantry-e2e-base 2>"$work/owner.err"; then fail "owner --list succeeded"; fi
 cat "$work/owner.err"
 grep -q "token grants" "$work/owner.err" || fail "unexpected owner error"
+
+step "a deleted version's number cannot be published again"
+base_crate 0.1.3
+(cd "$work/base" && cargo publish --registry acme)
+api -X DELETE "localhost:$port/api/v1/orgs/acme/registries/crates/packages/gantry-e2e-base/versions/0.1.3"
+curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ga/nt/gantry-e2e-base" |
+  grep -q '"vers":"0.1.3"' && fail "the deleted 0.1.3 is still in the index"
+if (cd "$work/base" && cargo publish --registry acme 2>"$work/deleted.err"); then fail "a deleted version was published again"; fi
+cat "$work/deleted.err"
+grep -q "a deleted version cannot be published again" "$work/deleted.err" || fail "unexpected error for the deleted version"
 
 step "a read-only token cannot publish"
 base_crate 0.1.2

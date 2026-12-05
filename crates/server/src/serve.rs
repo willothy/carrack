@@ -4,57 +4,95 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use chrono::TimeDelta;
 use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
-    blob::BlobStore,
-    gc::{Collector, GcConfig},
+    blob::{BlobStore, Bucket},
+    encryption::EncryptionKey,
+    gc::Collector,
     model::{Org, new_id, validate_slug},
     outbound,
     service::GantryConfig,
+    session_keys::SessionKeyPolicy,
 };
 use gantry_server::{
     Settings,
     cloud::{CloudConfig, CloudMode},
 };
 
-use crate::{cli::ServeArgs, meta, storage};
+use crate::{
+    cli::ServeArgs,
+    meta,
+    settings::{self, Secrets},
+    storage,
+};
 
 /// How long a fenced server waits for in-flight requests before exiting.
 const FENCED_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
+/// What every command that works on the server's data opens.
+pub struct Opened {
+    pub secrets: Secrets,
+    pub metadata: meta::Metadata,
+    pub bucket: Bucket,
+    pub storage_location: String,
+    pub encryption_key: Option<EncryptionKey>,
+}
+
+/// Logs to stdout for the server, and to stderr for commands whose output
+/// is on stdout.
+pub fn init_logs(json: bool, stderr: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,tower_http=info,turso_core=warn".into());
     let logs = tracing_subscriber::fmt().with_env_filter(filter);
-    if args.log_json {
-        logs.json().init();
-    } else {
-        logs.init();
+    match (json, stderr) {
+        (true, true) => logs.json().with_writer(std::io::stderr).init(),
+        (true, false) => logs.json().init(),
+        (false, true) => logs.with_writer(std::io::stderr).init(),
+        (false, false) => logs.init(),
     }
+}
 
-    let gc = GcConfig { grace: args.gc_grace.0, upload_ttl: args.upload_ttl.0 };
-    if !args.gc_test_mode && (gc.grace < TimeDelta::hours(1) || gc.upload_ttl < TimeDelta::hours(1)) {
-        bail!("GANTRY_GC_GRACE and GANTRY_UPLOAD_TTL must be at least 1h unless GANTRY_GC_TEST_MODE is set");
-    }
+/// Checks the settings, then opens storage, metadata, and the keyring.
+pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
+    let mut secrets = settings::check(args)?;
     let storage_url = match &args.storage_url {
         Some(url) => url.clone(),
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
     let (bucket, storage_location) = storage::open(&storage_url)?;
-    let metadata = meta::open(&args, (&bucket, &storage_location)).await?;
+    let metadata = meta::open(args, &secrets, (&bucket, &storage_location)).await?;
+    let store = metadata.store.clone();
+    let encryption_key =
+        std::mem::take(&mut secrets.keyring).open(async |name: &str, init| Ok(store.secret(name, init).await?)).await?;
+    Ok(Opened { secrets, metadata, bucket, storage_location, encryption_key })
+}
+
+pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
+    init_logs(args.log_json, false);
+    let gc = settings::gc(&args)?;
+    let Opened { secrets, metadata, bucket, storage_location, encryption_key } = open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
-    if let Some(key) = &args.encryption_key {
+    if let Some(key) = &encryption_key {
         gantry = gantry.with_encryption_key(key.clone());
     }
     let gantry = Arc::new(gantry);
-    let cloud = cloud_mode(&args)?;
-    if let Some(token) = &args.bootstrap_token {
-        gantry.ensure_bootstrap_token(token).await?;
+    let cloud = cloud_mode(&args, &secrets)?;
+    if let Some(token) = &secrets.bootstrap_token {
+        let expires = args.bootstrap_token_expires.as_ref().map(|e| e.from(chrono::Utc::now()));
+        gantry.ensure_bootstrap_token_until(&token.get(), expires).await?;
+    } else if cloud.is_none()
+        && let Some(token) = gantry_server::setup::issue_if_needed(&gantry).await?
+    {
+        tracing::warn!(
+            setup_url = %args.public_url.join("setup")?,
+            setup_token = %token,
+            "no administrator exists yet: open the setup URL within an hour and enter the one-time setup token to \
+             create the first instance administrator token"
+        );
     }
     if let Some(slug) = &args.default_org {
         ensure_org(&gantry, slug).await?;
@@ -63,17 +101,18 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "gantry listening");
+    let policy = SessionKeyPolicy { rotation: args.session_key_rotation.0, ..Default::default() };
+    tokio::spawn(gantry.clone().rotate_session_keys_every(policy));
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {
         tracing::info!(interval = %args.gc_interval, grace = %args.gc_grace, "scheduled garbage collection");
         tokio::spawn(Arc::new(Collector::new(gantry.clone(), gc)).run_every(interval));
     }
-    if let (Some(cloud), Some(key)) = (&cloud, &args.encryption_key) {
+    if let (Some(cloud), Some(key)) = (&cloud, &encryption_key) {
         cloud.start(gantry.clone(), key.clone()).await?;
     }
-    let settings =
-        Settings { dashboard_origins: args.dashboard_origins, encryption_key: args.encryption_key, gc, cloud };
+    let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key, gc, cloud };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
     // with an error, for the orchestrator to restart (it then refuses to
@@ -121,30 +160,29 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Cloud mode from the GANTRY_CLOUD_* settings, refusing incomplete ones.
-fn cloud_mode(args: &ServeArgs) -> anyhow::Result<Option<Arc<CloudMode>>> {
-    let Some(url) = args.cloud_url.clone() else {
-        if args.cloud_registration_token.is_some() || args.cloud_primary {
-            bail!("GANTRY_CLOUD_REGISTRATION_TOKEN and GANTRY_CLOUD_PRIMARY need GANTRY_CLOUD_URL");
-        }
-        return Ok(None);
+/// Cloud mode from the GANTRY_CLOUD_* settings, which `settings::check`
+/// has checked.
+fn cloud_mode(args: &ServeArgs, secrets: &Secrets) -> anyhow::Result<Option<Arc<CloudMode>>> {
+    let Some(url) = args.cloud_url.clone() else { return Ok(None) };
+    let primary = match (&args.cloud_client_id, &secrets.cloud_client_secret) {
+        (Some(id), Some(secret)) if args.cloud_primary => Some((id.clone(), secret.get().to_string())),
+        _ => None,
     };
-    let primary = match (args.cloud_primary, &args.cloud_client_id, &args.cloud_client_secret) {
-        (true, Some(id), Some(secret)) => Some((id.clone(), secret.clone())),
-        (true, _, _) => bail!("GANTRY_CLOUD_PRIMARY needs GANTRY_CLOUD_CLIENT_ID and GANTRY_CLOUD_CLIENT_SECRET"),
-        (false, _, _) => None,
-    };
-    match (&primary, &args.cloud_registration_token) {
-        (Some(_), Some(_)) => bail!("set GANTRY_CLOUD_PRIMARY or GANTRY_CLOUD_REGISTRATION_TOKEN, not both"),
-        (None, None) => bail!("GANTRY_CLOUD_URL needs GANTRY_CLOUD_REGISTRATION_TOKEN (or GANTRY_CLOUD_PRIMARY)"),
-        (None, Some(_)) if args.encryption_key.is_none() => {
-            bail!("GANTRY_CLOUD_REGISTRATION_TOKEN needs GANTRY_ENCRYPTION_KEY to store the cloud credentials")
-        }
-        _ => {}
-    }
     tracing::info!(cloud = %url, primary = primary.is_some(), "signing in through Gantry Cloud");
-    let config = CloudConfig { url, registration_token: args.cloud_registration_token.clone(), primary };
-    Ok(Some(Arc::new(CloudMode::new(config))))
+    let registration_token = secrets.cloud_registration_token.as_ref().map(|t| t.get().to_string());
+    let cloud = Arc::new(CloudMode::new(CloudConfig { url, registration_token, primary }));
+    if let Some(secret) = &secrets.cloud_client_secret
+        && args.cloud_primary
+    {
+        let weak = Arc::downgrade(&cloud);
+        secret.on_change(move |secret| {
+            if let Some(cloud) = weak.upgrade() {
+                cloud.set_client_secret(secret);
+                tracing::info!("signing in to Gantry Cloud with the reloaded client secret");
+            }
+        });
+    }
+    Ok(Some(cloud))
 }
 
 async fn ensure_org(gantry: &Gantry, slug: &str) -> anyhow::Result<()> {

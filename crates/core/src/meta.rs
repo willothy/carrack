@@ -10,13 +10,16 @@ use serde_json::Value;
 use crate::{
     Digest, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord},
-    auth::Token,
+    auth::{SessionKey, Token},
+    encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
         TeamSource, TrustPolicy, User, UserIdentity,
     },
-    model::{BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob},
+    model::{
+        BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
+    },
     search::PackageCursor,
     upstream::UpstreamEntry,
 };
@@ -83,12 +86,23 @@ pub trait MetaStore: Send + Sync + 'static {
     /// digest under the same version is a conflict. Creating a version also
     /// fails with `Error::Conflict` when its digest or a ref names a blob that
     /// garbage collection has claimed, or a `manifest` ref names no version of
-    /// the package.
+    /// the package, or its version number has a tombstone.
     async fn publish(&self, publish: &Publish, audit: &AuditRecord) -> Result<Published>;
     async fn version(&self, package_id: &str, version: &str) -> Result<Option<Version>>;
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
+    /// Deletes a version. In a hosted npm or cargo registry, whose version
+    /// numbers may never be reused, it also records a tombstone for the number
+    /// in the same transaction, as `delete_package` does for each of its
+    /// versions and `delete_version_if_unreferenced` for the version it
+    /// deletes; `publish` then refuses the number. OCI registries (versions
+    /// are digests) and pull-through caches keep none.
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()>;
+    /// The tombstones of a package name in a registry, ordered by version: the
+    /// numbers of its deleted versions, for hosted npm and cargo registries
+    /// (see `delete_version`). They outlive the package; deleting the registry
+    /// deletes them.
+    async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>>;
     /// Replaces a version's format metadata, for changes a format allows after
     /// publishing such as an npm deprecation message. Content stays immutable.
     async fn set_version_metadata(&self, version_id: &str, metadata: &Value, audit: &AuditRecord) -> Result<()>;
@@ -296,4 +310,20 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn cloud_link(&self) -> Result<Option<CloudLink>>;
     /// Creates or replaces the registration.
     async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()>;
+
+    /// Every value sealed with the encryption keyring (SSO client secrets,
+    /// upstream passwords, the cloud link's secret and key), in any order.
+    async fn sealed_secrets(&self) -> Result<Vec<SealedSecret>>;
+    /// Replaces a sealed value with `value` if it still is `secret.value`,
+    /// recording `audit`; returns whether it did. A value changed meanwhile
+    /// (an administrator saved a new one) is left alone.
+    async fn reseal_secret(&self, secret: &SealedSecret, value: &[u8], audit: &AuditRecord) -> Result<bool>;
+
+    /// The keys that sign protocol sessions, in any order.
+    async fn session_keys(&self) -> Result<Vec<SessionKey>>;
+    /// In one transaction: keys still signing (no `verify_until`) get
+    /// `previous_until`, keys whose `verify_until` has passed are deleted,
+    /// and `key` is added, recording `audit`.
+    async fn add_session_key(&self, key: &SessionKey, previous_until: DateTime<Utc>, audit: &AuditRecord)
+    -> Result<()>;
 }

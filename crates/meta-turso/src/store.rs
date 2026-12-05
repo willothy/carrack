@@ -13,14 +13,18 @@ use chrono::{DateTime, TimeDelta, Utc};
 use gantry_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
-    auth::Token,
+    auth::{SessionKey, Token},
+    encryption::{SealedKind, SealedSecret},
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
         TeamSource, TrustPolicy, User, UserIdentity,
     },
     meta::MetaStore,
-    model::{BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, new_id},
+    model::{
+        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
+        VersionTombstone, new_id,
+    },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     upstream::UpstreamEntry,
 };
@@ -45,16 +49,23 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (4, include_str!("../migrations/0004_search.sql")),
     (5, include_str!("../migrations/0005_upstreams.sql")),
     (6, include_str!("../migrations/0006_cloud.sql")),
+    (7, include_str!("../migrations/0007_tombstones.sql")),
+    (8, include_str!("../migrations/0008_keys.sql")),
 ];
 const READERS: usize = 4;
 
 /// Where a synced store pushes its writes: a Turso Cloud database (or a
 /// \`tursodb --sync-server\`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TursoSync {
     pub url: String,
-    pub auth_token: Option<String>,
+    /// Asked for the token before every sync request, so a rotated token
+    /// takes effect at the next one.
+    pub auth_token: Option<AuthToken>,
 }
+
+/// Produces the current Turso auth token.
+pub type AuthToken = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct TursoMeta {
     /// Held so the database outlives its connections; `None` when synced.
@@ -186,6 +197,30 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
         conn.execute(&sql, params).await.map_err(db_err)?;
     }
     Ok(package)
+}
+
+/// Records a tombstone for each version `filter` selects (over versions `v`
+/// and packages `p`, with one parameter) that is in a hosted npm or cargo
+/// registry: those formats never let a deleted version number be published
+/// again. OCI versions are digests, and pull-through caches follow their
+/// upstream.
+async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
+         JOIN registries r ON r.id = p.registry_id \
+         WHERE {filter} AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL"
+    );
+    let at = Utc::now().timestamp_millis();
+    for row in query(conn, &sql, params![id]).await? {
+        conn.execute(
+            "INSERT INTO version_tombstones (registry_id, package_name, version, deleted_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT DO NOTHING",
+            params![rows::text(&row, 0)?, rows::text(&row, 1)?, rows::text(&row, 2)?, at],
+        )
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Result<Option<Version>> {
@@ -367,8 +402,8 @@ impl TursoMeta {
             .with_remote_url(sync.url.clone())
             .with_client_name("gantry")
             .bootstrap_if_empty(true);
-        if let Some(token) = &sync.auth_token {
-            builder = builder.with_auth_token(token.clone());
+        if let Some(token) = sync.auth_token.clone() {
+            builder = builder.with_auth_token_fn(move || std::future::ready(Ok(token())));
         }
         let db = builder.build().await.map_err(sync_err)?;
         // Push what a crash left unpushed, then take anything the remote has
@@ -684,8 +719,12 @@ impl MetaStore for TursoMeta {
     }
 
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited("DELETE FROM packages WHERE id = ?", params![package_id], audit).await?;
-        Ok(())
+        let tx = self.begin().await?;
+        bury(&tx, "p.id = ?", package_id).await?;
+        if tx.execute("DELETE FROM packages WHERE id = ?", params![package_id]).await.map_err(db_err)? > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await
     }
 
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
@@ -746,6 +785,18 @@ impl MetaStore for TursoMeta {
                 )));
             }
             None => {
+                let tombstone = query(
+                    &tx,
+                    "SELECT 1 FROM version_tombstones WHERE registry_id = ? AND package_name = ? AND version = ?",
+                    params![publish.registry_id.clone(), publish.package_name.clone(), publish.version.clone()],
+                )
+                .await?;
+                if !tombstone.is_empty() {
+                    return Err(Error::conflict(format!(
+                        "{}@{} was deleted, and its version number cannot be published again",
+                        publish.package_name, publish.version
+                    )));
+                }
                 let digests: Vec<String> = publish
                     .digest
                     .iter()
@@ -835,8 +886,22 @@ impl MetaStore for TursoMeta {
     }
 
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited("DELETE FROM versions WHERE id = ?", params![version_id], audit).await?;
-        Ok(())
+        let tx = self.begin().await?;
+        bury(&tx, "v.id = ?", version_id).await?;
+        if tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)? > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await
+    }
+
+    async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>> {
+        self.read_all(
+            "SELECT version, deleted_at FROM version_tombstones WHERE registry_id = ? AND package_name = ? \
+             ORDER BY version",
+            params![registry_id, package_name],
+            |row| Ok(VersionTombstone { version: rows::text(row, 0)?, deleted_at: rows::ts(row, 1)? }),
+        )
+        .await
     }
 
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()> {
@@ -1619,6 +1684,7 @@ impl MetaStore for TursoMeta {
         if !tagged.is_empty() || !referenced.is_empty() {
             return Ok(false);
         }
+        bury(&tx, "v.id = ?", version_id).await?;
         tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)?;
         insert_audit(&tx, audit).await?;
         tx.commit().await?;
@@ -1881,7 +1947,7 @@ impl MetaStore for TursoMeta {
     async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()> {
         self.audited(
             &format!(
-                "INSERT OR REPLACE INTO cloud_link (id, {}) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO cloud_link (id, {}) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows::CLOUD_LINK_COLS
             ),
             params![
@@ -1894,11 +1960,106 @@ impl MetaStore for TursoMeta {
                 link.client_secret.clone(),
                 link.dashboard_origin.clone(),
                 link.registered_at.timestamp_millis(),
+                link.private_key.clone(),
             ],
             audit,
         )
         .await?;
         Ok(())
+    }
+
+    async fn sealed_secrets(&self) -> Result<Vec<SealedSecret>> {
+        let mut secrets = self
+            .read_all("SELECT org_id, client_secret FROM sso_connections ORDER BY org_id", vec![], |row| {
+                Ok(SealedSecret {
+                    kind: SealedKind::SsoClientSecret,
+                    id: rows::text(row, 0)?,
+                    org_id: Some(rows::text(row, 0)?),
+                    value: rows::blob(row, 1)?,
+                })
+            })
+            .await?;
+        secrets.extend(
+            self.read_all(
+                "SELECT id, org_id, upstream_password FROM registries WHERE upstream_password IS NOT NULL ORDER BY id",
+                vec![],
+                |row| {
+                    Ok(SealedSecret {
+                        kind: SealedKind::UpstreamPassword,
+                        id: rows::text(row, 0)?,
+                        org_id: Some(rows::text(row, 1)?),
+                        value: rows::blob(row, 2)?,
+                    })
+                },
+            )
+            .await?,
+        );
+        if let Some(link) = self.cloud_link().await? {
+            secrets.extend(link.sealed_secrets());
+        }
+        Ok(secrets)
+    }
+
+    async fn reseal_secret(&self, secret: &SealedSecret, value: &[u8], audit: &AuditRecord) -> Result<bool> {
+        let sql = match secret.kind {
+            SealedKind::SsoClientSecret => {
+                "UPDATE sso_connections SET client_secret = ? WHERE org_id = ? AND client_secret = ?"
+            }
+            SealedKind::UpstreamPassword => {
+                "UPDATE registries SET upstream_password = ? WHERE id = ? AND upstream_password = ?"
+            }
+            SealedKind::CloudClientSecret => {
+                "UPDATE cloud_link SET client_secret = ? WHERE 'cloud_link' = ? AND client_secret = ?"
+            }
+            SealedKind::CloudPrivateKey => {
+                "UPDATE cloud_link SET private_key = ? WHERE 'cloud_link' = ? AND private_key = ?"
+            }
+        };
+        let changed =
+            self.audited(sql, params![value.to_vec(), secret.id.clone(), secret.value.clone()], audit).await?;
+        Ok(changed > 0)
+    }
+
+    async fn session_keys(&self) -> Result<Vec<SessionKey>> {
+        self.read_all("SELECT id, secret, created_at, verify_until FROM session_keys", vec![], |row| {
+            Ok(SessionKey {
+                id: rows::text(row, 0)?,
+                secret: rows::blob(row, 1)?,
+                created_at: rows::ts(row, 2)?,
+                verify_until: rows::opt_ts(row, 3)?,
+            })
+        })
+        .await
+    }
+
+    async fn add_session_key(
+        &self,
+        key: &SessionKey,
+        previous_until: DateTime<Utc>,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let tx = self.begin().await?;
+        let now = Utc::now().timestamp_millis();
+        tx.execute("DELETE FROM session_keys WHERE verify_until < ?", params![now]).await.map_err(db_err)?;
+        tx.execute(
+            "UPDATE session_keys SET verify_until = ? WHERE verify_until IS NULL",
+            params![previous_until.timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO session_keys (id, secret, created_at, verify_until) VALUES (?, ?, ?, ?)",
+            params![
+                key.id.clone(),
+                key.secret.clone(),
+                key.created_at.timestamp_millis(),
+                key.verify_until.map(|at| at.timestamp_millis())
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
     }
 
     async fn release_lease(&self, name: &str, holder: &str) -> Result<()> {

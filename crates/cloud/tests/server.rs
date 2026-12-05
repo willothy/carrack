@@ -11,16 +11,17 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use gantry_core::{
     Gantry,
     blob::{BlobStore, Bucket},
-    encryption::EncryptionKey,
+    encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey},
     service::GantryConfig,
 };
 use gantry_server::{
     Settings,
-    cloud::{CloudConfig, CloudMode},
+    cloud::{ASSERTION_TYPE, ClientKey, CloudConfig, CloudMode, Credentials},
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
+use sqlx::Connection;
 use support::{Browser, Options, PRIMARY_CLIENT, PRIMARY_SECRET, TestCloud, query};
 
 const DASHBOARD: &str = "http://dash.test";
@@ -347,9 +348,11 @@ async fn registrations_persist_and_allow_the_tenant_dashboard() {
     let Some(cloud) = support::cloud(Options::default()).await else { return };
     let (server, mode) = linked(&cloud).await;
     let link = server.gantry.meta.cloud_link().await.unwrap().unwrap();
-    let secret = mode.client().unwrap().client_secret;
-    assert_ne!(link.client_secret, secret.as_bytes());
-    assert_eq!(server.key.decrypt("cloud-link", &link.client_secret).unwrap(), secret.as_bytes());
+    let Credentials::Key(client_key) = mode.client().unwrap().credentials else { panic!("a key, not a secret") };
+    assert!(link.client_secret.is_empty(), "no shared secret");
+    let sealed = link.private_key.unwrap();
+    assert!(!sealed.windows(client_key.der().len()).any(|w| w == client_key.der()), "the key is stored sealed");
+    assert_eq!(server.key.decrypt(CLOUD_KEY_CONTEXT, &sealed).unwrap(), client_key.der());
 
     // A restarted server with the same token uses what it stored: the token
     // is spent, so registering again would fail.
@@ -375,4 +378,138 @@ async fn registrations_persist_and_allow_the_tenant_dashboard() {
         .await
         .unwrap();
     assert_eq!(preflight.headers()["access-control-allow-origin"], "https://acme.gantry.test");
+}
+
+/// Posts to the token endpoint with a client assertion and a code that does
+/// not exist: `invalid_grant` means the client authenticated.
+async fn redeem_with(cloud: &TestCloud, assertion: &str) -> (StatusCode, String) {
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", "no-such-code"),
+        ("redirect_uri", "http://x/auth/callback"),
+        ("client_assertion_type", ASSERTION_TYPE),
+        ("client_assertion", assertion),
+    ];
+    let response = cloud.http.post(format!("{}/oauth/token", cloud.url)).form(&form).send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    (status, body["error"].as_str().unwrap_or_default().to_owned())
+}
+
+fn signed(key: &ClientKey, claims: Value) -> String {
+    let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+    header.kid = Some(key.kid().to_owned());
+    jsonwebtoken::encode(&header, &claims, &jsonwebtoken::EncodingKey::from_ec_der(key.der())).unwrap()
+}
+
+/// A linked server holds no secret: it signs client assertions with its own
+/// key, each accepted once and only when short-lived and addressed to the
+/// cloud, and it can roll to a new key.
+#[tokio::test]
+async fn servers_authenticate_with_single_use_assertions_and_roll_keys() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let client = mode.client().unwrap();
+    let Credentials::Key(key) = &client.credentials else { panic!("a key") };
+    let token_endpoint = format!("{}/oauth/token", cloud.url.trim_end_matches('/'));
+
+    let assertion = key.assertion(&client.client_id, &token_endpoint).unwrap();
+    assert_eq!(redeem_with(&cloud, &assertion).await, (StatusCode::BAD_REQUEST, "invalid_grant".into()));
+    assert_eq!(redeem_with(&cloud, &assertion).await, (StatusCode::UNAUTHORIZED, "invalid_client".into()), "a replay");
+
+    let now = chrono::Utc::now().timestamp();
+    let claims = |aud: &str, exp: i64, jti: &str| json!({ "iss": client.client_id, "sub": client.client_id, "aud": aud, "iat": now, "exp": exp, "jti": jti });
+    let refused = (StatusCode::UNAUTHORIZED, "invalid_client".to_owned());
+    assert_eq!(redeem_with(&cloud, &signed(key, claims(&token_endpoint, now + 600, "long"))).await, refused);
+    assert_eq!(redeem_with(&cloud, &signed(key, claims("https://elsewhere", now + 60, "aud"))).await, refused);
+    assert_eq!(redeem_with(&cloud, &signed(key, claims(&token_endpoint, now - 120, "old"))).await, refused);
+    let stranger = ClientKey::generate().unwrap();
+    assert_eq!(redeem_with(&cloud, &signed(&stranger, claims(&token_endpoint, now + 60, "other"))).await, refused);
+    // The issuer works as the audience too.
+    let issuer = cloud.url.trim_end_matches('/').to_owned();
+    assert_eq!(redeem_with(&cloud, &signed(key, claims(&issuer, now + 60, "iss"))).await.1, "invalid_grant");
+    // No secret to guess.
+    let response = cloud
+        .http
+        .post(format!("{}/oauth/token", cloud.url))
+        .basic_auth(&client.client_id, Some("guess"))
+        .form(&[("grant_type", "authorization_code"), ("code", "x")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    mode.roll_key(&server.gantry, &server.key).await.unwrap();
+    let Credentials::Key(rolled) = mode.client().unwrap().credentials else { panic!("a key") };
+    assert_ne!(rolled.kid(), key.kid());
+    let stored = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    assert_eq!(server.key.decrypt(CLOUD_KEY_CONTEXT, &stored.private_key.unwrap()).unwrap(), rolled.der());
+    let old = key.assertion(&client.client_id, &token_endpoint).unwrap();
+    assert_eq!(redeem_with(&cloud, &old).await, refused, "the old key is gone");
+    let new = rolled.assertion(&client.client_id, &token_endpoint).unwrap();
+    assert_eq!(redeem_with(&cloud, &new).await.1, "invalid_grant");
+
+    // Signing in still works with the rolled key.
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "ada@acme.test").await;
+    server.session(&mut browser, "/auth/login").await;
+}
+
+/// A server registered with a client secret before keys keeps signing in
+/// with it until it rolls to a key on its next start, which retires the
+/// secret.
+#[tokio::test]
+async fn secret_registrations_roll_to_a_key() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let client = mode.client().unwrap();
+    // Make the registration what an older server and cloud stored.
+    let secret = "legacy-client-secret";
+    let mut db = sqlx::PgConnection::connect(&cloud.db_url()).await.unwrap();
+    sqlx::query("UPDATE oauth_clients SET secret_hash = $1, jwks = NULL WHERE id = $2")
+        .bind(gantry_core::auth::hash_secret(secret))
+        .bind(&client.client_id)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let mut link = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    link.client_secret = server.key.encrypt(CLOUD_SECRET_CONTEXT, secret.as_bytes()).unwrap();
+    link.private_key = None;
+    let record = gantry_core::audit::AuditRecord {
+        org_id: None,
+        actor: gantry_core::audit::Actor::system(),
+        action: "cloud.register".into(),
+        target: "acme".into(),
+        details: json!({}),
+        ip: None,
+        user_agent: None,
+    };
+    server.gantry.meta.put_cloud_link(&link, &record).await.unwrap();
+    let basic = || {
+        cloud
+            .http
+            .post(format!("{}/oauth/token", cloud.url))
+            .basic_auth(&client.client_id, Some(secret))
+            .form(&[("grant_type", "authorization_code"), ("code", "x"), ("redirect_uri", "y")])
+            .send()
+    };
+    assert_eq!(basic().await.unwrap().status(), StatusCode::BAD_REQUEST, "the secret authenticates");
+
+    let restarted = Arc::new(CloudMode::new(mode.config.clone()));
+    restarted.start(server.gantry.clone(), key()).await.unwrap();
+    let mut rolled = None;
+    for _ in 0..100 {
+        if let Some(Credentials::Key(key)) = restarted.client().map(|c| c.credentials) {
+            rolled = Some(key);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let rolled = rolled.expect("the server rolled to a key");
+    assert_eq!(basic().await.unwrap().status(), StatusCode::UNAUTHORIZED, "the secret is retired");
+    let stored = server.gantry.meta.cloud_link().await.unwrap().unwrap();
+    assert!(stored.client_secret.is_empty() && stored.private_key.is_some());
+    let token_endpoint = format!("{}/oauth/token", cloud.url.trim_end_matches('/'));
+    let assertion = rolled.assertion(&client.client_id, &token_endpoint).unwrap();
+    assert_eq!(redeem_with(&cloud, &assertion).await.1, "invalid_grant");
 }

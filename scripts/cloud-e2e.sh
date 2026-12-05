@@ -99,11 +99,13 @@ capi GET /me | jq -c '{email: .user.email, tenants}'
 step "create the tenant acme and start the linked server at $linked"
 registration=$(capi POST /tenants '{"slug":"acme","display_name":"Acme"}' | jq -r .registration_token)
 linked_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/linked" GANTRY_LISTEN="127.0.0.1:$linked_port" GANTRY_PUBLIC_URL="$linked" \
-  GANTRY_BOOTSTRAP_TOKEN="$linked_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" \
-  GANTRY_CLOUD_REGISTRATION_TOKEN="$registration" "$gantry" >"$work/linked.log" 2>&1 &
-pids+=($!)
+linked_key=$(openssl rand -base64 32)
+linked_env=(GANTRY_DATA_DIR="$work/linked" GANTRY_LISTEN="127.0.0.1:$linked_port" GANTRY_PUBLIC_URL="$linked"
+  GANTRY_ENCRYPTION_KEY="$linked_key" GANTRY_CLOUD_URL="$cloud" GANTRY_CLOUD_REGISTRATION_TOKEN="$registration")
+env "${linked_env[@]}" GANTRY_BOOTSTRAP_TOKEN="$linked_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
+  "$gantry" >"$work/linked.log" 2>&1 &
+linked_pid=$!
+pids+=($linked_pid)
 wait_for "$linked/healthz"
 for _ in $(seq 100); do [[ $(curl -sf "$linked/auth/sso" | jq -r .enabled) == true ]] && break; sleep 0.2; done
 [[ $(curl -sf "$linked/auth/sso" | jq -r .enabled) == true ]] || fail "the linked server did not register"
@@ -173,6 +175,25 @@ test "$(api "$linked" "$eve" GET /orgs | jq length)" = 0 || fail "eve sees orgs"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$linked/npm/acme/js/cloud-hello" -H "Authorization: Bearer $eve")
 [[ $code == 403 || $code == 404 ]] || fail "eve read the package ($code)"
 echo "eve's read: $code"
+
+step "the linked server holds a key, not a secret: its assertions work once"
+# Stop it: the embedded database has one user at a time.
+kill "$linked_pid" && wait "$linked_pid" 2>/dev/null || true
+assertion=$(env "${linked_env[@]}" "$gantry" cloud client-assertion 2>>"$work/assertion.log") || fail "client-assertion"
+redeem() {
+  curl -s -o "$work/redeem.json" -w '%{http_code}' "$cloud/oauth/token" -d grant_type=authorization_code \
+    -d code=no-such-code -d redirect_uri="$linked/auth/callback" \
+    --data-urlencode client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+    --data-urlencode "client_assertion=$assertion"
+}
+# invalid_grant: the client authenticated, and the code is bogus.
+test "$(redeem)" = 400 && jq -e '.error == "invalid_grant"' "$work/redeem.json" >/dev/null || fail "assertion: $(cat "$work/redeem.json")"
+test "$(redeem)" = 401 && jq -e '.error == "invalid_client"' "$work/redeem.json" >/dev/null || fail "replay: $(cat "$work/redeem.json")"
+echo "replayed assertion: $(jq -r .error_description "$work/redeem.json")"
+env "${linked_env[@]}" GANTRY_BOOTSTRAP_TOKEN="$linked_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
+  "$gantry" >>"$work/linked.log" 2>&1 &
+pids+=($!)
+wait_for "$linked/healthz"
 
 step "audit"
 api "$linked" "$linked_admin" GET '/orgs/acme/audit?limit=50' | jq -r 'reverse | .[] | "\(.action) \(.actor.kind) \(.actor.name // "")"'

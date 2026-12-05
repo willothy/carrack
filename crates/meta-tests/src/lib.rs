@@ -14,6 +14,7 @@ pub mod faulty;
 pub mod fixtures;
 mod gc;
 mod identity;
+mod keys;
 mod orgs;
 mod packages;
 mod search;
@@ -23,7 +24,7 @@ mod tokens;
 mod upstream;
 
 pub use self::{
-    audit::*, cloud::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
+    audit::*, cloud::*, gc::*, identity::*, keys::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
 };
 
 /// Expands to one test per case. `$open` names an async function returning
@@ -42,6 +43,8 @@ macro_rules! suite {
             publish_tags_and_cascades,
             tags_and_packages_list_in_byte_order,
             deleting_a_package_cascades,
+            deleted_versions_leave_tombstones,
+            retention_deletes_leave_tombstones,
             folded_package_names,
             referrers_and_blobs,
             version_metadata_updates,
@@ -83,6 +86,8 @@ macro_rules! suite {
             org_domains_replace,
             cloud_link_replaces,
             orgs_are_created_with_their_admin,
+            sealed_secrets_reseal_once,
+            session_keys_rotate,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {

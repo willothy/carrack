@@ -12,6 +12,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 gantry-cargo = { path = "crates/cargo" }
 gantry-cloud = { path = "crates/cloud" }
+gantry-config = { path = "crates/config" }
 gantry-core = { path = "crates/core" }
 gantry-meta-postgres = { path = "crates/meta-postgres" }
 gantry-meta-tests = { path = "crates/meta-tests" }
@@ -29,16 +30,18 @@ axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
 futures = "0.3"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hex = "0.4"
 hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
 hmac = "0.12"
+http = "1"
 ipnet = { version = "2", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 object_store = { version = "0.13", features = ["aws", "gcp", "azure", "fs"] }
+p256 = { version = "0.14", features = ["pkcs8"] }
 percent-encoding = "2"
 rand = "0.9"
 rand_core = "0.10"
@@ -55,6 +58,7 @@ subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+toml = "0.8"
 tower-http = { version = "0.6", features = ["trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

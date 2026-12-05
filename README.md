@@ -21,17 +21,20 @@ Releases publish multi-arch (amd64 and arm64) distroless images, `ghcr.io/willot
 a Helm chart, and Fly.io and Vercel configs, with which metadata backends allow more than one replica.
 
 ```sh
-# An instance administrator token; keep it secret.
-export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm ghcr.io/willothy/gantry token generate)
-
 docker run -p 8080:8080 -v gantry-data:/data \
-  -e GANTRY_BOOTSTRAP_TOKEN \
   -e GANTRY_DEFAULT_ORG=acme \
   -e GANTRY_PUBLIC_URL=https://registry.example.com \
   -e GANTRY_STORAGE_URL=s3://my-bucket/gantry \
   -e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
   ghcr.io/willothy/gantry
 ```
+
+On its first start an empty server logs a setup URL and a one-time setup token, valid for an hour. Open
+`https://registry.example.com/setup`, enter the token, and keep the instance administrator token it shows
+(`export GANTRY_TOKEN=gty_…`, as the examples below use it). For automation, set
+`GANTRY_BOOTSTRAP_TOKEN` to a token from `gantry token generate` instead (and `GANTRY_BOOTSTRAP_TOKEN_EXPIRES=24h`),
+then revoke it once setup is done. On AWS, GCP, Azure, or Fly, leave out the access keys and use the platform's
+workload identity ([docs/secrets.md](docs/secrets.md#keyless-bucket-access)).
 
 To build the image yourself, `docker build -t gantry .` (see [docs/releasing.md](docs/releasing.md#how-it-builds)
 for multi-arch builds and the binaries).
@@ -40,11 +43,11 @@ Create a registry and a scoped token, then push:
 
 ```sh
 curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"slug": "containers", "format": "oci"}'
 
 curl -X POST https://registry.example.com/api/v1/orgs/acme/tokens \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"name": "ci", "grants": [{"registries": "containers", "packages": "team-*", "actions": ["read", "write"]}]}'
 
 docker login registry.example.com -u ci   # password: the token's secret
@@ -61,7 +64,11 @@ registry=https://registry.example.com/npm/acme/js/
 ```
 
 To send only one scope to Gantry, use `@acme:registry=https://registry.example.com/npm/acme/js/` instead of
-`registry=`. Then `npm publish`, `npm install`, `npm dist-tag`, `npm deprecate`, and `npm unpublish` work as usual.
+`registry=`. Then `npm publish`, `npm install`, `npm view`, `npm search`, `npm audit`, `npm dist-tag`,
+`npm deprecate`, and `npm unpublish` work as usual. As on npmjs, an unpublished version number cannot be published
+again (nor can a cargo version deleted through the API or by retention), and an edit made against a stale `_rev` (two people deprecating at once) is refused with 409. A hosted
+registry has no advisory database, so `npm audit` reports nothing; a pull-through cache of npmjs passes audits to
+npmjs. Who may publish comes from Gantry grants, so `npm owner`, `npm access`, and `npm star` explain that instead.
 
 ### Cargo
 
@@ -93,7 +100,7 @@ traffic through Gantry with one cache per upstream:
 
 ```sh
 api() { curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d "$1"; }
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' -d "$1"; }
 api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.docker.io",
       "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
@@ -119,7 +126,7 @@ Tags, packuments, and index files are revalidated with the upstream once they ar
 `integrity`, or `cksum`, and kept. Responses say how they were served in `x-gantry-cache`: `hit`, `miss`,
 `revalidated`, or `stale` (the upstream could not be reached). Cached content is ordinary versions, so the
 dashboard lists it, each newly cached version is audited (`version.cache`, actor `system`), and retention
-policies prune it. Upstream passwords need `GANTRY_ENCRYPTION_KEY` and are never returned. Publishing to a cache is
+policies prune it. Upstream passwords need an encryption key (`GANTRY_ENCRYPTION_KEYS` or `GANTRY_KMS_KEY`) and are never returned. Publishing to a cache is
 refused.
 
 Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry refuses loopback, private, link-local
@@ -128,19 +135,20 @@ proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10
 
 ### SSO, teams, and trusted publishing
 
-Set `GANTRY_ENCRYPTION_KEY` (`openssl rand -base64 32`) and `GANTRY_DASHBOARD_ORIGINS`, register
+Set an encryption key (`GANTRY_ENCRYPTION_KEYS=k1=$(openssl rand -base64 32)`, or `GANTRY_KMS_KEY`) and
+`GANTRY_DASHBOARD_ORIGINS`, register
 `https://registry.example.com/auth/callback` as a redirect URI at your IdP, then connect the org:
 
 ```sh
 curl -X PUT https://registry.example.com/api/v1/orgs/acme/sso \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"issuer": "https://login.example.com", "client_id": "gantry", "client_secret": "…",
        "scopes": ["openid", "email", "profile", "groups"], "groups_claim": "groups",
        "allowed_domains": ["example.com"], "default_role": "member"}'
 
 # Members of the IdP group "platform" get these grants at every sign-in.
 curl -X POST https://registry.example.com/api/v1/orgs/acme/teams \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"slug": "platform", "idp_group": "platform",
        "grants": [{"registries": "containers", "actions": ["read", "write"]}]}'
 ```
@@ -151,7 +159,7 @@ exchange the job's OIDC token instead of storing a secret:
 
 ```sh
 curl -X POST https://registry.example.com/api/v1/orgs/acme/trust-policies \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"name": "release", "issuer": "https://token.actions.githubusercontent.com",
        "audience": "https://registry.example.com",
        "claims": {"repository_id": "123456789", "ref": "refs/heads/main"},
@@ -171,13 +179,14 @@ dashboard's Self-host area, or `POST /v1/tenants`), then start the server with i
 
 ```sh
 docker run -p 8080:8080 -v gantry:/data \
-  -e GANTRY_PUBLIC_URL=https://registry.acme.com -e GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  -e GANTRY_PUBLIC_URL=https://registry.acme.com -e GANTRY_ENCRYPTION_KEYS="k1=$(openssl rand -base64 32)" \
   -e GANTRY_CLOUD_URL=https://cloud.gantry.dev -e GANTRY_CLOUD_REGISTRATION_TOKEN=gtr_… gantry
 ```
 
-On startup the server registers its public URL (the cloud calls it back to check it answers there, so the URL
-must be reachable from the cloud), keeps the OIDC client it receives encrypted, and retries with backoff until the
-cloud accepts. Then:
+On startup the server registers its public URL and a public key it just made (the cloud calls it back to check it
+answers there, so the URL must be reachable from the cloud), keeps the private key encrypted, and retries with
+backoff until the cloud accepts. No secret is shared: the server proves itself with short-lived signed assertions
+(`private_key_jwt`). Then:
 
 - Signing in creates the user but grants nothing. People get in through invitations
   (`POST /api/v1/orgs/acme/invitations {"email", "role", "teams"}`, accepted by the invitee) or an org's auto-join
@@ -201,20 +210,20 @@ policies decide which versions to delete, per registry:
 # Keep the 10 newest versions of each package, and delete untagged OCI manifests after a week.
 # Tags and dist-tags are always kept, along with what they need (index manifests, signatures).
 curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/retention \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
   -d '{"keep_latest": 10, "untagged_max_age": "7d", "packages": "team-*"}'
 
 # What would it delete now?
 curl -X POST 'https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/run?dry_run=true' \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
+  -H "Authorization: Bearer $GANTRY_TOKEN"
 
 # What would a policy delete, before saving it? Reads only: no run, no lease, no audit event.
 curl -X POST https://registry.example.com/api/v1/orgs/acme/registries/containers/retention/preview \
-  -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN" -H 'content-type: application/json' -d '{"keep_latest": 3}'
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' -d '{"keep_latest": 3}'
 
 # Run retention and the sweep now (instance administrators), and see past runs.
-curl -X POST https://registry.example.com/api/v1/gc -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
-curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANTRY_BOOTSTRAP_TOKEN"
+curl -X POST https://registry.example.com/api/v1/gc -H "Authorization: Bearer $GANTRY_TOKEN"
+curl https://registry.example.com/api/v1/gc/runs -H "Authorization: Bearer $GANTRY_TOKEN"
 ```
 
 Policy fields: `keep_latest` (newest N per package), `max_age` (keep versions younger than this), and for OCI
@@ -240,53 +249,16 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
 
 ## Configuration
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `GANTRY_LISTEN` | `0.0.0.0:8080` | Listen address |
-| `GANTRY_PUBLIC_URL` | `http://localhost:8080` | URL clients use; appears in auth challenges |
-| `GANTRY_DATA_DIR` | `./data` (`/data` in the image) | Local metadata database; keep it on a persistent volume unless logged, synced, or on Postgres |
-| `GANTRY_DATABASE_URL` | | `postgres://user:pass@host/db`: metadata in Postgres, shared by any number of replicas |
-| `GANTRY_DATABASE_MAX_CONNECTIONS` | `16` | Postgres connections per replica |
-| `GANTRY_TURSO_DATABASE_URL` | `TURSO_DATABASE_URL` | Sync the embedded database to this Turso Cloud database; one replica only |
-| `GANTRY_TURSO_AUTH_TOKEN` | `TURSO_AUTH_TOKEN` | Turso Cloud auth token |
-| `GANTRY_META_LOG` | | `bucket`: log every metadata write under `meta/` in the storage bucket, and restore an empty data directory from it; or a storage URL for the log; one replica only |
-| `GANTRY_META_LOG_SNAPSHOT_EVERY` | `1000` | Snapshot the metadata log after this many writes, deleting what the snapshot covers |
-| `GANTRY_STORAGE_URL` | `file://<data-dir>/objects` | `s3://`, `gs://`, `az://`, `file://`, or `memory://` |
-| `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
-| `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
-| `GANTRY_DASHBOARD_ORIGINS` | | Comma-separated dashboard origins allowed by CORS on `/api` and `/auth` and as SSO redirect URIs |
-| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key encrypting IdP client secrets and upstream passwords; required to configure SSO or a pull-through cache with credentials |
-| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Comma-separated CIDRs that upstreams and OIDC issuers may reach besides public addresses, such as an internal Artifactory or Keycloak (`10.0.0.0/8,fd00::/8`) |
-| `GANTRY_TRUST_PROXY_HEADERS` | `false` | Take client IPs from `X-Forwarded-For` |
-| `GANTRY_LOG_JSON` | `false` | JSON logs |
-| `GANTRY_GC_INTERVAL` | `1h` | How often retention and garbage collection run; `0` disables the schedule |
-| `GANTRY_GC_GRACE` | `24h` | Blobs and objects created or referenced more recently are never collected |
-| `GANTRY_UPLOAD_TTL` | `24h` | Upload sessions idle longer than this are deleted |
-| `GANTRY_GC_TEST_MODE` | `false` | Allow a grace period or upload TTL under an hour (tests only) |
-| `GANTRY_CLOUD_URL` | | Sign in through this Gantry Cloud for every org (per-org SSO is then off) |
-| `GANTRY_CLOUD_REGISTRATION_TOKEN` | | A tenant's registration token: register this server's public URL on startup (needs `GANTRY_ENCRYPTION_KEY`) |
-| `GANTRY_CLOUD_PRIMARY` | `false` | This is the hosted server: use the client below, and let signed-in people create orgs |
-| `GANTRY_CLOUD_CLIENT_ID`, `GANTRY_CLOUD_CLIENT_SECRET` | | The hosted server's OIDC client at the cloud |
+Settings come from flags, environment variables (`GANTRY_*`), or a TOML file (`--config gantry.toml` or
+`GANTRY_CONFIG`), in that order of precedence. Secrets take `file:` and `env:` references and `*_FILE` variables,
+and the ones that rotate (database credentials, the Turso token, encryption keys, cloud client secrets) reload from
+their files without a restart. `gantry config check` validates a configuration and prints the effective settings
+with secrets redacted.
 
-Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` variables.
-
-### Gantry Cloud (`gantry-cloud`)
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `GANTRY_CLOUD_LISTEN` | `0.0.0.0:8080` | Listen address |
-| `GANTRY_CLOUD_PUBLIC_URL` | | Where people and servers reach the cloud; also the OIDC issuer |
-| `GANTRY_CLOUD_DATABASE_URL` | | Postgres (`postgres://…`); migrations apply on startup |
-| `GANTRY_ENCRYPTION_KEY` | | Base64 32-byte key sealing signing keys and company IdP secrets |
-| `GANTRY_CLOUD_GITHUB_CLIENT_ID`, `_SECRET` | | GitHub OAuth app (`GANTRY_CLOUD_GITHUB_URL`, `_API_URL` for GitHub Enterprise) |
-| `GANTRY_CLOUD_GOOGLE_CLIENT_ID`, `_SECRET` | | Google OAuth client (`GANTRY_CLOUD_GOOGLE_ISSUER` to change the issuer) |
-| `GANTRY_CLOUD_SMTP_URL` | | `smtps://user:pass@host` for sign-in links; `GANTRY_CLOUD_MAIL_FROM` sets the sender |
-| `GANTRY_CLOUD_PRIMARY_HOST` | | The hosted dashboard's host (`app.gantry.dev`): the dashboard client's redirect URI and CORS origin |
-| `GANTRY_CLOUD_TENANT_DOMAIN` | | Tenants' dashboards are at `https://<slug>.<domain>` |
-| `GANTRY_CLOUD_PRIMARY_API_URL`, `_REGISTRY_URL`, `_CLIENT_ID`, `_CLIENT_SECRET` | | The hosted registry server and its client |
-| `GANTRY_OUTBOUND_ALLOW_CIDRS` | | Ranges outbound requests (company IdPs, registration callbacks) may reach besides public addresses |
-| `GANTRY_CLOUD_KEY_ROTATION` | `30d` | How long each ID token signing key signs |
-| `GANTRY_CLOUD_DEV` | `false` | Log sign-in links instead of mailing them, admit dashboards on `http://localhost`, drop `Secure` cookies |
+- [docs/configuration.md](docs/configuration.md): every setting of `gantry` and `gantry-cloud`, generated from
+  their definitions, with the file format.
+- [docs/secrets.md](docs/secrets.md): keyless bucket access per cloud, envelope encryption with AWS KMS or Vault
+  transit, and a rotation runbook for each kind of secret.
 
 ### Where metadata lives
 
@@ -312,7 +284,7 @@ See [Metadata durability](docs/architecture.md#metadata-durability) for the cons
 ```sh
 cargo test --workspace
 cargo build -p gantry-server && scripts/oci-conformance.sh   # needs Go
-cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
+cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
