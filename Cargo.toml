@@ -83,7 +83,7 @@ tracing = "0.1"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 turso = "0.8.4"
-ulid = "1"
+ulid = "3"
 unicode-normalization = "0.1"
 url = "2"
 webauthn-rs = { version = "0.6.2", features = ["danger-allow-state-serialisation"] }
