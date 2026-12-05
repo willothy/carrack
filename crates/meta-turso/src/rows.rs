@@ -391,8 +391,8 @@ pub fn invitation(row: &Row) -> Result<Invitation> {
     })
 }
 
-pub const CLOUD_LINK_COLS: &str =
-    "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, dashboard_origin, registered_at";
+pub const CLOUD_LINK_COLS: &str = "cloud_url, token_hash, public_url, tenant, issuer, client_id, client_secret, \
+     dashboard_origin, registered_at, private_key";
 
 pub fn cloud_link(row: &Row) -> Result<CloudLink> {
     Ok(CloudLink {
@@ -405,5 +405,9 @@ pub fn cloud_link(row: &Row) -> Result<CloudLink> {
         client_secret: blob(row, 6)?,
         dashboard_origin: opt_text(row, 7)?,
         registered_at: ts(row, 8)?,
+        private_key: match row.get_value(9).map_err(db_err)? {
+            Value::Null => None,
+            _ => Some(blob(row, 9)?),
+        },
     })
 }

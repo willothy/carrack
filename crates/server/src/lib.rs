@@ -1,6 +1,8 @@
 pub mod api;
 mod auth;
 pub mod cloud;
+pub mod keys;
+pub mod setup;
 
 use std::sync::Arc;
 
@@ -63,6 +65,7 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
     };
     let mut control = api::router(state.clone())
         .merge(auth::router(state.clone()))
+        .merge(setup::router(state.clone()))
         .route("/cloud/challenge", get(cloud::challenge).with_state(state.clone()));
     if !state.settings.dashboard_origins.is_empty() || state.settings.cloud.is_some() {
         let settings = state.settings.clone();

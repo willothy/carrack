@@ -104,6 +104,9 @@ pub enum TokenKind {
     Session,
     /// A short-lived API token minted by trusted publishing.
     Exchange,
+    /// The one-time token that creates a new server's first administrator
+    /// token. It is never a credential itself.
+    Setup,
 }
 
 impl TokenKind {
@@ -112,6 +115,7 @@ impl TokenKind {
             Self::Api => "api",
             Self::Session => "session",
             Self::Exchange => "exchange",
+            Self::Setup => "setup",
         }
     }
 }
@@ -124,6 +128,7 @@ impl std::str::FromStr for TokenKind {
             "api" => Ok(Self::Api),
             "session" => Ok(Self::Session),
             "exchange" => Ok(Self::Exchange),
+            "setup" => Ok(Self::Setup),
             other => Err(crate::Error::invalid(format!("unknown token kind {other:?}"))),
         }
     }
@@ -237,6 +242,7 @@ impl Credential {
         match self.token.kind {
             TokenKind::Session => true,
             TokenKind::Api | TokenKind::Exchange => self.token.grants.iter().any(check),
+            TokenKind::Setup => false,
         }
     }
 
@@ -338,42 +344,121 @@ impl Principal {
     }
 }
 
+/// A key that signs protocol sessions. The newest signs; a replaced key
+/// verifies until `verify_until`, when every session it signed has expired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionKey {
+    pub id: String,
+    pub secret: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+    /// Set when a newer key replaces it.
+    pub verify_until: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionClaims {
     /// The API token this session acts as; `None` for anonymous sessions.
     pub tid: Option<String>,
     pub exp: i64,
+    /// The key that signed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kid: Option<String>,
 }
 
+/// The longest a protocol session may live; a replaced key verifies for
+/// this long (plus the time replicas take to see the new key).
+pub const MAX_SESSION_TTL: Duration = Duration::from_secs(3600);
+
+/// Why a session did not verify.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionError {
+    Invalid,
+    /// Signed with a key this signer does not have (yet): another replica
+    /// may have just rotated.
+    UnknownKey,
+}
+
+/// Signs and verifies protocol sessions with the session keyring.
 pub struct SessionSigner {
-    key: Vec<u8>,
+    keys: std::sync::RwLock<Vec<SessionKey>>,
 }
 
 impl SessionSigner {
+    /// One key that never rotates.
     pub fn new(key: Vec<u8>) -> Self {
-        Self { key }
+        let key = SessionKey { id: "static".to_owned(), secret: key, created_at: Utc::now(), verify_until: None };
+        Self::from_keys(vec![key])
     }
 
-    fn mac(&self) -> Hmac<Sha256> {
-        Hmac::<Sha256>::new_from_slice(&self.key).expect("hmac accepts any key length")
+    pub fn from_keys(keys: Vec<SessionKey>) -> Self {
+        let signer = Self { keys: std::sync::RwLock::default() };
+        signer.replace(keys);
+        signer
     }
 
+    /// Replaces the keyring with what the metadata store holds.
+    pub fn replace(&self, mut keys: Vec<SessionKey>) {
+        // The signing key first: the newest that nothing has replaced.
+        keys.sort_by_key(|k| (k.verify_until.is_some(), std::cmp::Reverse(k.created_at)));
+        *self.keys.write().expect("session keys lock poisoned") = keys;
+    }
+
+    /// The id of the key that signs.
+    pub fn signing_key(&self) -> Option<String> {
+        self.keys.read().expect("session keys lock poisoned").first().map(|k| k.id.clone())
+    }
+
+    fn mac(secret: &[u8]) -> Hmac<Sha256> {
+        Hmac::<Sha256>::new_from_slice(secret).expect("hmac accepts any key length")
+    }
+
+    /// Signs a session for `ttl`, at most [`MAX_SESSION_TTL`].
     pub fn issue(&self, tid: Option<&str>, ttl: Duration) -> String {
-        let claims = SessionClaims { tid: tid.map(str::to_owned), exp: Utc::now().timestamp() + ttl.as_secs() as i64 };
+        let keys = self.keys.read().expect("session keys lock poisoned");
+        let key = keys.first().expect("a session signing key");
+        let claims = SessionClaims {
+            tid: tid.map(str::to_owned),
+            exp: Utc::now().timestamp() + ttl.min(MAX_SESSION_TTL).as_secs() as i64,
+            kid: Some(key.id.clone()),
+        };
         let payload = B64.encode(serde_json::to_vec(&claims).expect("claims serialize"));
-        let mut mac = self.mac();
+        let mut mac = Self::mac(&key.secret);
         mac.update(payload.as_bytes());
         let signature = B64.encode(mac.finalize().into_bytes());
         format!("{SESSION_PREFIX}{payload}.{signature}")
     }
 
     pub fn verify(&self, token: &str) -> Option<SessionClaims> {
-        let (payload, signature) = token.strip_prefix(SESSION_PREFIX)?.split_once('.')?;
-        let mut mac = self.mac();
-        mac.update(payload.as_bytes());
-        mac.verify_slice(&B64.decode(signature).ok()?).ok()?;
-        let claims: SessionClaims = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
-        (claims.exp > Utc::now().timestamp()).then_some(claims)
+        self.check(token).ok()
+    }
+
+    /// Verifies a session: its key must be in the keyring and not past its
+    /// `verify_until`, and the session not expired.
+    pub fn check(&self, token: &str) -> std::result::Result<SessionClaims, SessionError> {
+        let (payload, signature) =
+            token.strip_prefix(SESSION_PREFIX).and_then(|t| t.split_once('.')).ok_or(SessionError::Invalid)?;
+        let claims: SessionClaims = B64
+            .decode(payload)
+            .ok()
+            .and_then(|json| serde_json::from_slice(&json).ok())
+            .ok_or(SessionError::Invalid)?;
+        let kid = claims.kid.as_deref().ok_or(SessionError::Invalid)?;
+        let now = Utc::now();
+        {
+            let keys = self.keys.read().expect("session keys lock poisoned");
+            let key = keys.iter().find(|k| k.id == kid).ok_or(SessionError::UnknownKey)?;
+            if key.verify_until.is_some_and(|until| until <= now) {
+                return Err(SessionError::Invalid);
+            }
+            let mut mac = Self::mac(&key.secret);
+            mac.update(payload.as_bytes());
+            mac.verify_slice(&B64.decode(signature).map_err(|_| SessionError::Invalid)?)
+                .map_err(|_| SessionError::Invalid)?;
+        }
+        if claims.exp <= now.timestamp() {
+            return Err(SessionError::Invalid);
+        }
+        Ok(claims)
     }
 }
 

@@ -3,6 +3,7 @@
 //! linked registry server (confidential). First-party clients need no
 //! consent screen: signing in is the consent.
 
+pub mod assertion;
 mod authorize;
 pub mod clients;
 mod token;
@@ -47,7 +48,8 @@ async fn discovery(State(cloud): State<Arc<Cloud>>) -> Json<Value> {
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
         "scopes_supported": ["openid", "email", "profile", "cloud"],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+        "token_endpoint_auth_methods_supported": ["private_key_jwt", "client_secret_basic", "client_secret_post", "none"],
+        "token_endpoint_auth_signing_alg_values_supported": ["ES256", "RS256"],
         "code_challenge_methods_supported": ["S256"],
         "claims_supported": ["sub", "email", "email_verified", "name", "picture", "companies"],
     }))

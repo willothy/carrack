@@ -17,7 +17,7 @@ use crate::{Cloud, Origin, audit, db::db_err};
 /// How long a replaced key stays published.
 const RETIRED_GRACE: TimeDelta = TimeDelta::days(1);
 
-fn context(kid: &str) -> String {
+pub(crate) fn context(kid: &str) -> String {
     format!("signing-key:{kid}")
 }
 

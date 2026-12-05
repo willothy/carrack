@@ -1,11 +1,15 @@
 use std::sync::Arc;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use gantry_core::{blob::Bucket, meta::MetaStore};
 use gantry_meta_postgres::PostgresMeta;
-use gantry_meta_turso::{BucketLog, TursoMeta, TursoSync};
+use gantry_meta_turso::{AuthToken, BucketLog, TursoMeta, TursoSync};
 
-use crate::{cli::ServeArgs, storage};
+use crate::{
+    cli::ServeArgs,
+    settings::{self, Secrets},
+    storage,
+};
 
 /// The metadata store the arguments select.
 pub struct Metadata {
@@ -24,31 +28,39 @@ impl Metadata {
 }
 
 /// Opens the metadata store the arguments select. `storage` is the blob
-/// bucket, which `GANTRY_META_LOG=bucket` shares.
-pub async fn open(args: &ServeArgs, storage: (&Bucket, &str)) -> anyhow::Result<Metadata> {
-    let turso_url = args.turso_database_url.clone().or_else(|| std::env::var("TURSO_DATABASE_URL").ok());
-    if args.meta_log.is_some() && (args.database_url.is_some() || turso_url.is_some()) {
-        bail!(
-            "GANTRY_META_LOG makes the embedded database durable in a bucket; it cannot be combined with \
-             GANTRY_DATABASE_URL (Postgres) or a Turso database URL (Turso Cloud sync)"
-        );
-    }
-    match (&args.database_url, turso_url) {
-        (Some(_), Some(_)) => bail!("set GANTRY_DATABASE_URL (Postgres) or a Turso database URL, not both"),
-        (Some(url), None) => {
-            let parsed = url::Url::parse(url).context("parsing GANTRY_DATABASE_URL")?;
-            if !matches!(parsed.scheme(), "postgres" | "postgresql") {
-                bail!("GANTRY_DATABASE_URL must be a postgres:// URL, not {}://", parsed.scheme());
+/// bucket, which `GANTRY_META_LOG=bucket` shares. Rotated database
+/// credentials and Turso tokens are picked up as their files change.
+pub async fn open(args: &ServeArgs, secrets: &Secrets, storage: (&Bucket, &str)) -> anyhow::Result<Metadata> {
+    match (&secrets.database_url, settings::turso_url(args)) {
+        (Some(url), _) => {
+            let password = secrets.database_password.clone();
+            let meta = PostgresMeta::connect_with(
+                &url.get(),
+                password.as_ref().map(|p| p.get()).as_deref(),
+                args.database_max_connections,
+            )
+            .await
+            .context("connecting to the Postgres metadata database")?;
+            let meta = Arc::new(meta);
+            for secret in std::iter::once(url).chain(&password) {
+                let (meta, url, password) = (meta.clone(), url.clone(), password.clone());
+                secret.on_change(move |_| {
+                    match meta.set_credentials(&url.get(), password.as_ref().map(|p| p.get()).as_deref()) {
+                        Ok(()) => tracing::info!("new Postgres connections use the reloaded credentials"),
+                        Err(err) => tracing::error!(error = %err, "the reloaded database URL is invalid; keeping the previous one"),
+                    }
+                });
             }
-            let meta = PostgresMeta::connect(url, args.database_max_connections)
-                .await
-                .context("connecting to the Postgres metadata database")?;
+            let parsed = url::Url::parse(&url.get()).context("parsing GANTRY_DATABASE_URL")?;
             let location = format!("postgres://{}{}", parsed.host_str().unwrap_or(""), parsed.path());
-            Ok(Metadata::plain(Arc::new(meta), location))
+            Ok(Metadata::plain(meta, location))
         }
         (None, Some(url)) => {
             let path = args.data_dir.join("meta.db");
-            let auth_token = args.turso_auth_token.clone().or_else(|| std::env::var("TURSO_AUTH_TOKEN").ok());
+            let auth_token = secrets
+                .turso_auth_token
+                .clone()
+                .map(|token| -> AuthToken { Arc::new(move || token.get().to_string()) });
             let sync = TursoSync { url: url.clone(), auth_token };
             let meta = TursoMeta::open_synced(&path, &sync)
                 .await
@@ -108,7 +120,8 @@ mod tests {
         let data_dir = dir.path().to_str().unwrap();
         let cli = Cli::try_parse_from(["gantry", "--data-dir", data_dir].iter().chain(args)).unwrap();
         let bucket = Bucket::new(Arc::new(InMemory::new()), "");
-        super::open(&cli.serve, (&bucket, "memory:///")).await.map(|_| ())
+        let secrets = crate::settings::check(&cli.serve)?;
+        super::open(&cli.serve, &secrets, (&bucket, "memory:///")).await.map(|_| ())
     }
 
     #[tokio::test]

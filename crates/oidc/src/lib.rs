@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 
 use self::keys::Provider;
 pub use self::{
-    code::AuthorizationRequest,
+    code::{AuthorizationRequest, ClientAuth},
     discovery::Metadata,
     error::{OidcError, Result},
     verify::{Claims, Expected},

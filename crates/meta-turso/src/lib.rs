@@ -11,4 +11,4 @@ mod rows;
 mod store;
 
 pub use log::BucketLog;
-pub use store::{TursoMeta, TursoSync};
+pub use store::{AuthToken, TursoMeta, TursoSync};

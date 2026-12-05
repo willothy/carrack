@@ -102,6 +102,11 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
 }
 
 impl TestCloud {
+    /// The cloud's database, to change what earlier versions stored.
+    pub fn db_url(&self) -> String {
+        self._schema.url()
+    }
+
     /// The newest sign-in link mailed to `email`.
     pub fn link_for(&self, email: &str) -> String {
         let outbox = self.outbox.lock().unwrap();
