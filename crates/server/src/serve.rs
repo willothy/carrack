@@ -8,7 +8,7 @@ use chrono::TimeDelta;
 use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
-    blob::BlobStore,
+    blob::{BlobStore, Presigner},
     gc::{Collector, GcConfig},
     model::{Org, new_id, validate_slug},
     outbound,
@@ -16,7 +16,11 @@ use gantry_core::{
 };
 use gantry_server::Settings;
 
-use crate::{cli::ServeArgs, meta, storage};
+use crate::{
+    cli::{Redirects, ServeArgs},
+    meta,
+    storage::{self, Storage},
+};
 
 /// How long a fenced server waits for in-flight requests before exiting.
 const FENCED_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -39,10 +43,20 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         Some(url) => url.clone(),
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
-    let (bucket, storage_location) = storage::open(&storage_url)?;
-    let metadata = meta::open(&args, (&bucket, &storage_location)).await?;
+    let storage = storage::open(&storage_url)?;
+    let presigner = presigner(&args, &storage)?;
+    let metadata = meta::open(&args, (&storage.bucket, &storage.location)).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
+    let mut blobs = BlobStore::new(storage.bucket);
+    if let Some(presigner) = presigner {
+        tracing::info!(
+            ttl = %args.storage_redirect_ttl,
+            public_base_url = presigner.public_base_url.as_ref().map(|url| url.as_str()),
+            "redirecting blob downloads to presigned URLs"
+        );
+        blobs = blobs.with_presigner(presigner);
+    }
+    let mut gantry = Gantry::new(metadata.store.clone(), blobs, config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
     if let Some(key) = &args.encryption_key {
@@ -58,7 +72,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
 
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
-    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "gantry listening");
+    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage.location, meta = metadata.location, "gantry listening");
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {
@@ -111,6 +125,37 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What `GANTRY_STORAGE_REDIRECTS` asks for, refused when the store cannot
+/// presign URLs or the settings around it are invalid.
+fn presigner(args: &ServeArgs, storage: &Storage) -> anyhow::Result<Option<Presigner>> {
+    let public_base_url = args.storage_public_base_url.clone();
+    if args.storage_redirects == Redirects::Off {
+        if public_base_url.is_some() {
+            bail!("GANTRY_STORAGE_PUBLIC_BASE_URL needs GANTRY_STORAGE_REDIRECTS=on");
+        }
+        return Ok(None);
+    }
+    let Some(signer) = storage.signer.clone() else {
+        bail!(
+            "GANTRY_STORAGE_REDIRECTS=on needs a store that presigns URLs (s3://, gs://, az://); {} cannot",
+            storage.location
+        );
+    };
+    let ttl = args
+        .storage_redirect_ttl
+        .0
+        .to_std()
+        .ok()
+        .filter(|ttl| (1..=7 * 86_400).contains(&ttl.as_secs()))
+        .context("GANTRY_STORAGE_REDIRECT_TTL must be between 1s and 7d")?;
+    if let Some(url) = &public_base_url
+        && (!matches!(url.scheme(), "http" | "https") || url.query().is_some())
+    {
+        bail!("GANTRY_STORAGE_PUBLIC_BASE_URL must be an http(s) URL without a query");
+    }
+    Ok(Some(Presigner { signer, ttl, public_base_url }))
 }
 
 async fn ensure_org(gantry: &Gantry, slug: &str) -> anyhow::Result<()> {

@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, path::PathBuf};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use gantry_core::gc::Period;
 use gantry_server::EncryptionKey;
 use ipnet::IpNet;
@@ -76,6 +76,20 @@ pub struct ServeArgs {
     /// AWS_*, GOOGLE_*, or AZURE_* variables.
     #[arg(long, env = "GANTRY_STORAGE_URL")]
     pub storage_url: Option<String>,
+    /// Answer blob downloads (OCI blob GETs, npm tarballs, .crate files) with
+    /// a redirect to a presigned URL, so clients fetch the bytes from the
+    /// bucket rather than through Gantry. Needs a store that presigns URLs
+    /// (s3://, gs://, az://).
+    #[arg(long, env = "GANTRY_STORAGE_REDIRECTS", value_enum, default_value_t = Redirects::Off)]
+    pub storage_redirects: Redirects,
+    /// How long a presigned download URL stays valid, from 1s to 7d.
+    #[arg(long, env = "GANTRY_STORAGE_REDIRECT_TTL", default_value = "5m")]
+    pub storage_redirect_ttl: Period,
+    /// A CDN in front of the bucket: presigned URLs get its scheme, host, and
+    /// port, and its path before the object's. The CDN must forward the path
+    /// and query to the bucket with the bucket's own Host.
+    #[arg(long, env = "GANTRY_STORAGE_PUBLIC_BASE_URL")]
+    pub storage_public_base_url: Option<Url>,
     /// An instance administrator token from `gantry token generate`.
     #[arg(long, env = "GANTRY_BOOTSTRAP_TOKEN", hide_env_values = true)]
     pub bootstrap_token: Option<String>,
@@ -116,4 +130,10 @@ pub struct ServeArgs {
     /// Log as JSON lines instead of human-readable text.
     #[arg(long, env = "GANTRY_LOG_JSON", default_value_t = false, action = clap::ArgAction::Set)]
     pub log_json: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Redirects {
+    Off,
+    On,
 }
