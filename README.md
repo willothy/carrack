@@ -248,7 +248,10 @@ answers `/healthz` (liveness) and `/readyz` (its database answers). The hosted p
 Gantry Cloud accounts can turn on two-factor authentication in the dashboard under Account → Sign-in & security: an
 authenticator app (TOTP; each 30-second code works once), passkeys and security keys (WebAuthn), and ten single-use
 recovery codes, shown once when the first factor is added. After that, signing in with GitHub, Google, or an email link
-asks for a code or a passkey, and changing factors needs a current code. Wrong codes are limited to 5 per 15 minutes
+asks for a code or a passkey, and passing it replaces the browser's session with a new one. Adding a factor or
+a way to sign in, removing one, or regenerating codes needs a current code, or a passkey on the cloud's
+`/account/verify` page, which lets that browser change the account for five minutes. Over HTTPS the session cookie is
+`__Host-gantry_cloud`. Wrong codes are limited to 5 per 15 minutes
 and 20 per day per account. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second
 factor: the company's identity provider decides that, and the ID token's `amr` says how the person signed in. Passkeys
 are bound to `GANTRY_CLOUD_WEBAUTHN_RP_ID` (default: the cloud's public host; `auth.gantry.willothy.dev` in
