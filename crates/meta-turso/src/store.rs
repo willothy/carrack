@@ -17,8 +17,8 @@ use gantry_core::{
     encryption::{SealedKind, SealedSecret},
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
-        TeamSource, TrustPolicy, User, UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SamlConnection, SignIn, SsoCode, SsoConnection,
+        SsoPolicy, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User, UserIdentity, VerifiedDomain,
     },
     meta::MetaStore,
     model::{
@@ -27,7 +27,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -59,6 +59,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/0010_signatures.sql")),
     (11, include_str!("../migrations/0011_lifecycle.sql")),
     (13, include_str!("../migrations/0013_security.sql")),
+    (14, include_str!("../migrations/0014_saml.sql")),
 ];
 const READERS: usize = 4;
 
@@ -374,10 +375,20 @@ pub(crate) async fn apply_migrations(conn: &Connection, upto: i64) -> Result<()>
     )
     .await
     .map_err(db_err)?;
-    let applied = match query(conn, "SELECT max(version) FROM schema_migrations", vec![]).await?.into_iter().next() {
-        Some(row) => rows::opt_int(&row, 0)?.unwrap_or(0),
-        None => 0,
-    };
+    let done: Vec<i64> = query(conn, "SELECT version FROM schema_migrations", vec![])
+        .await?
+        .iter()
+        .map(|row| rows::int(row, 0))
+        .collect::<Result<_>>()?;
+    let applied = done.iter().copied().max().unwrap_or(0);
+    // Only newer migrations apply, so one missing below the newest would
+    // never run: refuse instead of skipping it.
+    if let Some((missing, _)) = MIGRATIONS.iter().find(|(v, _)| *v < applied && !done.contains(v)) {
+        return Err(Error::Database(format!(
+            "metadata migration {missing} was never applied to this database, though {applied} was: refusing to \
+             start rather than skip it. Apply it by hand and record it in schema_migrations, or restore a backup"
+        )));
+    }
     for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied && *v <= upto) {
         conn.execute_batch(sql).await.map_err(db_err)?;
         conn.execute(
@@ -1537,7 +1548,11 @@ impl MetaStore for TursoMeta {
     }
 
     async fn put_sso_connection(&self, connection: &SsoConnection, audit: &AuditRecord) -> Result<()> {
-        self.audited(
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM saml_connections WHERE org_id = ?", params![connection.org_id.clone()])
+            .await
+            .map_err(db_err)?;
+        tx.execute(
             "INSERT INTO sso_connections (org_id, issuer, client_id, client_secret, scopes, groups_claim, \
              allowed_domains, default_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT (org_id) DO UPDATE SET issuer = excluded.issuer, client_id = excluded.client_id, \
@@ -1556,10 +1571,11 @@ impl MetaStore for TursoMeta {
                 connection.created_at.timestamp_millis(),
                 connection.updated_at.timestamp_millis(),
             ],
-            audit,
         )
-        .await?;
-        Ok(())
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
     }
 
     async fn delete_sso_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool> {
@@ -1572,7 +1588,7 @@ impl MetaStore for TursoMeta {
             .await
             .map_err(db_err)?;
         tx.execute(
-            &format!("INSERT INTO sso_states ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows::SSO_STATE_COLS),
+            &format!("INSERT INTO sso_states ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows::SSO_STATE_COLS),
             params![
                 state.id.clone(),
                 state.org_id.clone(),
@@ -1582,6 +1598,7 @@ impl MetaStore for TursoMeta {
                 state.client_state.clone(),
                 state.code_challenge.clone(),
                 state.expires_at.timestamp_millis(),
+                i64::from(state.test),
             ],
         )
         .await
@@ -1604,13 +1621,14 @@ impl MetaStore for TursoMeta {
             .await
             .map_err(db_err)?;
         tx.execute(
-            &format!("INSERT INTO sso_codes ({}) VALUES (?, ?, ?, ?, ?)", rows::SSO_CODE_COLS),
+            &format!("INSERT INTO sso_codes ({}) VALUES (?, ?, ?, ?, ?, ?)", rows::SSO_CODE_COLS),
             params![
                 code.id.clone(),
                 code.org_id.clone(),
                 code.user_id.clone(),
                 code.code_challenge.clone(),
                 code.expires_at.timestamp_millis(),
+                code.sign_in.as_ref().map(|s| serde_json::json!(s).to_string()),
             ],
         )
         .await
@@ -1625,6 +1643,150 @@ impl MetaStore for TursoMeta {
         tx.execute("DELETE FROM sso_codes WHERE id = ?", params![id]).await.map_err(db_err)?;
         tx.commit().await?;
         Ok(code.filter(|c| c.expires_at > Utc::now()))
+    }
+
+    async fn saml_connection(&self, org_id: &str) -> Result<Option<SamlConnection>> {
+        let sql = format!("SELECT {} FROM saml_connections WHERE org_id = ?", rows::SAML_CONNECTION_COLS);
+        self.read_one(&sql, params![org_id], rows::saml_connection).await
+    }
+
+    async fn put_saml_connection(&self, connection: &SamlConnection, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM sso_connections WHERE org_id = ?", params![connection.org_id.clone()])
+            .await
+            .map_err(db_err)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO saml_connections ({}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT (org_id) DO UPDATE SET idp_entity_id = excluded.idp_entity_id, \
+                 sso_url = excluded.sso_url, certificates = excluded.certificates, \
+                 metadata_url = excluded.metadata_url, email_attribute = excluded.email_attribute, \
+                 name_attribute = excluded.name_attribute, groups_attribute = excluded.groups_attribute, \
+                 allowed_domains = excluded.allowed_domains, default_role = excluded.default_role, \
+                 idp_initiated = excluded.idp_initiated, \
+                 idp_initiated_redirect_uri = excluded.idp_initiated_redirect_uri, updated_at = excluded.updated_at",
+                rows::SAML_CONNECTION_COLS
+            ),
+            params![
+                connection.org_id.clone(),
+                connection.idp_entity_id.clone(),
+                connection.sso_url.clone(),
+                serde_json::json!(connection.certificates).to_string(),
+                connection.metadata_url.clone(),
+                connection.email_attribute.clone(),
+                connection.name_attribute.clone(),
+                connection.groups_attribute.clone(),
+                serde_json::json!(connection.allowed_domains).to_string(),
+                connection.default_role.as_str(),
+                i64::from(connection.idp_initiated),
+                connection.idp_initiated_redirect_uri.clone(),
+                connection.created_at.timestamp_millis(),
+                connection.updated_at.timestamp_millis(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn delete_saml_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool> {
+        Ok(self.audited("DELETE FROM saml_connections WHERE org_id = ?", params![org_id], audit).await? > 0)
+    }
+
+    async fn record_saml_assertion(&self, issuer: &str, id: &str, expires_at: DateTime<Utc>) -> Result<bool> {
+        let tx = self.begin().await?;
+        tx.execute("DELETE FROM saml_assertions WHERE expires_at <= ?", params![Utc::now().timestamp_millis()])
+            .await
+            .map_err(db_err)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO saml_assertions (issuer, id, expires_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                params![issuer, id, expires_at.timestamp_millis()],
+            )
+            .await
+            .map_err(db_err)?;
+        tx.commit().await?;
+        Ok(inserted > 0)
+    }
+
+    async fn verified_domains(&self, org_id: &str) -> Result<Vec<VerifiedDomain>> {
+        let sql =
+            format!("SELECT {} FROM verified_domains WHERE org_id = ? ORDER BY domain", rows::VERIFIED_DOMAIN_COLS);
+        self.read_all(&sql, params![org_id], rows::verified_domain).await
+    }
+
+    async fn put_verified_domain(&self, domain: &VerifiedDomain, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            &format!(
+                "INSERT INTO verified_domains ({}) VALUES (?, ?, ?, ?, ?) ON CONFLICT (org_id, domain) DO UPDATE SET \
+                 token = excluded.token, verified_at = excluded.verified_at",
+                rows::VERIFIED_DOMAIN_COLS
+            ),
+            params![
+                domain.org_id.clone(),
+                domain.domain.clone(),
+                domain.token.clone(),
+                domain.verified_at.map(|at| at.timestamp_millis()),
+                domain.created_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn delete_verified_domain(&self, org_id: &str, domain: &str, audit: &AuditRecord) -> Result<bool> {
+        let sql = "DELETE FROM verified_domains WHERE org_id = ? AND domain = ?";
+        Ok(self.audited(sql, params![org_id, domain], audit).await? > 0)
+    }
+
+    async fn sso_policy(&self, org_id: &str) -> Result<Option<SsoPolicy>> {
+        let sql = "SELECT org_id, enforced, updated_at, updated_by FROM sso_policies WHERE org_id = ?";
+        self.read_one(sql, params![org_id], rows::sso_policy).await
+    }
+
+    async fn put_sso_policy(&self, policy: &SsoPolicy, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO sso_policies (org_id, enforced, updated_at, updated_by) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (org_id) DO UPDATE SET enforced = excluded.enforced, updated_at = excluded.updated_at, \
+             updated_by = excluded.updated_by",
+            params![
+                policy.org_id.clone(),
+                i64::from(policy.enforced),
+                policy.updated_at.timestamp_millis(),
+                policy.updated_by.clone(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn put_session_sign_in(&self, token_id: &str, sign_in: &SignIn) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "DELETE FROM session_sign_ins WHERE token_id IN \
+             (SELECT id FROM tokens WHERE expires_at IS NOT NULL AND expires_at <= ?)",
+            params![Utc::now().timestamp_millis()],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO session_sign_ins (token_id, sign_in) VALUES (?, ?) \
+             ON CONFLICT (token_id) DO UPDATE SET sign_in = excluded.sign_in",
+            params![token_id, serde_json::json!(sign_in).to_string()],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn session_sign_in(&self, token_id: &str) -> Result<Option<SignIn>> {
+        self.read_one("SELECT sign_in FROM session_sign_ins WHERE token_id = ?", params![token_id], |row| {
+            serde_json::from_str(&rows::text(row, 0)?).map_err(Error::internal)
+        })
+        .await
     }
 
     async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()> {
@@ -2979,6 +3141,22 @@ impl MetaStore for TursoMeta {
 
     async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
         Ok(self.audited("DELETE FROM instance_admins WHERE user_id = ?", params![user_id], audit).await? > 0)
+    }
+
+    async fn revoke_instance_admin_unless_last(&self, user_id: &str, audit: &AuditRecord) -> Result<AdminRevoke> {
+        // One statement in one write transaction: Turso serializes writers.
+        let revoked = self
+            .audited(
+                "DELETE FROM instance_admins WHERE user_id = ? AND (SELECT count(*) FROM instance_admins) > 1",
+                params![user_id],
+                audit,
+            )
+            .await?;
+        Ok(match (revoked > 0, self.is_instance_admin(user_id).await?) {
+            (true, _) => AdminRevoke::Revoked,
+            (false, true) => AdminRevoke::Last,
+            (false, false) => AdminRevoke::NotAdmin,
+        })
     }
 
     async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>> {

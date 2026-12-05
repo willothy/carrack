@@ -15,6 +15,10 @@ pub(super) fn routes() -> Router<ApiState> {
 struct MembershipView {
     org: Org,
     role: Role,
+    /// The org enforces SSO and this session did not sign in through it, so
+    /// it cannot act there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sso_required: bool,
     /// Set while the member is suspended in the org: they have no access there.
     suspended_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -28,9 +32,16 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
     if token.kind == TokenKind::Session {
         let user = ctx.principal.user().ok_or(Error::Unauthenticated)?;
         let mut memberships = Vec::new();
+        let mut sign_in = None;
         for membership in meta.user_memberships(&user.id).await? {
             if let Some(org) = meta.org_by_id(&membership.org_id).await? {
-                memberships.push(MembershipView { org, role: membership.role, suspended_at: membership.suspended_at });
+                let sso_required = state.gantry.sso_blocks(&org.id, token, user, &mut sign_in).await?;
+                memberships.push(MembershipView {
+                    org,
+                    role: membership.role,
+                    sso_required,
+                    suspended_at: membership.suspended_at,
+                });
             }
         }
         let org = match &token.org_id {
@@ -55,7 +66,7 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
         .into_iter()
         .map(|org| {
             let role = if ctx.principal.is_org_admin(&org.id) { Role::Admin } else { Role::Member };
-            MembershipView { org, role, suspended_at: None }
+            MembershipView { org, role, sso_required: false, suspended_at: None }
         })
         .collect();
     Ok(Json(json!({ "kind": "token", "token": token, "user": ctx.principal.user(), "memberships": memberships })))

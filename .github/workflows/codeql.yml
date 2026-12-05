@@ -16,7 +16,36 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What a pull request touches, so it analyzes only the languages it changed. Everything else (pushes to main, the
+  # schedule) skips the filter, and every output falls back to true. A change to this file analyzes every language.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      typescript: ${{ steps.filter.outputs.typescript || 'true' }}
+      rust: ${{ steps.filter.outputs.rust || 'true' }}
+      actions: ${{ steps.filter.outputs.actions || 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            typescript:
+              - dashboard/**
+              - site/**
+              - .github/workflows/codeql.yml
+            rust:
+              - crates/**
+              - fuzz/**
+              - .github/workflows/codeql.yml
+            actions:
+              - .github/**
+
   analyze:
+    needs: changes
+    if: needs.changes.outputs.typescript == 'true' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.actions == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,6 +56,10 @@ jobs:
         # The TypeScript of the dashboard and the homepage (site/), every Rust crate, and the workflows; none needs
         # a build.
         language: [javascript-typescript, rust, actions]
+        exclude:
+          - language: ${{ needs.changes.outputs.typescript != 'true' && 'javascript-typescript' || 'none' }}
+          - language: ${{ needs.changes.outputs.rust != 'true' && 'rust' || 'none' }}
+          - language: ${{ needs.changes.outputs.actions != 'true' && 'actions' || 'none' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

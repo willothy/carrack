@@ -109,6 +109,8 @@ Each row is a threat, what stands against it today, and a gap where one is known
 | The cloud granting access on a server | Identity only: authorization stays on each server, from its own memberships and grants | |
 | Company SSO signing in other people's addresses | Domains are verified by TXT record and belong to one company; only verified emails at them are accepted | Verified company domains do not yet force company SSO for their users |
 | Email-link abuse | Single use, 15 minutes, behind a button; rate limited per address and per client address; the same answer whether or not a link was sent | SMTP delivery is not tested against a real server |
+| Taking over an account with two-factor authentication | A sign-in with GitHub, Google, or an email link counts as signed out until the second factor passes, and then gets a new session id and secret (`__Host-` cookie over HTTPS); an identity the first factor names is linked only then. Adding a factor or a way to sign in, removing one, or regenerating recovery codes needs a current code or a passkey confirmed in the last five minutes from the same browser session. Wrong codes count per session and per account (an account-wide cap stops authenticator codes, never recovery codes or passkeys, so the owner keeps a way in). Recovery codes are stored as digests keyed with the encryption key | Revoking a cloud session ends its server sessions only when they expire (12 hours) |
+| A company's SSO skipping a person's own second factor | By design: once a company verifies a domain, its IdP signs in every account with an email at that domain, including accounts created before the company with GitHub or an email link and their own two-factor authentication, and those sign-ins are not asked for a second factor (`amr` says `sso`). The company controls the domain's mailboxes, so it could take over those accounts through email links anyway | Org administrators who want a second factor from every member should require it in their IdP |
 
 ### B4: the bucket
 
@@ -173,14 +175,15 @@ Findings from the review that wrote this document. Each is open unless marked.
 
 - **Reporting**: [SECURITY.md](../SECURITY.md), through private GitHub security advisories.
 - **Dependencies**: Dependabot opens weekly update pull requests (grouped minor and patch updates) and security
-  updates; `cargo deny check` and `pnpm audit` gate every pull request and run daily, so a new advisory against
-  `main` shows up without a code change. An accepted advisory goes into `deny.toml` (or the dashboard's
-  `pnpm.auditConfig`) with its reason.
-- **Code scanning**: CodeQL (JavaScript/TypeScript and Rust) on pull requests, `main`, and weekly; OpenSSF
-  Scorecard on `main` and weekly; zizmor over the workflows on every pull request.
-- **Images**: every pull request builds the three images and scans them with Trivy; the build fails on critical
-  or high findings that have a fix. An accepted finding goes into `.trivyignore` with its reason and an
-  `exp:` date, after which it fails again.
+  updates; `cargo deny check` and `pnpm audit` gate every pull request that touches the crates' manifests or the
+  package they audit, and run on `main` and daily, so a new advisory against `main` shows up without a code change.
+  An accepted advisory goes into `deny.toml` (or the dashboard's `pnpm.auditConfig`) with its reason.
+- **Code scanning**: CodeQL (JavaScript/TypeScript, Rust, and the workflows) on pull requests that change that
+  language, `main`, and weekly; OpenSSF Scorecard on `main` and weekly; zizmor over the workflows on every pull
+  request that touches `.github/`.
+- **Images**: every pull request that changes an image's inputs builds it (all three on `main` and daily) and
+  scans it with Trivy; the build fails on critical or high findings that have a fix. An accepted finding goes into
+  `.trivyignore` with its reason and an `exp:` date, after which it fails again.
 - **Scorecard exceptions**: the e2e scripts in `scripts/` install test clients (npm packages, cargo crates)
   without pinned hashes; they run only in CI and on developer machines, never in a release. Accepted advisories
   are repeated in `osv-scanner.toml` so Scorecard and OSV-Scanner agree with `deny.toml`.
@@ -211,4 +214,9 @@ Some controls are GitHub settings rather than files, and an administrator turns 
 | Private vulnerability reporting | Settings → Code security | The reporting channel SECURITY.md points to |
 | Dependabot alerts and security updates | Settings → Code security | Security pull requests as soon as an advisory is published |
 | Require actions pinned to a full-length commit SHA | Settings → Actions → General | Keeps new workflows pinned, as zizmor checks |
-| Branch protection (or a ruleset) on `main` with required checks | Settings → Rules | Scorecard's Branch-Protection and Code-Review checks; changes reach `main` only through reviewed, green pull requests |
+| Branch protection (or a ruleset) on `main` requiring the `ci-ok` check | Settings → Rules | Scorecard's Branch-Protection and Code-Review checks; changes reach `main` only through reviewed, green pull requests |
+
+Pull requests run only the jobs whose paths they touch (each workflow's `changes` job holds the filters, and a
+change to a workflow runs all of it); pushes to `main` and the scheduled runs run everything. Require `ci-ok`
+rather than individual jobs: it always runs and fails only when a CI job failed or was cancelled, while a filtered
+matrix entry never reports at all and would leave a pull request waiting.

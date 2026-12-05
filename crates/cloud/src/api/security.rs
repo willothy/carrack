@@ -237,7 +237,8 @@ pub async fn regenerate(
         return Ok(refusal);
     }
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
-    let codes = two_factor::replace_recovery_codes(&mut tx, &attempt(&caller, "recovery_codes.generate")).await?;
+    let codes =
+        two_factor::replace_recovery_codes(&cloud, &mut tx, &attempt(&caller, "recovery_codes.generate")).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(Json(json!({ "recovery_codes": codes })).into_response())
 }

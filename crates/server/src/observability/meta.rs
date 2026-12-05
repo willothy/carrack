@@ -11,8 +11,8 @@ use gantry_core::{
     encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
-        TeamSource, TrustPolicy, User, UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SamlConnection, SignIn, SsoCode, SsoConnection,
+        SsoPolicy, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User, UserIdentity, VerifiedDomain,
     },
     meta::MetaStore,
     model::{
@@ -20,7 +20,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -149,6 +149,17 @@ instrumented! {
     take_sso_state(id: &str) -> Option<SsoState>;
     create_sso_code(code: &SsoCode) -> ();
     take_sso_code(id: &str) -> Option<SsoCode>;
+    saml_connection(org_id: &str) -> Option<SamlConnection>;
+    put_saml_connection(connection: &SamlConnection, audit: &AuditRecord) -> ();
+    delete_saml_connection(org_id: &str, audit: &AuditRecord) -> bool;
+    record_saml_assertion(issuer: &str, id: &str, expires_at: DateTime<Utc>) -> bool;
+    verified_domains(org_id: &str) -> Vec<VerifiedDomain>;
+    put_verified_domain(domain: &VerifiedDomain, audit: &AuditRecord) -> ();
+    delete_verified_domain(org_id: &str, domain: &str, audit: &AuditRecord) -> bool;
+    sso_policy(org_id: &str) -> Option<SsoPolicy>;
+    put_sso_policy(policy: &SsoPolicy, audit: &AuditRecord) -> ();
+    put_session_sign_in(token_id: &str, sign_in: &SignIn) -> ();
+    session_sign_in(token_id: &str) -> Option<SignIn>;
     create_trust_policy(policy: &TrustPolicy, audit: &AuditRecord) -> ();
     trust_policy(org_id: &str, id: &str) -> Option<TrustPolicy>;
     list_trust_policies(org_id: &str) -> Vec<TrustPolicy>;
@@ -220,6 +231,7 @@ instrumented! {
     is_instance_admin(user_id: &str) -> bool;
     grant_instance_admin(user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> bool;
     revoke_instance_admin(user_id: &str, audit: &AuditRecord) -> bool;
+    revoke_instance_admin_unless_last(user_id: &str, audit: &AuditRecord) -> AdminRevoke;
     org_security(org_id: &str) -> Option<OrgSecurity>;
     put_org_security(security: &OrgSecurity, audit: &AuditRecord) -> ();
     user_tokens(user_id: &str) -> Vec<Token>;

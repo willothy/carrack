@@ -24,8 +24,56 @@ env:
   TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
+  # What a pull request touches, so it runs only the checks that depend on it. Everything else (pushes to main, the
+  # schedule) skips the filter, and every output falls back to true. A change to this file runs every check.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      cargo: ${{ steps.filter.outputs.cargo || 'true' }}
+      dashboard: ${{ steps.filter.outputs.dashboard || 'true' }}
+      site: ${{ steps.filter.outputs.site || 'true' }}
+      workflows: ${{ steps.filter.outputs.workflows || 'true' }}
+      image-rust: ${{ steps.filter.outputs.image-rust || 'true' }}
+      image-dashboard: ${{ steps.filter.outputs.image-dashboard || 'true' }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            cargo:
+              - "**/Cargo.toml"
+              - Cargo.lock
+              - deny.toml
+              - .github/workflows/security.yml
+            dashboard:
+              - dashboard/**
+              - .github/workflows/security.yml
+            site:
+              - site/**
+              - .github/workflows/security.yml
+            workflows:
+              - .github/**
+            image-rust:
+              - Dockerfile
+              - .dockerignore
+              - .trivyignore
+              - crates/**
+              - Cargo.toml
+              - Cargo.lock
+              - rust-toolchain.toml
+              - .github/workflows/security.yml
+            image-dashboard:
+              - dashboard/**
+              - .trivyignore
+              - .github/workflows/security.yml
+
   # Advisories (vulnerable, unmaintained, unsound, yanked), licenses, banned crates, and sources (crates.io only).
   cargo-deny:
+    needs: changes
+    if: needs.changes.outputs.cargo == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -38,11 +86,16 @@ jobs:
 
   # The dashboard and the homepage (site/), each with its own lockfile.
   pnpm-audit:
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true' || needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         directory: [dashboard, site]
+        exclude:
+          - directory: ${{ needs.changes.outputs.dashboard != 'true' && 'dashboard' || 'none' }}
+          - directory: ${{ needs.changes.outputs.site != 'true' && 'site' || 'none' }}
     defaults:
       run:
         working-directory: ${{ matrix.directory }}
@@ -74,6 +127,8 @@ jobs:
   # Workflow security: unpinned actions, template injection, excessive permissions, credential persistence,
   # cache poisoning.
   workflows:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -86,17 +141,19 @@ jobs:
   # The images the release publishes, built for linux/amd64 and scanned for OS packages and (through
   # cargo-auditable) Rust crates. Fails on critical and high findings that have a fix.
   images:
+    needs: changes
+    if: needs.changes.outputs.image-rust == 'true' || needs.changes.outputs.image-dashboard == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: rust
-            context: .
-            targets: gantry gantry-cloud
-          - name: dashboard
-            context: dashboard
-            targets: dashboard
+        image: [rust, dashboard]
+        exclude:
+          - image: ${{ needs.changes.outputs.image-rust != 'true' && 'rust' || 'none' }}
+          - image: ${{ needs.changes.outputs.image-dashboard != 'true' && 'dashboard' || 'none' }}
+    env:
+      CONTEXT: ${{ matrix.image == 'rust' && '.' || 'dashboard' }}
+      TARGETS: ${{ matrix.image == 'rust' && 'gantry gantry-cloud' || 'dashboard' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -104,9 +161,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build
         env:
-          CONTEXT: ${{ matrix.context }}
-          TARGETS: ${{ matrix.targets }}
-          SCOPE: scan-${{ matrix.name }}
+          SCOPE: scan-${{ matrix.image }}
         run: |
           for target in $TARGETS; do
             flags=(--load --tag "gantry-scan/$target:ci" --cache-from "type=gha,scope=$SCOPE")
@@ -115,8 +170,6 @@ jobs:
             docker buildx build "${flags[@]}" "$CONTEXT"
           done
       - name: Scan with Trivy
-        env:
-          TARGETS: ${{ matrix.targets }}
         run: |
           mkdir -p "$RUNNER_TEMP/trivy"
           status=0

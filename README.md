@@ -4,7 +4,8 @@ A package and container registry in a box: one container, backed by object stora
 (container), npm, and cargo registries with fine-grained tokens and a tamper-evident audit log.
 
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
-with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
+with the real npm and cargo CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
 registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
@@ -190,6 +191,30 @@ curl -X POST https://registry.example.com/api/v1/orgs/acme/teams \
        "grants": [{"registries": "containers", "actions": ["read", "write"]}]}'
 ```
 
+For SAML 2.0 instead, give the IdP Gantry's SP metadata (`https://registry.example.com/auth/acme/saml/metadata`,
+also its entity id; the ACS is `…/auth/acme/saml/acs`), then connect it by its metadata URL (or upload the XML as
+`metadata_xml`). Responses must be signed; every signing certificate in the metadata is trusted, so key rollovers
+keep working, and saving again refetches the URL. The dashboard's single sign-on page does the same, and its
+**Test connection** runs a sign-in that shows what the IdP asserted:
+
+```sh
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/sso \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' \
+  -d '{"protocol": "saml", "metadata_url": "https://idp.example.com/saml/metadata",
+       "email_attribute": "email", "groups_attribute": "groups", "allowed_domains": ["example.com"]}'
+```
+
+To require SSO for an email domain, verify it with a DNS TXT record, then turn on enforcement. People at the domain
+can then reach the org only through its SSO, and sessions they started another way stop working there:
+
+```sh
+curl -X POST https://registry.example.com/api/v1/orgs/acme/sso/domains -d '{"domain": "example.com"}' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json'   # returns the TXT record
+curl -X POST https://registry.example.com/api/v1/orgs/acme/sso/domains/example.com/verify -H "Authorization: Bearer $GANTRY_TOKEN"
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/sso/enforcement -d '{"enforced": true}' \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json'
+```
+
 People sign in through the dashboard and get a session (`gtu_…`) that works with the API and with docker, npm,
 and cargo. Tokens they create are bound to them and never do more than they can. For CI, add a trust policy and
 exchange the job's OIDC token instead of storing a secret:
@@ -230,7 +255,10 @@ backoff until the cloud accepts. No secret is shared: the server proves itself w
   domains (`PUT /api/v1/orgs/acme/domains {"domains": [{"domain": "acme.com", "role": "member"}]}`).
 - One session works in every org the person belongs to on that server. Members, teams, roles, and tokens stay on
   the server, as do audit events.
-- Per-org SSO is off. Invitations and auto-join domains also work with per-org SSO: signing in through an org's
+- Per-org SSO is off; companies connect their OIDC or SAML IdP at Gantry Cloud (`PUT /v1/companies/{id}/sso`),
+  and with `PUT /v1/companies/{id}/enforcement` their verified domains can sign in only that way. An org can
+  still require SSO for its verified domains: then only sessions from the company's SSO act in it.
+- Invitations and auto-join domains also work with per-org SSO: signing in through an org's
   connection accepts that org's invitation (even outside its allowed domains), and a matching domain sets the new
   member's role.
 
@@ -252,8 +280,12 @@ asks for a code or a passkey, and passing it replaces the browser's session with
 a way to sign in, removing one, or regenerating codes needs a current code, or a passkey on the cloud's
 `/account/verify` page, which lets that browser change the account for five minutes. Over HTTPS the session cookie is
 `__Host-gantry_cloud`. Wrong codes are limited to 5 per 15 minutes
-and 20 per day per account. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second
-factor: the company's identity provider decides that, and the ID token's `amr` says how the person signed in. Passkeys
+and 20 per day per browser session or token, so someone holding only the first factor spends their own attempts, and
+to 100 a day across the account, after which authenticator codes stop being checked but recovery codes and passkeys
+still work. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second factor: the
+company's identity provider decides that, and the ID token's `amr` says how the person signed in. That includes
+accounts at the company's verified domain created before it, with their own two-factor authentication: the company
+controls those mailboxes anyway ([docs/security.md](docs/security.md#b3-the-registry-server-and-gantry-cloud)). Passkeys
 are bound to `GANTRY_CLOUD_WEBAUTHN_RP_ID` (default: the cloud's public host; `auth.gantry.willothy.dev` in
 production), so changing it orphans every passkey.
 
@@ -474,6 +506,7 @@ cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, nod
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
 cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, node, cargo, jq; ports 5211, 5212, 5215
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
+cargo build -p gantry-server -p gantry-cloud && scripts/saml-e2e.sh    # docker, jq; ports 5242-5247, Keycloak 8481
 cargo build -p gantry-server -p gantry-cloud && scripts/scim-e2e.sh    # docker, node, cargo, jq; ports 5234-5238
 cargo build -p gantry-server && scripts/signing-e2e.sh       # docker, cosign v3, jq, the internet (cgr.dev); port 5265
 cargo deny check                                             # advisories, licenses, bans, sources (deny.toml)
@@ -570,6 +603,7 @@ scripts/dev-gantry.sh &                                  # state in dashboard/.g
 GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
 pnpm test                                                # Playwright tests; starts what is not running
 SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts e2e/shell-screenshots.spec.ts e2e/cloud-screenshots.spec.ts e2e/cloud-security.spec.ts  # light and dark
+pnpm exec playwright test -c playwright.saml.config.ts   # SAML setup and sign-in against Keycloak (5248, 5249, 8481)
 ```
 
 The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_PORT`, `GANTRY_DEV_DEX_PORT`,

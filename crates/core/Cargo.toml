@@ -31,4 +31,5 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 ulid.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true

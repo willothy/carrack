@@ -7,7 +7,7 @@ use chrono::Utc;
 use gantry_core::{
     Ctx, Error, Gantry, Result,
     audit::{Actor, AuditRecord},
-    identity::{SsoConnection, TeamSource, User, UserIdentity},
+    identity::{Role, SignIn, TeamSource, User, UserIdentity},
     model::{Org, new_id},
     scim::ScimMemberFilter,
 };
@@ -37,11 +37,19 @@ fn audit(ctx: &Ctx, org_id: Option<&str>, user: &User, action: &str, details: Va
 /// for their verified email (`pending`). A first sign-in with pending users
 /// becomes the oldest of them, so that org's member keeps their id. Refuses a
 /// suspended user. Events go to `org_id`'s chain, and each claim to the
-/// chain of the org that provisioned the pending user.
-async fn user(gantry: &Gantry, ctx: &Ctx, org_id: Option<&str>, issuer: &str, profile: &Profile) -> Result<User> {
+/// chain of the org that provisioned the pending user. `sign_in` is how this
+/// sign-in came about, for SSO enforcement.
+async fn user(
+    gantry: &Gantry,
+    ctx: &Ctx,
+    org_id: Option<&str>,
+    issuer: &str,
+    sign_in: &SignIn,
+    profile: &Profile,
+) -> Result<User> {
     let meta = &gantry.meta;
     let now = Utc::now();
-    let mut pending = pending(gantry, org_id, profile).await?;
+    let mut pending = pending(gantry, org_id, sign_in, profile).await?;
     if pending.iter().any(|p| p.suspended_at.is_some()) {
         return Err(Error::forbidden("this account is suspended"));
     }
@@ -99,12 +107,12 @@ async fn user(gantry: &Gantry, ctx: &Ctx, org_id: Option<&str>, issuer: &str, pr
 /// qualify: its IdP asserts email for that org alone. Through a server-wide
 /// issuer (Gantry Cloud, or the server's own sign-in), trusted to assert email
 /// for every org as for invitations, every org's do. This is the only place a
-/// pending user is chosen, so SSO enforcement for a verified domain must drop
-/// here the pending users of every enforcing org whose connection this
-/// sign-in did not come through.
-async fn pending(gantry: &Gantry, org_id: Option<&str>, profile: &Profile) -> Result<Vec<User>> {
+/// pending user is chosen, so SSO enforcement for a verified domain drops
+/// here the pending users of every enforcing org whose SSO this sign-in did
+/// not come through (`Gantry::sso_shuts_out`).
+async fn pending(gantry: &Gantry, org_id: Option<&str>, sign_in: &SignIn, profile: &Profile) -> Result<Vec<User>> {
     let meta = &gantry.meta;
-    let mut pending: Vec<User> = match org_id {
+    let pending: Vec<User> = match org_id {
         Some(org_id) => meta
             .scim_members(org_id, &ScimMemberFilter::Email(profile.email.clone()))
             .await?
@@ -120,8 +128,17 @@ async fn pending(gantry: &Gantry, org_id: Option<&str>, profile: &Profile) -> Re
             .map(|(u, _)| u)
             .collect(),
     };
-    pending.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-    Ok(pending)
+    let mut claimable = Vec::new();
+    'users: for user in pending {
+        for membership in meta.user_memberships(&user.id).await? {
+            if gantry.sso_shuts_out(&membership.org_id, &profile.email, sign_in).await? {
+                continue 'users;
+            }
+        }
+        claimable.push(user);
+    }
+    claimable.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    Ok(claimable)
 }
 
 /// Merges each pending user into `user`: every org that provisioned one
@@ -145,11 +162,13 @@ pub async fn provision(
     gantry: &Gantry,
     ctx: &Ctx,
     org: &Org,
-    connection: &SsoConnection,
+    issuer: &str,
+    sign_in: &SignIn,
+    default_role: Role,
     profile: Profile,
 ) -> Result<User> {
     let meta = &gantry.meta;
-    let user = user(gantry, ctx, Some(&org.id), &connection.issuer, &profile).await?;
+    let user = user(gantry, ctx, Some(&org.id), issuer, sign_in, &profile).await?;
     if meta.membership(&org.id, &user.id).await?.is_some_and(|m| m.suspended_at.is_some()) {
         return Err(Error::forbidden(format!("your membership in {} is suspended", org.slug)));
     }
@@ -167,7 +186,7 @@ pub async fn provision(
     }
     if !accepted && meta.membership(&org.id, &user.id).await?.is_none() {
         let domain = meta.org_domains(&org.id).await?.into_iter().find(|d| d.domain == profile.domain());
-        let role = domain.as_ref().map_or(connection.default_role, |d| d.role);
+        let role = domain.as_ref().map_or(default_role, |d| d.role);
         let details = json!({ "email": user.email, "role": role, "source": "sso", "domain": domain.map(|d| d.domain) });
         meta.set_membership(&org.id, &user.id, role, &audit(ctx, Some(&org.id), &user, "member.add", details)).await?;
     }
@@ -202,9 +221,15 @@ pub async fn provision(
 /// Finds or creates a user who signed in through Gantry Cloud, and adds them
 /// to every org that auto-joins their verified email's domain. Nothing else
 /// grants membership: invitations are accepted explicitly.
-pub async fn provision_cloud(gantry: &Gantry, ctx: &Ctx, issuer: &str, profile: Profile) -> Result<User> {
+pub async fn provision_cloud(
+    gantry: &Gantry,
+    ctx: &Ctx,
+    issuer: &str,
+    sign_in: &SignIn,
+    profile: Profile,
+) -> Result<User> {
     let meta = &gantry.meta;
-    let user = user(gantry, ctx, None, issuer, &profile).await?;
+    let user = user(gantry, ctx, None, issuer, sign_in, &profile).await?;
     for (org_id, role) in meta.domain_orgs(profile.domain()).await? {
         if meta.membership(&org_id, &user.id).await?.is_some() {
             continue;

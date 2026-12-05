@@ -246,6 +246,10 @@ pub struct ServeArgs {
     /// under a lease, and pick up new keys without a restart.
     #[arg(help_heading = "Authentication", long, env = "GANTRY_SESSION_KEY_ROTATION", default_value = "24h")]
     pub session_key_rotation: Period,
+    /// A DNS server (address:port) for the TXT lookups that verify an org's
+    /// email domains for SSO enforcement, instead of the system's resolver.
+    #[arg(help_heading = "Authentication", long, env = "GANTRY_DNS_SERVER")]
+    pub dns_server: Option<std::net::SocketAddr>,
 
     #[command(flatten)]
     pub keyring: KeyringArgs,

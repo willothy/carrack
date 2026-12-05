@@ -37,6 +37,7 @@ flowchart LR
 | `gantry-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `gantry-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `gantry-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
+| `gantry-saml` | A SAML 2.0 service provider: IdP metadata, AuthnRequests, and strict response verification (pure Rust) |
 | `gantry-server` | The `gantry` binary, configuration, the `/api/v1` management API, `/auth` sign-in, and cloud mode |
 | `gantry-cloud` | The `gantry-cloud` binary: accounts, sign-in, the OpenID Connect provider, and the tenant registry (Postgres) |
 
@@ -442,6 +443,119 @@ sequenceDiagram
 - `gantry-oidc` holds discovery, key caching, verification, and the code flow; the server's `auth` module holds
   the routes and provisioning.
 
+### SAML
+
+An org's SSO connection is OIDC or SAML 2.0, never both: saving one replaces the other in one transaction
+(`MetaStore::put_saml_connection`, `put_sso_connection`). A SAML connection holds the IdP's entity id, its
+HTTP-Redirect sign-in URL, every signing certificate it lists (so a key rollover keeps working), where its metadata
+came from (a URL, fetched through `gantry_outbound` on every save, or an upload), the attribute mapping (email, name,
+groups), allowed domains, the default role, and whether IdP-initiated sign-in is accepted. Gantry is the service
+provider: its entity id is `{public_url}/auth/{org}/saml/metadata`, which also serves its SP metadata, and its ACS
+is `POST {public_url}/auth/{org}/saml/acs`.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant D as Dashboard
+  participant G as Gantry
+  participant I as SAML IdP
+  D->>B: redirect to /auth/{org}/login?redirect_uri&state&code_challenge
+  B->>G: GET /auth/{org}/login
+  G->>G: store the sign-in (AuthnRequest ID, dashboard state, PKCE) under a random RelayState
+  G->>B: redirect to the IdP with a deflated AuthnRequest and RelayState
+  B->>I: sign in
+  I->>B: auto-submitting form
+  B->>G: POST /auth/{org}/saml/acs (SAMLResponse, RelayState)
+  G->>G: take the sign-in, verify the response, record the assertion ID, provision, 60 s code
+  G->>B: redirect to redirect_uri?code&state
+  D->>G: POST /auth/token {code, code_verifier}
+```
+
+Verification (`gantry_saml::verify_response`) treats the XML as hostile and fails closed:
+
+- **Parsing.** A linear scan runs before roxmltree and refuses nesting deeper than 64, more than 1,024 namespace
+  declarations or 8,192 attributes (256 on one element), and any start tag naming an attribute twice: roxmltree
+  resolves namespaces in time that grows with the cube of the declarations (a 245 KB response once cost minutes of
+  CPU) and accepts a repeated `xmlns`, which is not well-formed and would let canonicalization and the reader
+  disagree on an element's namespace. Then roxmltree with DTDs refused, so no entities of any kind, at most 20,000
+  nodes and 512 KiB of base64. Verification and metadata parsing run on the blocking pool behind a small semaphore
+  (`gantry_core::limits::cpu_bound`), so they never stall the runtime. Comments and processing instructions anywhere in the response are refused: they are not covered
+  by exclusive canonicalization, so text split by one (`<NameID>ada@acme.com<!---->.evil.com</NameID>`) could read
+  differently than it was signed.
+- **Signatures.** Checked only against the connection's certificates (keys in `KeyInfo` are ignored), RSA of 2048
+  bits or more or ECDSA P-256, SHA-256/384/512 (SHA-1 is refused), exclusive canonicalization, exactly the
+  enveloped-signature and exclusive canonicalization transforms, and exactly one reference, to `#ID` of the element
+  holding the signature. Either the Response or the Assertion (or both) must be signed; a present signature that
+  fails is never excused by the other one.
+- **Signature wrapping.** Every `ID` in the document must be unique, the root must be one `Response` holding exactly
+  one `Assertion` as a direct child, and no other `Assertion` or `Response` may appear anywhere (in `Extensions`, in
+  `ds:Object`, nested in the forged assertion). The verified element is then used by reference: every value is read
+  from that node, never found again by searching the document.
+- **Conditions.** `Destination` (required on a signed Response) and the bearer `Recipient` must be the ACS URL, every
+  `AudienceRestriction` must include the SP entity id, issuers must be the IdP's entity id, `InResponseTo` must be
+  the stored AuthnRequest's ID (and absent for IdP-initiated sign-in), `NotBefore`/`NotOnOrAfter` and
+  `SessionNotOnOrAfter` hold with 60 s of skew, and the assertion is at most 10 minutes old. Transient NameIDs are
+  refused: they name nobody across sign-ins. Encrypted assertions are not supported.
+- **Replay.** The assertion ID is recorded with `MetaStore::record_saml_assertion` until the assertion could no
+  longer be accepted; the check and insert are one atomic step, so replicas sharing a database accept it once.
+- **Identity.** A user is keyed by `(saml:{org id}:{IdP entity id}, NameID)`, and the replay cache by the same
+  issuer: an entity ID is whatever an org's metadata claims, so another org copying it (with its own certificate)
+  reaches only users of its own. OIDC identities stay keyed by `(issuer, sub)` across orgs: the issuer's keys come
+  from its own discovery document, so no org can mint a token for someone else's `sub`, and two orgs on one issuer
+  only ever see the same person. The email comes from the mapped attribute (or common attribute names, then the
+  NameID), normalized (`identity::normalize_email`: NFKC, no invisible or control characters, no trailing dot, no
+  domain label mixing scripts, IDNA ASCII), and the org's IdP is trusted for it as an OIDC IdP is for
+  `email_verified`. Groups sync teams exactly as an OIDC groups claim does.
+
+Every sign-in Gantry starts (OIDC and SAML, and through Gantry Cloud) is bound to the browser that started it
+against login CSRF: the pending sign-in is stored under a hash of its `state` or RelayState and a secret in the
+`gantry_sign_in` cookie (`SameSite=None; Secure` over https, since the IdP posts the SAML response cross-site;
+`Lax` in development), so a response finished in another browser finds nothing. Gantry Cloud binds its GitHub,
+Google, company OIDC and SAML sign-ins the same way (`gantry_login`).
+
+IdP-initiated sign-in is off unless the connection opts in. Such a response answers no sign-in started here, so it
+cannot be tied to the browser, and has no dashboard PKCE: Gantry sends it to the connection's
+`idp_initiated_redirect_uri` (an allowed dashboard origin) with `idp_initiated=true&org=…` and a code that redeems
+without a verifier. Since a link could carry someone else's code, the dashboard first asks `POST
+/auth/token/inspect` whom it signs in and asks "Continue as X to Y?" before redeeming it; Gantry Cloud likewise
+shows "Continue as X?" (bound to the browser) before opening a session from an IdP-initiated response. `POST /api/v1/orgs/{org}/sso/test` starts a test sign-in: the response is verified (and its
+assertion consumed) exactly like a real one, then the browser returns to the dashboard with what the IdP asserted
+(`sso_test=ok&email&name&name_id&groups`, or `sso_test=error&error_description`), and nobody is signed in.
+
+AuthnRequests are not signed, so IdPs must not require signed requests. **Why not a library:** the Rust SAML crates
+either verify signatures through libxmlsec1 and libxml2 (samael), which would put C libraries into the musl static
+binary and the distroless image, or are months old with little review behind them, and both match the verified
+element back by ID rather than by reference. `gantry-saml` builds on reviewed parts (roxmltree, RustCrypto's `rsa`,
+`p256`, `sha2`, `x509-cert`) and implements only the subset SAML IdPs use, with test vectors for each attack and a
+response Keycloak signed as an interoperability check.
+
+### SSO enforcement
+
+An org may require that people at its **verified domains** reach it only through its SSO. A domain is verified with
+a TXT record at `_gantry-verification.<domain>` holding `gantry-verification=<token>` (`GANTRY_DNS_SERVER` points
+lookups at a specific resolver). Several orgs may verify one domain: verification only ever restricts sign-in to the
+org that holds it. Enforcement is opt-in (`PUT /api/v1/orgs/{org}/sso/enforcement`), audited
+(`sso.enforcement.update`, `sso.domain.*`), needs a verified domain and an SSO connection, and is refused to an
+administrator whose own session it would shut out.
+
+Every session records how it signed in (`MetaStore::put_session_sign_in`): the org connection that issued it, or,
+for Gantry Cloud sessions, the `sso_domains` the cloud attested. On every request, `Gantry::sso_blocks` checks a
+session in each org it would act in: if the org enforces SSO and the user's email is at a verified domain, the
+session must come from the org's current connection (self-hosted) or name that domain in `sso_domains` (cloud mode),
+or it acts there with no role, as if it were not a member. Sessions with no record (created before this, or whose
+record failed to write) count as signed in another way. So turning enforcement on, or replacing the connection, cuts
+off other sessions at their next request; turning it off restores them. `/me` marks such memberships
+`sso_required`.
+
+User-bound API tokens are held to the same rule, the way GitHub requires personal tokens to be SSO-authorized: a
+token created from a session carries a copy of that session's record (a token created by another token, its
+record), and an enforcing org refuses a token whose record would not satisfy it with a 403 that names the org and
+says how to authorize the token. That covers tokens created before enforcement was on and tokens without a record.
+The way back in is `POST /api/v1/orgs/{org}/tokens/{id}/sso` (audited as `token.sso_authorize`): only the token's
+owner, from a sign-in session that came through the org's SSO, whose record the token then takes. Token listings
+mark tokens that need it (`needs_sso_authorization`), and the dashboard's Tokens page offers Authorize. Tokens owned
+by the org and trusted-publishing tokens are not affected.
+
 ### Avatars
 
 People, orgs, and teams get generated avatars ([blobatar](https://github.com/Alain00/blobatar)), drawn in the
@@ -498,14 +612,15 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   is the membership's suspension, so deactivating a user in the IdP suspends them here at once (above). `groups` is
   read-only. Members added another way appear too, with their email as `userName`. DELETE removes the member.
 - **Creating a user** adds an existing person when their email is already known through an issuer the org trusts
-  (`scim::trusted_issuers`: the org's own SSO issuer, or Gantry Cloud in cloud mode). Otherwise it provisions a
+  (`scim::trusted_issuers`: the org's own SSO issuer or SAML IdP entity ID, or Gantry Cloud in cloud mode). Otherwise it provisions a
   *pending* user with no identity, shown as Pending in the dashboard. A pending user belongs to the org that
   provisioned it and to no other: another org's SCIM provisioning the same email gets its own pending user, an
   administrator cannot add another org's pending user to their org (409 until the person signs in), and only the
   owning org's SCIM changes its email and name (which follow SCIM until the person signs in). So no org can change
   an email another org's pending membership waits on.
 - **Claiming.** A sign-in with a verified email claims the pending users it may (`provision::pending`, the one
-  place SSO enforcement must gate): through an org's own connection only that org's, since its IdP asserts email
+  place SSO enforcement gates: an enforcing org's pending users at its verified domains are claimed only through
+  its SSO, `Gantry::sso_shuts_out`): through an org's own connection only that org's, since its IdP asserts email
   for that org alone; through Gantry Cloud (trusted to assert email for every org, as for invitations) every
   org's. A first sign-in becomes the oldest of them (`user.link`, in that org's chain), so that member keeps their
   user id; every other is merged into the person (`MetaStore::merge_pending_user`, one transaction, `user.claim`
@@ -612,11 +727,26 @@ joins the account with the same verified email, or creates one. Upstream IdPs ar
 cloud's own pages (`/login`) are server-rendered in the dashboard's theme; a browser session is an HttpOnly,
 `SameSite=Lax` cookie (`gcs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
 
-**Company SSO.** A company connects its IdP (`PUT /v1/companies/{id}/sso`) and proves each email domain with a TXT
-record at `_gantry-verification.<domain>`. A verified domain belongs to one company. People at it choose "Continue
-with company SSO", and the cloud accepts from that IdP only verified emails at the company's verified domains, so
-a company cannot sign in someone else's address. ID tokens name the companies a session signed in through
-(`companies`).
+**Company SSO.** A company connects its IdP (`PUT /v1/companies/{id}/sso`), over OIDC or SAML 2.0 (the cloud is
+then the service provider, one per company: entity id `{cloud}/login/saml/{company}/metadata`, ACS
+`{cloud}/login/saml/{company}/acs`, verified with `gantry-saml` as on the servers and with assertion IDs recorded in
+Postgres), and proves each email domain with a TXT record at `_gantry-verification.<domain>`. A verified domain
+belongs to one company. People at it choose "Continue with company SSO", and the cloud accepts from that IdP only
+emails at the company's verified domains, so a company cannot sign in someone else's address. ID tokens name the
+companies a session signed in through (`companies`) and, when one of them verified the user's email domain, that
+domain (`sso_domains`), which servers enforcing SSO for the domain accept.
+
+**Company setup** happens on a cloud-mode org's SSO page in the hosted dashboard, which calls the cloud with the
+owner's `gtc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
+/v1/companies/{id}/domains/{domain}`), and a SAML test sign-in (`POST /v1/companies/{id}/sso/test
+{redirect_uri}`, a dashboard page): the response is verified like a real one and the browser returns with
+`sso_test=ok` and the mapped `email`, `name`, and `name_id`, or `sso_test=error`, and nobody is signed in.
+
+**Company enforcement.** With `PUT /v1/companies/{id}/enforcement {enforced: true}` (audited, and refused to an owner
+it would lock out), the company's SSO is the only way into Gantry Cloud for addresses at its verified domains: email
+links are refused before one is sent (the page offers company SSO instead), GitHub and Google sign-ins are refused for
+such an address or for an account it already belongs to, and browser sessions and `gtc_` tokens from any other
+sign-in stop working. Servers then only ever see company-SSO sessions for those people.
 
 ### OpenID Connect provider
 
@@ -1121,13 +1251,19 @@ it (and `/auth`) cross-origin.
 - `GET /orgs/{org}/registries/{registry}/packages` (`?q=` to search), then `/{package}` (URL-encode slashes),
   `/versions`, `/versions/{version}`, `/tags`
 - `GET /orgs/{org}/packages?q=`: search across every registry of the org the caller can read
+- `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own),
+  `POST /orgs/{org}/tokens/{id}/sso` (the owner authorizes their token for the org's SSO)
+- `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`
+
 - `GET|POST /orgs/{org}/tokens`, `DELETE /orgs/{org}/tokens/{id}` (administrators see every token, members their own)
 - `GET /orgs/{org}/members`, `PUT|DELETE /orgs/{org}/members/{user_id}`, `POST .../{user_id}/suspend`, `POST .../{user_id}/reactivate`
 - `GET /orgs/{org}/scim`, `POST|DELETE /orgs/{org}/scim/token` (org administrators)
 - `GET /users`, `GET|DELETE /users/{id}`, `POST /users/{id}/suspend`, `POST /users/{id}/reactivate` (instance administrators)
 - `GET|POST /orgs/{org}/teams`, `GET|PATCH|DELETE /orgs/{org}/teams/{team}`,
   `PUT|DELETE /orgs/{org}/teams/{team}/members/{user_id}`
-- `GET|PUT|DELETE /orgs/{org}/sso` (`PUT` is refused in cloud mode)
+- `GET|PUT|DELETE /orgs/{org}/sso` (OIDC, or SAML with `"protocol": "saml"`; `PUT` is refused in cloud mode),
+  `POST /orgs/{org}/sso/test` (a SAML test sign-in), `GET|POST /orgs/{org}/sso/domains`,
+  `DELETE /orgs/{org}/sso/domains/{domain}`, `POST .../{domain}/verify`, `GET|PUT /orgs/{org}/sso/enforcement`
 - `GET|POST /orgs/{org}/invitations`, `DELETE /orgs/{org}/invitations/{id}`, `GET|PUT /orgs/{org}/domains`
   (org administrators); `GET /invitations` and `POST /invitations/{id}/accept` for the signed-in person
 - `GET|POST /orgs/{org}/trust-policies`, `DELETE /orgs/{org}/trust-policies/{id}`
@@ -1203,7 +1339,8 @@ Org slugs the dashboard uses as top-level paths are reserved (`model::RESERVED_O
 
 Sign-in endpoints under `/auth` take no API credentials: `GET /auth/sso`, `GET /auth/login` (cloud mode),
 `GET /auth/{org}/sso`, `GET /auth/{org}/login`,
-`GET /auth/callback`, `POST /auth/token`, `POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
+`GET /auth/callback`, `POST /auth/token`, `POST /auth/token/inspect` (IdP-initiated codes only),
+`POST /auth/oidc/exchange`, and `POST /auth/logout` (with the session).
 
 ## Dashboard
 
@@ -1288,5 +1425,8 @@ flowchart TD
 5. Retention and garbage collection; metadata durability (Postgres, Turso Cloud sync, bucket change log)
 6. Pull-through caches for OCI registries, npm, and cargo
 7. Gantry Cloud: accounts, the OIDC provider, tenants, and the servers' cloud mode; the dashboard's per-request
+   target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; SAML and SSO
+   enforcement; then SCIM
+
    target resolution, cloud sign-in, invitations, and Self-host area; webhooks and audit export; SCIM and user
    lifecycle; then SAML

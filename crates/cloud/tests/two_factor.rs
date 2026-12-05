@@ -122,6 +122,7 @@ async fn an_authenticator_app_guards_sign_in_and_codes_work_once() {
         .post_form_from(
             &format!("{}/login/two-factor", cloud.url),
             &[("code", &code(&app, 1)), ("return_to", "/")],
+            "https://evil.test",
             "cross-site",
         )
         .await;
@@ -158,37 +159,53 @@ async fn an_authenticator_app_guards_sign_in_and_codes_work_once() {
 }
 
 #[tokio::test]
-async fn wrong_codes_are_rate_limited_per_account() {
+async fn wrong_codes_are_rate_limited_per_session_without_locking_the_owner_out() {
     let Some(cloud) = support::cloud(Default::default()).await else { return };
     let mut browser = first_factor(&cloud, "bob@example.com").await;
     let token = cloud.dashboard_token(&mut browser).await;
     let (app, recovery) = enroll(&cloud, &token).await;
 
-    // Enrolling spent one wrong code already.
+    // Someone with the first factor alone spends their own attempts: over
+    // the limit even a right code is refused in that session, and the
+    // refused attempt spends nothing.
     let mut attacker = first_factor(&cloud, "bob@example.com").await;
-    for _ in 0..4 {
+    for _ in 0..5 {
         assert_eq!(second_factor(&cloud, &mut attacker, "aaaaa-aaaaa").await.status(), StatusCode::BAD_REQUEST);
     }
-    // Over the limit even a right code is refused, from any browser, and the
-    // refused attempt spends nothing.
     let limited = second_factor(&cloud, &mut attacker, &code(&app, 1)).await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(limited.text().await.unwrap().contains("Too many wrong attempts"));
-    let mut owner = first_factor(&cloud, "bob@example.com").await;
-    assert_eq!(second_factor(&cloud, &mut owner, &recovery[1]).await.status(), StatusCode::TOO_MANY_REQUESTS);
-    let (status, body) =
-        cloud.api(Method::DELETE, "/v1/me/two-factor/totp", &token, Some(json!({ "code": recovery[1] }))).await;
-    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited")));
-    assert_eq!(audited(&cloud, "auth.two_factor_failed").await, 5);
-    assert_eq!(audited(&cloud, "auth.two_factor_limited").await, 3);
+    assert_eq!(audited(&cloud, "auth.two_factor_failed").await, 6, "enrolling spent one wrong code");
+    assert_eq!(audited(&cloud, "auth.two_factor_limited").await, 1);
 
-    // The window passes.
+    // The owner, in their own browser, is not locked out.
+    let mut owner = first_factor(&cloud, "bob@example.com").await;
+    assert_eq!(second_factor(&cloud, &mut owner, &code(&app, 1)).await.status(), StatusCode::SEE_OTHER);
+
+    // Across every session, a day's worth of wrong codes stops authenticator
+    // codes being checked at all, but a recovery code still gets the owner in.
     let db = PgPool::connect(&cloud.db_url()).await.unwrap();
-    sqlx::query("UPDATE two_factor_failures SET failed_at = failed_at - interval '16 minutes'")
+    let user_id: String =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'bob@example.com'").fetch_one(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO two_factor_failures (user_id, credential, failed_at) \
+         SELECT $1, 'elsewhere-' || n, now() FROM generate_series(1, 100) AS n",
+    )
+    .bind(&user_id)
+    .execute(&db)
+    .await
+    .unwrap();
+    let mut later = first_factor(&cloud, "bob@example.com").await;
+    assert_eq!(second_factor(&cloud, &mut later, &code(&app, 0)).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(second_factor(&cloud, &mut later, &recovery[1]).await.status(), StatusCode::SEE_OTHER);
+
+    // The windows pass.
+    sqlx::query("UPDATE two_factor_failures SET failed_at = failed_at - interval '25 hours'")
         .execute(&db)
         .await
         .unwrap();
-    assert_eq!(second_factor(&cloud, &mut owner, &recovery[1]).await.status(), StatusCode::SEE_OTHER);
+    let mut again = first_factor(&cloud, "bob@example.com").await;
+    assert_eq!(second_factor(&cloud, &mut again, &recovery[2]).await.status(), StatusCode::SEE_OTHER);
     cloud.cloud.verify_audit().await.unwrap();
 }
 

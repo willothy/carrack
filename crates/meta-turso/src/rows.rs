@@ -5,7 +5,8 @@ use gantry_core::{
     auth::Token,
     gc::{BlobCandidate, GcRun, Period, RetentionPolicy},
     identity::{
-        CloudLink, Invitation, Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TrustPolicy, User,
+        CloudLink, Invitation, Membership, SamlConnection, SsoCode, SsoConnection, SsoPolicy, SsoState, Team,
+        TeamMember, TrustPolicy, User, VerifiedDomain,
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     scim::{ScimGroup, ScimMember, ScimUser},
@@ -353,7 +354,7 @@ pub fn sso_connection(row: &Row) -> Result<SsoConnection> {
 }
 
 pub const SSO_STATE_COLS: &str =
-    "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at";
+    "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at, test";
 
 pub fn sso_state(row: &Row) -> Result<SsoState> {
     Ok(SsoState {
@@ -365,10 +366,11 @@ pub fn sso_state(row: &Row) -> Result<SsoState> {
         client_state: text(row, 5)?,
         code_challenge: text(row, 6)?,
         expires_at: ts(row, 7)?,
+        test: int(row, 8)? != 0,
     })
 }
 
-pub const SSO_CODE_COLS: &str = "id, org_id, user_id, code_challenge, expires_at";
+pub const SSO_CODE_COLS: &str = "id, org_id, user_id, code_challenge, expires_at, sign_in";
 
 pub fn sso_code(row: &Row) -> Result<SsoCode> {
     Ok(SsoCode {
@@ -377,6 +379,51 @@ pub fn sso_code(row: &Row) -> Result<SsoCode> {
         user_id: text(row, 2)?,
         code_challenge: text(row, 3)?,
         expires_at: ts(row, 4)?,
+        sign_in: opt_text(row, 5)?.map(|s| serde_json::from_str(&s).map_err(Error::internal)).transpose()?,
+    })
+}
+
+pub const SAML_CONNECTION_COLS: &str = "org_id, idp_entity_id, sso_url, certificates, metadata_url, email_attribute, \
+     name_attribute, groups_attribute, allowed_domains, default_role, idp_initiated, idp_initiated_redirect_uri, \
+     created_at, updated_at";
+
+pub fn saml_connection(row: &Row) -> Result<SamlConnection> {
+    Ok(SamlConnection {
+        org_id: text(row, 0)?,
+        idp_entity_id: text(row, 1)?,
+        sso_url: text(row, 2)?,
+        certificates: json(row, 3)?,
+        metadata_url: opt_text(row, 4)?,
+        email_attribute: opt_text(row, 5)?,
+        name_attribute: opt_text(row, 6)?,
+        groups_attribute: opt_text(row, 7)?,
+        allowed_domains: json(row, 8)?,
+        default_role: text(row, 9)?.parse()?,
+        idp_initiated: int(row, 10)? != 0,
+        idp_initiated_redirect_uri: opt_text(row, 11)?,
+        created_at: ts(row, 12)?,
+        updated_at: ts(row, 13)?,
+    })
+}
+
+pub const VERIFIED_DOMAIN_COLS: &str = "org_id, domain, token, verified_at, created_at";
+
+pub fn verified_domain(row: &Row) -> Result<VerifiedDomain> {
+    Ok(VerifiedDomain {
+        org_id: text(row, 0)?,
+        domain: text(row, 1)?,
+        token: text(row, 2)?,
+        verified_at: opt_ts(row, 3)?,
+        created_at: ts(row, 4)?,
+    })
+}
+
+pub fn sso_policy(row: &Row) -> Result<SsoPolicy> {
+    Ok(SsoPolicy {
+        org_id: text(row, 0)?,
+        enforced: int(row, 1)? != 0,
+        updated_at: ts(row, 2)?,
+        updated_by: opt_text(row, 3)?,
     })
 }
 

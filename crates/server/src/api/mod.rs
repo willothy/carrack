@@ -15,10 +15,13 @@ mod orgs;
 mod packages;
 mod registries;
 mod retention;
+mod saml;
 mod scim;
 mod sessions;
 mod signatures;
 mod sso;
+mod sso_domains;
+mod sso_enforcement;
 mod teams;
 mod tokens;
 mod trust_policies;
@@ -64,6 +67,9 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(domains::routes())
         .merge(teams::routes())
         .merge(sso::routes())
+        .merge(saml::routes())
+        .merge(sso_domains::routes())
+        .merge(sso_enforcement::routes())
         .merge(trust_policies::routes())
         .merge(audit::routes())
         .merge(gc::routes())

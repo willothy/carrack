@@ -82,7 +82,7 @@ impl From<Error> for OciError {
             Error::DigestMismatch { .. } => Self::digest_invalid(err.to_string()),
             Error::Conflict(message) => Self::new(StatusCode::CONFLICT, "DENIED", message),
             Error::Unauthenticated => Self::unauthorized(),
-            Error::Forbidden(_) => Self::denied(),
+            Error::Forbidden(message) => Self::new(StatusCode::FORBIDDEN, "DENIED", message),
             Error::Upstream(_) => Self::new(StatusCode::BAD_GATEWAY, "UNAVAILABLE", err.to_string()),
             Error::Storage(_) | Error::Database(_) | Error::Internal(_) => {
                 tracing::error!(error = %err, "registry request failed");
