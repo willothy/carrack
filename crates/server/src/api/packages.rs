@@ -8,15 +8,15 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     auth::Action,
     model::{Package, Registry, RegistryFormat, Tag, Version, total_sizes},
     search::PackageCursor,
     signing::SignaturePolicy,
 };
-use gantry_oci::contents::{BlobEntry, ManifestEntry};
+use carrack_oci::contents::{BlobEntry, ManifestEntry};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -99,7 +99,7 @@ async fn summarize(
     });
     let ids: Vec<String> = packages.iter().map(|p| p.id.clone()).collect();
     let latest: HashMap<String, Version> =
-        state.gantry.meta.latest_versions(&ids).await?.into_iter().map(|v| (v.package_id.clone(), v)).collect();
+        state.carrack.meta.latest_versions(&ids).await?.into_iter().map(|v| (v.package_id.clone(), v)).collect();
     let packages = packages
         .into_iter()
         .map(|package| {
@@ -126,7 +126,7 @@ async fn list(
 ) -> Result<Json<PackagePage>, ApiError> {
     let (_, registry) = readable_registry(&state, &ctx, &org, &registry).await?;
     let limit = page.limit();
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let registries = [registry];
     let page = match page.query() {
         Some(query) => {
@@ -152,11 +152,11 @@ async fn search_org(
 ) -> Result<Json<PackagePage>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
     let query = page.query().ok_or_else(|| Error::invalid("search needs a query `q`"))?;
-    let mut registries = state.gantry.meta.list_registries(&org.id).await?;
+    let mut registries = state.carrack.meta.list_registries(&org.id).await?;
     registries.retain(|r| ctx.principal.can(r, None, Action::Read));
     let ids: Vec<String> = registries.iter().map(|r| r.id.clone()).collect();
     let limit = page.limit();
-    let found = state.gantry.meta.search_packages(&ids, query, page.cursor()?.as_ref(), limit + 1).await?;
+    let found = state.carrack.meta.search_packages(&ids, query, page.cursor()?.as_ref(), limit + 1).await?;
     Ok(Json(summarize(&state, &ctx, &registries, found, limit, |p| format!("{}:{}", p.id, p.name)).await?))
 }
 
@@ -176,7 +176,7 @@ async fn delete(
     let (org, registry, package) = authorized_package(&state, &ctx, path, Action::Delete).await?;
     let target = format!("{}/{}/{}", org.slug, registry.slug, package.name);
     let audit = ctx.audit(Some(&org.id), "package.delete", target, json!({}));
-    state.gantry.meta.delete_package(&package.id, &audit).await?;
+    state.carrack.meta.delete_package(&package.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -217,7 +217,7 @@ async fn covering_policy(
     if registry.format != RegistryFormat::Oci {
         return Ok(None);
     }
-    let policy = state.gantry.meta.signature_policy(&registry.id).await?;
+    let policy = state.carrack.meta.signature_policy(&registry.id).await?;
     Ok(policy.filter(|p| p.covers(&package.name)))
 }
 
@@ -231,13 +231,13 @@ async fn list_versions(
     Path(path): Path<(String, String, String)>,
 ) -> Result<Json<Vec<VersionSummary>>, ApiError> {
     let (_, registry, package) = authorized_package(&state, &ctx, path, Action::Read).await?;
-    let versions = state.gantry.meta.list_versions(&package.id).await?;
-    let totals = total_sizes(&versions, &state.gantry.meta.version_blobs(&package.id).await?);
+    let versions = state.carrack.meta.list_versions(&package.id).await?;
+    let totals = total_sizes(&versions, &state.carrack.meta.version_blobs(&package.id).await?);
     let policy = covering_policy(&state, &registry, &package).await?;
     let mut verdicts = match &policy {
         Some(policy) => {
             let signatures = &state.settings.signatures;
-            signatures.verdicts(&state.gantry, &registry, policy, &package, &versions, LISTING_CHECKS).await?
+            signatures.verdicts(&state.carrack, &registry, policy, &package, &versions, LISTING_CHECKS).await?
         }
         None => HashMap::new(),
     };
@@ -258,15 +258,15 @@ async fn show_version(
     Path((org, registry, package, version)): Path<(String, String, String, String)>,
 ) -> Result<Json<VersionDetail>, ApiError> {
     let (_, registry, package) = authorized_package(&state, &ctx, (org, registry, package), Action::Read).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let found =
         meta.version(&package.id, &version).await?.ok_or_else(|| Error::not_found(format!("version {version}")))?;
     if registry.format == RegistryFormat::Oci {
-        let contents = gantry_oci::contents::contents(&state.gantry, &package, &found).await?;
+        let contents = carrack_oci::contents::contents(&state.carrack, &package, &found).await?;
         let signature = match covering_policy(&state, &registry, &package).await? {
             Some(policy) => {
                 let signatures = &state.settings.signatures;
-                let verdict = signatures.verdict(&state.gantry, &registry, &policy, &package, &found).await?;
+                let verdict = signatures.verdict(&state.carrack, &registry, &policy, &package, &found).await?;
                 Some(SignatureState::new(&policy, verdict))
             }
             None => None,
@@ -291,18 +291,18 @@ async fn delete_version(
 ) -> Result<StatusCode, ApiError> {
     let (org, registry, package) = authorized_package(&state, &ctx, (org, registry, package), Action::Delete).await?;
     let found = state
-        .gantry
+        .carrack
         .meta
         .version(&package.id, &version)
         .await?
         .ok_or_else(|| Error::not_found(format!("version {version}")))?;
     let target = format!("{}/{}/{}@{}", org.slug, registry.slug, package.name, found.version);
     let audit = ctx.audit(Some(&org.id), "version.delete", target, json!({}));
-    state.gantry.meta.delete_version(&found.id, &audit).await?;
+    state.carrack.meta.delete_version(&found.id, &audit).await?;
     if registry.format == RegistryFormat::Oci {
         // The version may have been a signature another manifest's cached
         // verdict relies on.
-        state.gantry.meta.delete_signature_verdicts(&package.id, None).await?;
+        state.carrack.meta.delete_signature_verdicts(&package.id, None).await?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -313,5 +313,5 @@ async fn list_tags(
     Path(path): Path<(String, String, String)>,
 ) -> Result<Json<Vec<Tag>>, ApiError> {
     let (_, _, package) = authorized_package(&state, &ctx, path, Action::Read).await?;
-    Ok(Json(state.gantry.meta.list_tags(&package.id, None, 10_000).await?))
+    Ok(Json(state.carrack.meta.list_tags(&package.id, None, 10_000).await?))
 }

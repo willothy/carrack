@@ -5,7 +5,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::Digest;
+use carrack_core::Digest;
 use serde_json::json;
 
 use crate::{Handler, OciError, Result};
@@ -22,7 +22,7 @@ fn parse_range(value: &str, size: u64) -> Option<Range<u64>> {
 impl Handler<'_> {
     pub(crate) async fn get_blob(&self, digest: &Digest, head: bool) -> Result<Response> {
         let link = match self.package().await? {
-            Some(package) => self.gantry.meta.package_blob(&package.id, digest).await?,
+            Some(package) => self.carrack.meta.package_blob(&package.id, digest).await?,
             None => None,
         };
         let link = match link {
@@ -33,9 +33,9 @@ impl Handler<'_> {
         // A manifest is linked as a blob too: serve its bytes here only as
         // the manifest routes would.
         if !head
-            && self.gantry.meta.signature_policy(&self.repo.registry.id).await?.is_some()
+            && self.carrack.meta.signature_policy(&self.repo.registry.id).await?.is_some()
             && let Some(package) = self.package().await?
-            && let Some(version) = self.gantry.meta.version(&package.id, digest.as_str()).await?
+            && let Some(version) = self.carrack.meta.version(&package.id, digest.as_str()).await?
         {
             self.check_signature(&package, &version, true).await?;
         }
@@ -54,7 +54,7 @@ impl Handler<'_> {
             return Ok(response.header(header::CONTENT_LENGTH, size).body(Body::empty()).expect("valid response"));
         }
         if !self.headers.contains_key(header::RANGE)
-            && let Some(url) = self.gantry.blobs.download_url(digest).await
+            && let Some(url) = self.carrack.blobs.download_url(digest).await
         {
             return Ok(Response::builder()
                 .status(StatusCode::TEMPORARY_REDIRECT)
@@ -65,8 +65,8 @@ impl Handler<'_> {
                 .expect("valid response"));
         }
         let range = self.headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, size));
-        let read = self.gantry.blobs.get(digest, range.clone()).await.map_err(|err| match err {
-            gantry_core::Error::NotFound(_) => OciError::blob_unknown(),
+        let read = self.carrack.blobs.get(digest, range.clone()).await.map_err(|err| match err {
+            carrack_core::Error::NotFound(_) => OciError::blob_unknown(),
             err => err.into(),
         })?;
         let response = match range {
@@ -86,7 +86,7 @@ impl Handler<'_> {
     pub(crate) async fn delete_blob(&self, digest: &Digest) -> Result<Response> {
         let package = self.package().await?.ok_or_else(OciError::blob_unknown)?;
         let audit = self.audit("blob.delete", &format!("@{digest}"), json!({}));
-        if !self.gantry.meta.unlink_blob(&package.id, digest, &audit).await? {
+        if !self.carrack.meta.unlink_blob(&package.id, digest, &audit).await? {
             return Err(OciError::blob_unknown());
         }
         Ok(StatusCode::ACCEPTED.into_response())

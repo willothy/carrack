@@ -32,20 +32,20 @@ mod webhooks;
 use std::sync::Arc;
 
 use axum::Router;
-use gantry_core::{
-    Ctx, Error, Gantry,
+use carrack_core::{
+    Carrack, Ctx, Error,
     auth::{Action, Grant},
     gc::Collector,
     model::{Org, Package, Registry, RegistryFormat},
 };
-use gantry_oidc::Oidc;
+use carrack_oidc::Oidc;
 
 use self::error::ApiError;
 use crate::Settings;
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
-    pub gantry: Arc<Gantry>,
+    pub carrack: Arc<Carrack>,
     pub formats: Arc<Vec<RegistryFormat>>,
     pub oidc: Arc<Oidc>,
     pub collector: Arc<Collector>,
@@ -87,7 +87,7 @@ pub(crate) fn router(state: ApiState) -> Router {
 /// Resolves an org the caller belongs to; other orgs look like they do not
 /// exist. With `admin`, the caller must also administer it.
 async fn member_org(state: &ApiState, ctx: &Ctx, slug: &str, admin: bool) -> Result<Org, ApiError> {
-    let org = match state.gantry.meta.org_by_slug(slug).await? {
+    let org = match state.carrack.meta.org_by_slug(slug).await? {
         Some(org) if ctx.principal.is_member(&org.id) => org,
         _ => return Err(Error::not_found(format!("org {slug}")).into()),
     };
@@ -106,11 +106,11 @@ fn validate_grants(grants: &[Grant]) -> Result<(), ApiError> {
 }
 
 /// Issuers of SSO connections and trust policies are fetched over HTTP(S).
-/// An issuer must be an http(s) URL Gantry may reach (see `gantry_outbound`).
+/// An issuer must be an http(s) URL Carrack may reach (see `carrack_outbound`).
 async fn validate_issuer(state: &ApiState, issuer: &str) -> Result<(), ApiError> {
     match url::Url::parse(issuer) {
         Ok(url) if matches!(url.scheme(), "https" | "http") => {
-            state.gantry.outbound.check_url(issuer).await.map_err(Error::invalid)?;
+            state.carrack.outbound.check_url(issuer).await.map_err(Error::invalid)?;
             Ok(())
         }
         _ => Err(Error::invalid("issuer must be an http(s) URL").into()),
@@ -126,7 +126,7 @@ async fn readable_registry(
 ) -> Result<(Org, Registry), ApiError> {
     let org = member_org(state, ctx, org, false).await?;
     let registry = state
-        .gantry
+        .carrack
         .meta
         .registry(&org.id, registry)
         .await?
@@ -149,7 +149,7 @@ async fn authorized_package(
         return Err(Error::forbidden(format!("this token cannot {action:?} {package}")).into());
     }
     let found = state
-        .gantry
+        .carrack
         .meta
         .package(&registry.id, &package)
         .await?

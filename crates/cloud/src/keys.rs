@@ -4,8 +4,8 @@
 //! before a rotation still verify.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+use carrack_core::{Error, Result, audit::Actor, model::new_id};
 use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{Error, Result, audit::Actor, model::new_id};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
 use serde::Serialize;

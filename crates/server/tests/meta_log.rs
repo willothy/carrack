@@ -1,4 +1,4 @@
-//! The `gantry` binary with a bucket log: a gantry fenced by a replacement
+//! The `carrack` binary with a bucket log: a carrack fenced by a replacement
 //! shuts down with an error so its orchestrator restarts it, a restart on
 //! the superseded data directory refuses to start and says how to recover,
 //! and a graceful shutdown leaves a final snapshot.
@@ -28,17 +28,17 @@ fn spawn(work: &Path, name: &str, token: &str) -> Instance {
     let base = format!("http://127.0.0.1:{port}");
     let output = work.join(format!("{name}-{port}.log"));
     let log = std::fs::File::create(&output).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_gantry"))
+    let child = Command::new(env!("CARGO_BIN_EXE_carrack"))
         .env_clear()
-        .env("GANTRY_DATA_DIR", work.join(name))
-        .env("GANTRY_STORAGE_URL", format!("file://{}", work.join("bucket").display()))
-        .env("GANTRY_META_LOG", "bucket")
-        .env("GANTRY_LISTEN", format!("127.0.0.1:{port}"))
-        .env("GANTRY_PUBLIC_URL", &base)
-        .env("GANTRY_BOOTSTRAP_TOKEN", token)
-        .env("GANTRY_DEFAULT_ORG", "acme")
-        .env("GANTRY_GC_INTERVAL", "0")
-        .env("GANTRY_LOG_JSON", "true")
+        .env("CARRACK_DATA_DIR", work.join(name))
+        .env("CARRACK_STORAGE_URL", format!("file://{}", work.join("bucket").display()))
+        .env("CARRACK_META_LOG", "bucket")
+        .env("CARRACK_LISTEN", format!("127.0.0.1:{port}"))
+        .env("CARRACK_PUBLIC_URL", &base)
+        .env("CARRACK_BOOTSTRAP_TOKEN", token)
+        .env("CARRACK_DEFAULT_ORG", "acme")
+        .env("CARRACK_GC_INTERVAL", "0")
+        .env("CARRACK_LOG_JSON", "true")
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .stdin(Stdio::null())
@@ -52,20 +52,20 @@ impl Instance {
     async fn healthy(&mut self) {
         for _ in 0..150 {
             if let Some(status) = self.child.try_wait().unwrap() {
-                panic!("gantry exited with {status}: {}", self.output());
+                panic!("carrack exited with {status}: {}", self.output());
             }
             if reqwest::get(format!("{}/healthz", self.base)).await.is_ok_and(|r| r.status().is_success()) {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("gantry did not become healthy: {}", self.output());
+        panic!("carrack did not become healthy: {}", self.output());
     }
 
     async fn exits(&mut self) -> ExitStatus {
         match tokio::time::timeout(Duration::from_secs(20), self.child.wait()).await {
             Ok(status) => status.unwrap(),
-            Err(_) => panic!("gantry did not exit: {}", self.output()),
+            Err(_) => panic!("carrack did not exit: {}", self.output()),
         }
     }
 
@@ -99,9 +99,9 @@ impl Instance {
 }
 
 #[tokio::test]
-async fn a_fenced_gantry_exits_and_cannot_restart_on_its_old_data() {
+async fn a_fenced_carrack_exits_and_cannot_restart_on_its_old_data() {
     let work = tempfile::tempdir().unwrap();
-    let token = gantry_core::auth::generate_token().2;
+    let token = carrack_core::auth::generate_token().2;
 
     let mut old = spawn(work.path(), "old", &token);
     old.healthy().await;
@@ -115,16 +115,16 @@ async fn a_fenced_gantry_exits_and_cannot_restart_on_its_old_data() {
     // The old one's next write is refused, and it shuts down with an error.
     assert_eq!(old.create_registry(&token, "lost").await, StatusCode::INTERNAL_SERVER_ERROR);
     let status = old.exits().await;
-    assert!(!status.success(), "fenced gantry exited with {status}");
+    assert!(!status.success(), "fenced carrack exited with {status}");
     let output = old.output();
     assert!(output.contains("fenced from the metadata log; shutting down"), "{output}");
-    assert!(output.contains("another gantry took over the metadata log"), "{output}");
+    assert!(output.contains("another carrack took over the metadata log"), "{output}");
 
     // Restarted by its orchestrator on the same data directory, it refuses
     // to start and says how to recover.
     let mut restarted = spawn(work.path(), "old", &token);
     let status = restarted.exits().await;
-    assert!(!status.success(), "superseded gantry exited with {status}");
+    assert!(!status.success(), "superseded carrack exited with {status}");
     let output = restarted.output();
     assert!(output.contains("superseded"), "{output}");
     assert!(output.contains("Remove meta.db from the data directory"), "{output}");

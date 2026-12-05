@@ -5,7 +5,7 @@
 //! kind of document, and the manifest names a manifest of the repository.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{Digest, Gantry, Result, model::Package};
+use carrack_core::{Carrack, Digest, Result, model::Package};
 use serde_json::Value;
 
 use super::{LAYER_LIMIT, SIMPLE_SIGNING, read_bounded};
@@ -43,7 +43,7 @@ const CONFIG_LIMIT: usize = 4096;
 ///
 /// In both, every layer must be exactly a simple-signing payload, a DSSE
 /// envelope, or a Sigstore bundle, no larger than 1 MiB, that parses as one.
-pub(crate) async fn exemption(gantry: &Gantry, package: &Package, document: &Value) -> Result<Option<&'static str>> {
+pub(crate) async fn exemption(carrack: &Carrack, package: &Package, document: &Value) -> Result<Option<&'static str>> {
     if document.get("manifests").is_some() {
         return Ok(None);
     }
@@ -63,7 +63,7 @@ pub(crate) async fn exemption(gantry: &Gantry, package: &Package, document: &Val
         if !known {
             return Ok(None);
         }
-        let Ok(bytes) = read_bounded(gantry, &digest, LAYER_LIMIT).await? else { return Ok(None) };
+        let Ok(bytes) = read_bounded(carrack, &digest, LAYER_LIMIT).await? else { return Ok(None) };
         let Ok(content) = serde_json::from_slice::<Value>(&bytes) else { return Ok(None) };
         match names(&media_type, &content) {
             Some(digests) => named.extend(digests),
@@ -72,7 +72,7 @@ pub(crate) async fn exemption(gantry: &Gantry, package: &Package, document: &Val
     }
     let exists = |digest: &str| {
         let digest = digest.to_owned();
-        async move { gantry.meta.version(&package.id, &digest).await.map(|v| v.is_some()) }
+        async move { carrack.meta.version(&package.id, &digest).await.map(|v| v.is_some()) }
     };
     let subject = document.pointer("/subject/digest").and_then(Value::as_str);
     if config_type == EMPTY_CONFIG && artifact_type.as_deref().is_some_and(|t| ARTIFACT_TYPES.contains(&t)) {
@@ -84,7 +84,7 @@ pub(crate) async fn exemption(gantry: &Gantry, package: &Package, document: &Val
         };
     }
     let legacy_type = artifact_type.as_deref().is_none_or(|t| ARTIFACT_TYPES.contains(&t));
-    if config_type != IMAGE_CONFIG || !legacy_type || !placeholder_config(gantry, &config).await? {
+    if config_type != IMAGE_CONFIG || !legacy_type || !placeholder_config(carrack, &config).await? {
         return Ok(None);
     }
     for digest in subject.into_iter().map(str::to_owned).chain(named) {
@@ -133,11 +133,11 @@ fn names(media_type: &str, content: &Value) -> Option<Vec<String>> {
 
 /// Whether a config is cosign's placeholder for signature manifests: no OS,
 /// architecture, or container settings, so nothing can run from it.
-async fn placeholder_config(gantry: &Gantry, config: &Value) -> Result<bool> {
+async fn placeholder_config(carrack: &Carrack, config: &Value) -> Result<bool> {
     let Some(digest) = config.get("digest").and_then(Value::as_str).and_then(|d| d.parse::<Digest>().ok()) else {
         return Ok(false);
     };
-    let Ok(bytes) = read_bounded(gantry, &digest, CONFIG_LIMIT).await? else { return Ok(false) };
+    let Ok(bytes) = read_bounded(carrack, &digest, CONFIG_LIMIT).await? else { return Ok(false) };
     let Ok(config) = serde_json::from_slice::<Value>(&bytes) else { return Ok(false) };
     let empty = |key: &str| {
         config.get(key).is_none_or(|v| v.as_str() == Some("") || v.as_object().is_some_and(|o| o.is_empty()))

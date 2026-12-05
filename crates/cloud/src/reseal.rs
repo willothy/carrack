@@ -2,7 +2,7 @@
 //! older key (signing keys, company IdP client secrets) is re-encrypted under
 //! the active one, so the older key can leave the keyring.
 
-use gantry_core::{Result, audit::Actor};
+use carrack_core::{Result, audit::Actor};
 use serde::Serialize;
 use serde_json::json;
 

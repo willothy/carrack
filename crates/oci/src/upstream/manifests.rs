@@ -4,14 +4,14 @@ use axum::{
     http::{HeaderValue, StatusCode},
     response::Response,
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Digest, Error, Result,
     audit::{Actor, AuditRecord},
     digest::{Algorithm, Hasher},
     model::{BlobLink, Publish, RefKind, Version},
     upstream::{CACHE_HEADER, CacheStatus, UpstreamEntry},
 };
+use chrono::Utc;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -47,13 +47,13 @@ impl Handler<'_> {
 
     async fn manifest_by_digest(&self, digest: Digest) -> crate::Result<(Version, CacheStatus)> {
         if let Some(package) = self.package().await?
-            && let Some(version) = self.gantry.meta.version(&package.id, digest.as_str()).await?
+            && let Some(version) = self.carrack.meta.version(&package.id, digest.as_str()).await?
         {
             return Ok((version, CacheStatus::Hit));
         }
-        let remote = Remote::new(self.gantry, &self.repo.registry, &self.repo.name)?;
+        let remote = Remote::new(self.carrack, &self.repo.registry, &self.repo.name)?;
         let key = format!("{}/manifest/{}@{digest}", self.repo.registry.id, self.repo.name.package);
-        let (_, fetch) = self.gantry.upstream.single_flight(key, move || async move {
+        let (_, fetch) = self.carrack.upstream.single_flight(key, move || async move {
             remote.fetch_manifest(digest.to_string(), Some(digest), None).await
         });
         Ok((fetch.await.map_err(unknown_manifest)?, CacheStatus::Miss))
@@ -62,14 +62,14 @@ impl Handler<'_> {
     async fn manifest_by_tag(&self, tag: &str) -> crate::Result<(Version, CacheStatus)> {
         let package = self.package().await?;
         let cached = match &package {
-            Some(package) => match self.gantry.meta.tag(&package.id, tag).await? {
-                Some(tag) => self.gantry.meta.version(&package.id, &tag.version).await?,
+            Some(package) => match self.carrack.meta.tag(&package.id, tag).await? {
+                Some(tag) => self.carrack.meta.version(&package.id, &tag.version).await?,
                 None => None,
             },
             None => None,
         };
         let key = format!("oci/tags/{}:{tag}", self.repo.name.package);
-        let entry = self.gantry.meta.upstream_entry(&self.repo.registry.id, &key).await?;
+        let entry = self.carrack.meta.upstream_entry(&self.repo.registry.id, &key).await?;
         let ttl = self.repo.registry.upstream.as_ref().map(|u| u.ttl.0).unwrap_or_default();
         if let (Some(version), Some(entry)) = (&cached, &entry)
             && version.digest.as_ref() == Some(&entry.digest)
@@ -77,11 +77,11 @@ impl Handler<'_> {
         {
             return Ok((version.clone(), CacheStatus::Hit));
         }
-        let remote = Remote::new(self.gantry, &self.repo.registry, &self.repo.name)?;
+        let remote = Remote::new(self.carrack, &self.repo.registry, &self.repo.name)?;
         let flight = format!("{}/tag/{}:{tag}", self.repo.registry.id, self.repo.name.package);
         let tag = tag.to_owned();
         let (_, revalidate) =
-            self.gantry.upstream.single_flight(flight, move || async move { remote.revalidate_tag(tag, key).await });
+            self.carrack.upstream.single_flight(flight, move || async move { remote.revalidate_tag(tag, key).await });
         match (revalidate.await, cached) {
             (Ok(version), cached) => {
                 let unchanged = cached.is_some_and(|c| c.digest == version.digest);
@@ -134,13 +134,13 @@ impl Remote {
             etag: None,
             fetched_at: Utc::now(),
         };
-        self.gantry.meta.put_upstream_entry(&entry).await?;
+        self.carrack.meta.put_upstream_entry(&entry).await?;
         Ok(version)
     }
 
     pub(super) async fn cached(&self, digest: &Digest) -> Result<Option<Version>> {
-        match self.gantry.meta.package(&self.registry.id, &self.package).await? {
-            Some(package) => self.gantry.meta.version(&package.id, digest.as_str()).await,
+        match self.carrack.meta.package(&self.registry.id, &self.package).await? {
+            Some(package) => self.carrack.meta.version(&package.id, digest.as_str()).await,
             None => Ok(None),
         }
     }
@@ -159,7 +159,7 @@ impl Remote {
 
     /// Points `tag` at a version already cached, if it points elsewhere.
     pub(super) async fn retag(&self, tag: &str, version: &Version) -> Result<()> {
-        let current = self.gantry.meta.tag(&version.package_id, tag).await?;
+        let current = self.carrack.meta.tag(&version.package_id, tag).await?;
         if current.is_some_and(|t| t.version_id == version.id) {
             return Ok(());
         }
@@ -177,7 +177,7 @@ impl Remote {
             tags: vec![tag.to_owned()],
             created_by: None,
         };
-        self.gantry.meta.publish(&publish, &audit).await?;
+        self.carrack.meta.publish(&publish, &audit).await?;
         Ok(())
     }
 
@@ -233,9 +233,9 @@ impl Remote {
             }
         }
         let size = bytes.len() as i64;
-        self.gantry.blobs.put_bytes(bytes, algorithm).await?;
+        self.carrack.blobs.put_bytes(bytes, algorithm).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some(media_type.clone()) };
-        self.gantry.link_blob(&self.registry, &self.package, &link).await?;
+        self.carrack.link_blob(&self.registry, &self.package, &link).await?;
         let upstream = format!("{}/{}", self.base, self.repository);
         let details = json!({ "upstream": upstream, "tag": tag, "media_type": media_type, "size": size });
         let publish = Publish {
@@ -249,6 +249,6 @@ impl Remote {
             tags: tag.into_iter().collect(),
             created_by: None,
         };
-        Ok(self.gantry.meta.publish(&publish, &self.audit("version.cache", &digest, details)).await?.version)
+        Ok(self.carrack.meta.publish(&publish, &self.audit("version.cache", &digest, details)).await?.version)
     }
 }

@@ -5,7 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     response::{IntoResponse, Response},
 };
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     model::{Publish, Version},
 };
@@ -16,7 +16,7 @@ use crate::{Handler, NpmError, Result, TAG_LIMIT, names};
 impl Handler<'_> {
     pub(crate) async fn list_dist_tags(&self, name: &str) -> Result<Response> {
         let package = self.package(name).await?;
-        let tags = self.gantry.meta.list_tags(&package.id, None, TAG_LIMIT).await?;
+        let tags = self.carrack.meta.list_tags(&package.id, None, TAG_LIMIT).await?;
         let tags: Map<String, Value> = tags.into_iter().map(|t| (t.name, json!(t.version))).collect();
         Ok(Json(tags).into_response())
     }
@@ -32,7 +32,7 @@ impl Handler<'_> {
             serde_json::from_slice(&bytes).map_err(|_| NpmError::invalid("the body must be a JSON version string"))?;
         let package = self.package(name).await?;
         let version = self
-            .gantry
+            .carrack
             .meta
             .version(&package.id, &version)
             .await?
@@ -48,7 +48,7 @@ impl Handler<'_> {
         }
         let package = self.package(name).await?;
         let audit = self.audit("tag.delete", &format!("{name}:{tag}"), json!({}));
-        if !self.gantry.meta.delete_tag(&package.id, tag, &audit).await? {
+        if !self.carrack.meta.delete_tag(&package.id, tag, &audit).await? {
             return Err(NpmError::not_found(format!("dist-tag {tag} on {name}")));
         }
         self.list_dist_tags(name).await
@@ -69,7 +69,7 @@ impl Handler<'_> {
             tags: vec![tag.to_owned()],
             created_by: self.ctx.actor_id(),
         };
-        self.gantry.meta.publish(&publish, &audit).await?;
+        self.carrack.meta.publish(&publish, &audit).await?;
         Ok(())
     }
 }

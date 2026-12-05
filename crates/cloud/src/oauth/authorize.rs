@@ -9,9 +9,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
+use carrack_core::auth::hash_secret;
+use carrack_oidc::random_secret;
 use chrono::{Duration, Utc};
-use gantry_core::auth::hash_secret;
-use gantry_oidc::random_secret;
 use serde::Deserialize;
 use sqlx::types::Json;
 use url::Url;
@@ -56,7 +56,7 @@ pub async fn authorize(
     let client = match client {
         Ok(Some(client)) => client,
         Ok(None) => {
-            return pages::error(StatusCode::BAD_REQUEST, "This application is not registered with Gantry Cloud.");
+            return pages::error(StatusCode::BAD_REQUEST, "This application is not registered with Carrack Cloud.");
         }
         Err(err) => return super::super::login::failure(err),
     };

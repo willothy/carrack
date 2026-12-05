@@ -4,35 +4,35 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use chrono::{TimeDelta, Utc};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditRecord},
     auth::TokenKind,
     blob::{BlobStore, Bucket},
-    service::{GantryConfig, NewToken},
+    service::{CarrackConfig, NewToken},
 };
+use chrono::{TimeDelta, Utc};
 use object_store::memory::InMemory;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 struct Server {
     base: String,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     http: Client,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let app = gantry_server::app(gantry.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let app = carrack_server::app(carrack.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Server { base, gantry, http: Client::new(), _meta: guard }
+    Server { base, carrack, http: Client::new(), _meta: guard }
 }
 
 impl Server {
@@ -68,16 +68,16 @@ impl Server {
             ip: None,
             user_agent: None,
         };
-        self.gantry.mint_token(new, None, audit).await.unwrap().1
+        self.carrack.mint_token(new, None, audit).await.unwrap().1
     }
 }
 
 #[tokio::test]
 async fn the_setup_token_creates_one_administrator_once() {
     let server = start().await;
-    // An org without members (GANTRY_DEFAULT_ORG) still counts as empty.
-    let org = gantry_core::model::Org {
-        id: gantry_core::model::new_id(),
+    // An org without members (CARRACK_DEFAULT_ORG) still counts as empty.
+    let org = carrack_core::model::Org {
+        id: carrack_core::model::new_id(),
         slug: "default".into(),
         name: "default".into(),
         created_at: Utc::now(),
@@ -91,9 +91,9 @@ async fn the_setup_token_creates_one_administrator_once() {
         ip: None,
         user_agent: None,
     };
-    server.gantry.meta.create_org(&org, &record).await.unwrap();
-    let token = gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().expect("an empty server");
-    let other = gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().expect("another replica's");
+    server.carrack.meta.create_org(&org, &record).await.unwrap();
+    let token = carrack_server::setup::issue_if_needed(&server.carrack).await.unwrap().expect("an empty server");
+    let other = carrack_server::setup::issue_if_needed(&server.carrack).await.unwrap().expect("another replica's");
     assert_eq!(server.me(&token).await, StatusCode::UNAUTHORIZED, "a setup token is not a credential");
     let page = server.http.get(format!("{}/setup", server.base)).send().await.unwrap().text().await.unwrap();
     assert!(page.contains("<form"));
@@ -117,7 +117,7 @@ async fn the_setup_token_creates_one_administrator_once() {
     assert_eq!(created.status(), StatusCode::CREATED);
     assert_eq!(server.redeem(&token).await.0, StatusCode::UNAUTHORIZED, "single use");
     assert_eq!(server.redeem(&other).await.0, StatusCode::UNAUTHORIZED, "setup spends every setup token");
-    assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_none());
+    assert!(carrack_server::setup::issue_if_needed(&server.carrack).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -142,20 +142,20 @@ async fn setup_tokens_expire_and_forms_get_a_page() {
 #[tokio::test]
 async fn the_bootstrap_token_can_expire() {
     let server = start().await;
-    let admin = gantry_core::auth::generate_token().2;
-    server.gantry.ensure_bootstrap_token_until(&admin, Some(Utc::now() - TimeDelta::seconds(1))).await.unwrap();
+    let admin = carrack_core::auth::generate_token().2;
+    server.carrack.ensure_bootstrap_token_until(&admin, Some(Utc::now() - TimeDelta::seconds(1))).await.unwrap();
     assert_eq!(server.me(&admin).await, StatusCode::UNAUTHORIZED);
     // An expired bootstrap token stays expired across restarts, and a
     // server that had an administrator is not offered setup again.
-    server.gantry.ensure_bootstrap_token_until(&admin, None).await.unwrap();
+    server.carrack.ensure_bootstrap_token_until(&admin, None).await.unwrap();
     assert_eq!(server.me(&admin).await, StatusCode::UNAUTHORIZED);
-    assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_none());
+    assert!(carrack_server::setup::issue_if_needed(&server.carrack).await.unwrap().is_none());
 
-    let later = gantry_core::auth::generate_token().2;
+    let later = carrack_core::auth::generate_token().2;
     let server = start().await;
-    server.gantry.ensure_bootstrap_token_until(&later, Some(Utc::now() + TimeDelta::hours(1))).await.unwrap();
+    server.carrack.ensure_bootstrap_token_until(&later, Some(Utc::now() + TimeDelta::hours(1))).await.unwrap();
     assert_eq!(server.me(&later).await, StatusCode::OK);
-    assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_none());
+    assert!(carrack_server::setup::issue_if_needed(&server.carrack).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -180,19 +180,19 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
     };
     let (status, _) = api(reqwest::Method::POST, "/api/v1/orgs", &admin, Some(json!({ "slug": "acme" }))).await;
     assert_eq!(status, StatusCode::CREATED);
-    let org = server.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+    let org = server.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
 
     // Ada signs in through acme's SSO (a session as the SSO callback mints one).
     let now = Utc::now();
-    let user = gantry_core::identity::User {
-        id: gantry_core::model::new_id(),
+    let user = carrack_core::identity::User {
+        id: carrack_core::model::new_id(),
         email: "ada@acme.dev".into(),
         name: Some("Ada".into()),
         created_at: now,
         last_login_at: Some(now),
         suspended_at: None,
     };
-    let identity = gantry_core::identity::UserIdentity {
+    let identity = carrack_core::identity::UserIdentity {
         issuer: "https://idp.acme.dev".into(),
         subject: "ada".into(),
         user_id: user.id.clone(),
@@ -207,11 +207,11 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
         ip: None,
         user_agent: None,
     };
-    server.gantry.meta.create_user(&user, &identity, &record("user.create")).await.unwrap();
+    server.carrack.meta.create_user(&user, &identity, &record("user.create")).await.unwrap();
     server
-        .gantry
+        .carrack
         .meta
-        .set_membership(&org.id, &user.id, gantry_core::identity::Role::Member, &record("member.add"))
+        .set_membership(&org.id, &user.id, carrack_core::identity::Role::Member, &record("member.add"))
         .await
         .unwrap();
     let session = |user_id: &str, kind: TokenKind| NewToken {
@@ -226,7 +226,7 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
         expires_at: Some(Utc::now() + TimeDelta::hours(12)),
     };
     let ada = server
-        .gantry
+        .carrack
         .mint_token(session(&user.id, TokenKind::Session), Some(user.id.clone()), record("auth.login"))
         .await
         .unwrap()
@@ -265,15 +265,15 @@ async fn the_first_person_to_sign_in_claims_the_instance() {
     // The last person holding the role keeps it; granting is audited, and revoking takes effect at once.
     let (status, _) = api(reqwest::Method::DELETE, &format!("/api/v1/instance/admins/{}", user.id), &admin, None).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let bob = gantry_core::identity::User {
-        id: gantry_core::model::new_id(),
+    let bob = carrack_core::identity::User {
+        id: carrack_core::model::new_id(),
         email: "bob@acme.dev".into(),
         name: None,
         ..user.clone()
     };
     let bob_identity =
-        gantry_core::identity::UserIdentity { subject: "bob".into(), user_id: bob.id.clone(), ..identity };
-    server.gantry.meta.create_user(&bob, &bob_identity, &record("user.create")).await.unwrap();
+        carrack_core::identity::UserIdentity { subject: "bob".into(), user_id: bob.id.clone(), ..identity };
+    server.carrack.meta.create_user(&bob, &bob_identity, &record("user.create")).await.unwrap();
     let (status, _) = api(reqwest::Method::PUT, &format!("/api/v1/instance/admins/{}", bob.id), &ada, None).await;
     assert_eq!(status, StatusCode::CREATED);
     let (status, _) = api(reqwest::Method::PUT, &format!("/api/v1/instance/admins/{}", bob.id), &ada, None).await;
@@ -346,8 +346,8 @@ async fn concurrent_revokes_never_leave_no_instance_administrator() {
     for round in 0..20 {
         let mut ids = Vec::new();
         for n in 0..2 {
-            let id = gantry_core::model::new_id();
-            let user = gantry_core::identity::User {
+            let id = carrack_core::model::new_id();
+            let user = carrack_core::identity::User {
                 id: id.clone(),
                 email: format!("admin{round}-{n}@example.com"),
                 name: None,
@@ -355,13 +355,13 @@ async fn concurrent_revokes_never_leave_no_instance_administrator() {
                 last_login_at: None,
                 suspended_at: None,
             };
-            let identity = gantry_core::identity::UserIdentity {
+            let identity = carrack_core::identity::UserIdentity {
                 issuer: "https://idp.test".into(),
                 subject: id.clone(),
                 user_id: id.clone(),
                 created_at: Utc::now(),
             };
-            server.gantry.meta.create_user(&user, &identity, &audit).await.unwrap();
+            server.carrack.meta.create_user(&user, &identity, &audit).await.unwrap();
             let url = format!("{}/api/v1/instance/admins/{id}", server.base);
             assert!(server.http.put(url).bearer_auth(&admin).send().await.unwrap().status().is_success());
             ids.push(id);
@@ -371,10 +371,10 @@ async fn concurrent_revokes_never_leave_no_instance_administrator() {
         };
         let (a, b) = tokio::join!(revoke(&ids[0]), revoke(&ids[1]));
         let statuses = [a.unwrap().status(), b.unwrap().status()];
-        let left = server.gantry.meta.instance_admins().await.unwrap().len();
+        let left = server.carrack.meta.instance_admins().await.unwrap().len();
         assert!(left >= 1, "round {round}: both revokes succeeded ({statuses:?}); nobody holds the role");
-        for admin_left in server.gantry.meta.instance_admins().await.unwrap() {
-            server.gantry.meta.revoke_instance_admin(&admin_left.user.id, &audit).await.unwrap();
+        for admin_left in server.carrack.meta.instance_admins().await.unwrap() {
+            server.carrack.meta.revoke_instance_admin(&admin_left.user.id, &audit).await.unwrap();
         }
     }
 }

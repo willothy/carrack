@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde_json::json;
 
 /// An error in the OCI distribution spec's JSON shape.
@@ -59,7 +59,7 @@ impl OciError {
         Self::new(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied")
     }
 
-    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// Every upload slot on this server is taken (`CARRACK_UPLOAD_CONCURRENCY`):
     /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
     pub fn uploads_busy() -> Self {
         Self::new(

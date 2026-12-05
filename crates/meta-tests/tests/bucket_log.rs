@@ -1,23 +1,23 @@
 //! What the bucket log is for: an empty disk restores every acknowledged
 //! write, a write whose segment did not land is not lost, a second writer is
 //! fenced at its first segment, and a gap stops a restore. Each scenario runs
-//! on an in-memory bucket and, with `GANTRY_TEST_S3_URL`, on S3 (MinIO in CI,
+//! on an in-memory bucket and, with `CARRACK_TEST_S3_URL`, on S3 (MinIO in CI,
 //! whose conditional writes behave like S3's).
 
 use std::{sync::Arc, time::Duration};
 
-use futures::TryStreamExt;
-use gantry_core::{
+use carrack_core::{
     Digest,
     audit::{Actor, AuditRecord},
     meta::MetaStore,
     model::{Org, Publish, RefKind, Registry, RegistryFormat, VersionRef, Visibility, new_id},
 };
-use gantry_meta_tests::{
+use carrack_meta_tests::{
     faulty::{Fault, Faulty},
     fixtures::{self, Logged, dump, memory_log, open_logged, s3_log, verify_audit_chains},
 };
-use gantry_meta_turso::{BucketLog, TursoMeta};
+use carrack_meta_turso::{BucketLog, TursoMeta};
+use futures::TryStreamExt;
 use serde_json::json;
 
 macro_rules! on_each_bucket {
@@ -71,7 +71,7 @@ fn org(slug: &str) -> Org {
     Org { id: new_id(), slug: slug.into(), name: slug.into(), created_at: chrono::Utc::now() }
 }
 
-async fn registry(meta: &dyn MetaStore, org: &Org, slug: &str) -> gantry_core::Result<Registry> {
+async fn registry(meta: &dyn MetaStore, org: &Org, slug: &str) -> carrack_core::Result<Registry> {
     let registry = Registry {
         id: new_id(),
         org_id: org.id.clone(),
@@ -111,7 +111,7 @@ async fn restore(log: &BucketLog) -> (tempfile::TempDir, TursoMeta) {
     (disk, meta)
 }
 
-fn assert_fenced<T>(result: gantry_core::Result<T>, why: &str) {
+fn assert_fenced<T>(result: carrack_core::Result<T>, why: &str) {
     let Err(err) = result else { panic!("expected a refusal mentioning {why:?}") };
     assert!(err.to_string().contains(why), "unexpected error: {err}");
 }
@@ -232,7 +232,7 @@ async fn a_restore_fences_the_old_writer(log: BucketLog) {
     old.create_org(&acme, &record(None, "org.create")).await.unwrap();
     registry(&old, &acme, "before").await.unwrap();
 
-    // A second gantry on an empty disk, while the first still runs.
+    // A second carrack on an empty disk, while the first still runs.
     let fenced = old.fenced();
     let (_new_disk, new) = restore(&old_disk.log).await;
     let fenced = tokio::spawn(fenced);
@@ -273,7 +273,7 @@ async fn the_second_of_two_writers_on_one_generation_is_fenced(log: BucketLog) {
     let a = TursoMeta::open_logged(first.dir.path().join("meta.db"), &first.log).await.unwrap();
     let b = TursoMeta::open_logged(copy.path().join("meta.db"), &first.log).await.unwrap();
     registry(&a, &acme, "a").await.unwrap();
-    assert_fenced(registry(&b, &acme, "b").await, "written by another gantry");
+    assert_fenced(registry(&b, &acme, "b").await, "written by another carrack");
     assert_fenced(registry(&b, &acme, "b-again").await, "metadata writes are stopped");
     registry(&a, &acme, "a-again").await.unwrap();
     drop(a);

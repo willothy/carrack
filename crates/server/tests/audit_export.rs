@@ -9,21 +9,21 @@ use std::{
 };
 
 use axum::{Router, body::Bytes, http::HeaderMap, http::StatusCode, routing::post};
-use chrono::{TimeDelta, Utc};
-use gantry_config::Secret;
-use gantry_core::{
-    Gantry,
+use carrack_config::Secret;
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditEvent, AuditQuery, AuditRecord, GENESIS_HASH},
     blob::{BlobStore, Bucket},
     model::{Org, new_id},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_server::audit_export::{BucketSink, ExportFormat, Exporter, HttpSink, Sink, verify_export};
+use carrack_server::audit_export::{BucketSink, ExportFormat, Exporter, HttpSink, Sink, verify_export};
+use chrono::{TimeDelta, Utc};
 use object_store::{ObjectStoreExt, PutPayload, local::LocalFileSystem};
 use serde_json::{Value, json};
 
 struct Fixture {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     dir: tempfile::TempDir,
     bucket: Bucket,
     orgs: Vec<Org>,
@@ -31,18 +31,18 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let dir = tempfile::tempdir().unwrap();
     let bucket = Bucket::new(Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap()), "registry");
-    let config = GantryConfig { public_url: "http://localhost".parse().unwrap(), trust_proxy_headers: false };
-    let gantry = Arc::new(Gantry::new(meta, BlobStore::new(bucket.clone()), config).await.unwrap());
+    let config = CarrackConfig { public_url: "http://localhost".parse().unwrap(), trust_proxy_headers: false };
+    let carrack = Arc::new(Carrack::new(meta, BlobStore::new(bucket.clone()), config).await.unwrap());
     let mut orgs = Vec::new();
     for slug in ["acme", "globex"] {
         let org = Org { id: new_id(), slug: slug.into(), name: slug.into(), created_at: Utc::now() };
-        gantry.meta.create_org(&org, &record(None, "org.create")).await.unwrap();
+        carrack.meta.create_org(&org, &record(None, "org.create")).await.unwrap();
         orgs.push(org);
     }
-    Fixture { gantry, dir, bucket, orgs, _meta: guard }
+    Fixture { carrack, dir, bucket, orgs, _meta: guard }
 }
 
 fn record(org_id: Option<&str>, action: &str) -> AuditRecord {
@@ -60,12 +60,12 @@ fn record(org_id: Option<&str>, action: &str) -> AuditRecord {
 impl Fixture {
     async fn events(&self, org: usize, n: usize) {
         for _ in 0..n {
-            self.gantry.meta.record_audit(&record(Some(&self.orgs[org].id), "version.publish")).await.unwrap();
+            self.carrack.meta.record_audit(&record(Some(&self.orgs[org].id), "version.publish")).await.unwrap();
         }
     }
 
     async fn chain(&self, org_id: Option<&str>) -> Vec<AuditEvent> {
-        self.gantry
+        self.carrack
             .meta
             .list_audit(&AuditQuery {
                 org_id: org_id.map(str::to_owned),
@@ -79,7 +79,7 @@ impl Fixture {
 
     fn exporter(&self, roll_events: usize, roll_after: TimeDelta) -> Exporter {
         let sink = BucketSink { bucket: self.bucket.clone(), roll_events, roll_after };
-        Exporter::new(self.gantry.clone(), vec![Sink::Bucket(sink)])
+        Exporter::new(self.carrack.clone(), vec![Sink::Bucket(sink)])
     }
 
     /// Every exported object of a chain, by name.
@@ -208,7 +208,7 @@ async fn the_cursor_resumes_in_order_across_restarts() {
     let exported = fx.exported(&acme);
     assert_eq!(ids(&exported), ids(&chain));
     assert!(exported.windows(2).all(|w| w[1].seq > w[0].seq && w[1].prev_hash == w[0].hash));
-    let cursors = fx.gantry.meta.audit_export_cursors("bucket").await.unwrap();
+    let cursors = fx.carrack.meta.audit_export_cursors("bucket").await.unwrap();
     let cursor = cursors.iter().find(|c| c.chain == acme).unwrap();
     assert_eq!((cursor.seq, cursor.hash.as_str()), (chain[12].seq, chain[12].hash.as_str()));
     assert!(verify_export(fx.dir.path()).unwrap().iter().all(|r| r.error.is_none()));
@@ -262,12 +262,12 @@ async fn http_sinks_keep_order_through_failures() {
     let fx = fixture().await;
     fx.events(0, 600).await;
     let (url, endpoint) = endpoint(1).await;
-    let exporter = Exporter::new(fx.gantry.clone(), vec![http(&url, ExportFormat::Jsonl)]);
+    let exporter = Exporter::new(fx.carrack.clone(), vec![http(&url, ExportFormat::Jsonl)]);
     // The instance chain goes first and meets the failure; the others go on.
     assert!(exporter.export().await.is_err(), "the first request fails");
     let sink = http(&url, ExportFormat::Jsonl).name();
     assert_eq!(sink, format!("http:{url}"));
-    let cursors = fx.gantry.meta.audit_export_cursors(&sink).await.unwrap();
+    let cursors = fx.carrack.meta.audit_export_cursors(&sink).await.unwrap();
     assert!(cursors.iter().all(|c| !c.chain.is_empty()), "the instance cursor stays put");
     assert!(cursors.iter().any(|c| c.chain == fx.orgs[0].id));
     let instance = fx.chain(None).await;
@@ -285,7 +285,7 @@ async fn http_sinks_keep_order_through_failures() {
     let acme: Vec<AuditEvent> =
         received.iter().filter(|e| e.org_id.as_deref() == Some(fx.orgs[0].id.as_str())).cloned().collect();
     assert_eq!(ids(&acme), ids(&fx.chain(Some(&fx.orgs[0].id)).await));
-    assert_eq!(gantry_core::audit::verify_events(&acme, GENESIS_HASH.into()).map(|_| ()), Ok(()));
+    assert_eq!(carrack_core::audit::verify_events(&acme, GENESIS_HASH.into()).map(|_| ()), Ok(()));
     let first: Vec<AuditEvent> = received.iter().filter(|e| e.org_id.is_none()).cloned().collect();
     assert_eq!(ids(&first), ids(&instance));
     assert_eq!(received.len(), 600 + fx.chain(Some(&fx.orgs[1].id)).await.len() + instance.len(), "nothing twice");
@@ -298,7 +298,7 @@ async fn splunk_and_datadog_formats() {
     let fx = fixture().await;
     fx.events(0, 2).await;
     let (splunk_url, splunk) = endpoint(0).await;
-    Exporter::new(fx.gantry.clone(), vec![http(&splunk_url, ExportFormat::Splunk)]).export().await.unwrap();
+    Exporter::new(fx.carrack.clone(), vec![http(&splunk_url, ExportFormat::Splunk)]).export().await.unwrap();
     let requests = splunk.requests.lock().unwrap().clone();
     assert_eq!(requests[0].0["authorization"], "Splunk s3cret");
     let events: Vec<Value> = requests
@@ -309,18 +309,18 @@ async fn splunk_and_datadog_formats() {
         .collect();
     let total = 2 + fx.chain(None).await.len() + fx.chain(Some(&fx.orgs[1].id)).await.len();
     assert_eq!(events.len(), total);
-    assert_eq!(events[0]["sourcetype"], "gantry:audit");
+    assert_eq!(events[0]["sourcetype"], "carrack:audit");
     assert!(events[0]["time"].is_f64() && events[0]["event"]["hash"].is_string());
 
     // Cursors are per endpoint, so Datadog starts from the beginning.
     let (dd_url, datadog) = endpoint(0).await;
-    Exporter::new(fx.gantry.clone(), vec![http(&dd_url, ExportFormat::Datadog)]).export().await.unwrap();
+    Exporter::new(fx.carrack.clone(), vec![http(&dd_url, ExportFormat::Datadog)]).export().await.unwrap();
     let requests = datadog.requests.lock().unwrap().clone();
     assert_eq!(requests[0].0["dd-api-key"], "s3cret");
     let logs: Vec<Value> =
         requests.iter().flat_map(|(_, b)| serde_json::from_slice::<Vec<Value>>(b).unwrap()).collect();
     assert_eq!(logs.len(), total);
-    assert_eq!((logs[0]["ddsource"].as_str(), logs[0]["service"].as_str()), (Some("gantry"), Some("gantry")));
+    assert_eq!((logs[0]["ddsource"].as_str(), logs[0]["service"].as_str()), (Some("carrack"), Some("carrack")));
     assert!(logs.iter().any(|l| l["message"] == "version.publish acme/js/left-pad@1.0.0"));
     assert!(logs[0]["prev_hash"].is_string());
 }
@@ -332,14 +332,14 @@ async fn a_cursor_that_does_not_link_stops_the_export() {
     let fx = fixture().await;
     fx.events(0, 2).await;
     let chain = fx.chain(Some(&fx.orgs[0].id)).await;
-    let cursor = gantry_core::audit::AuditExportCursor {
+    let cursor = carrack_core::audit::AuditExportCursor {
         sink: "bucket".into(),
         chain: fx.orgs[0].id.clone(),
         seq: chain[0].seq,
         hash: "not-the-hash".into(),
         updated_at: Utc::now(),
     };
-    fx.gantry.meta.advance_audit_export_cursor(None, &cursor).await.unwrap();
+    fx.carrack.meta.advance_audit_export_cursor(None, &cursor).await.unwrap();
     let err = fx.exporter(1, TimeDelta::zero()).export().await.unwrap_err();
     assert!(err.to_string().contains("does not follow"), "{err}");
     assert!(fx.objects(&fx.orgs[0].id).is_empty());
@@ -351,13 +351,13 @@ async fn a_cursor_that_does_not_link_stops_the_export() {
 async fn the_exporter_releases_its_lease_when_draining() {
     let fx = fixture().await;
     fx.events(0, 2).await;
-    let draining = gantry_server::health::Draining::default();
+    let draining = carrack_server::health::Draining::default();
     let run =
         tokio::spawn(fx.exporter(1, TimeDelta::zero()).run(std::time::Duration::from_millis(50), draining.clone()));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!fx.gantry.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
+    assert!(!fx.carrack.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
     draining.start();
     tokio::time::timeout(std::time::Duration::from_secs(3), run).await.expect("the exporter stopped").unwrap();
-    assert!(fx.gantry.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
+    assert!(fx.carrack.meta.acquire_lease("audit-export", "someone-else", TimeDelta::seconds(30)).await.unwrap());
     assert_eq!(fx.exported(&fx.orgs[0].id).len(), 2);
 }

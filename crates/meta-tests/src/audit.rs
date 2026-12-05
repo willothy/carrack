@@ -1,10 +1,10 @@
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Digest,
     audit::{Actor, ActorKind, AuditQuery, AuditRecord, GENESIS_HASH, verify_events},
     identity::Role,
     meta::MetaStore,
 };
+use chrono::Utc;
 
 use crate::support::{actions, audit, events, org, publish, setup, user};
 
@@ -34,7 +34,7 @@ pub async fn audit_chains_are_per_org(meta: &dyn MetaStore) {
     assert_eq!(event.details, serde_json::json!({ "k": [1, 2], "f": 1.5, "s": "x" }));
     assert_eq!(event.ip.as_deref(), Some("127.0.0.1"));
     assert_eq!(event.user_agent, None);
-    assert_eq!(event.actor.kind, gantry_core::audit::Actor::system().kind);
+    assert_eq!(event.actor.kind, carrack_core::audit::Actor::system().kind);
 }
 
 pub async fn audit_pages_and_filters(meta: &dyn MetaStore) {

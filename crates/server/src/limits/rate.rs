@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gantry_core::gc::Period;
+use carrack_core::gc::Period;
 
 /// A token bucket's shape: up to `count` at once, refilling `count` every
 /// `per`. Written `20/1m`.

@@ -1,4 +1,4 @@
--- Folded names (see gantry_core::search) for crates.io-style lookups.
+-- Folded names (see carrack_core::search) for crates.io-style lookups.
 ALTER TABLE packages ADD COLUMN folded_name TEXT NOT NULL DEFAULT '';
 UPDATE packages SET folded_name = replace(lower(name), '-', '_');
 CREATE INDEX packages_by_folded_name ON packages (registry_id, folded_name);

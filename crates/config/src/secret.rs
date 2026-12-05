@@ -212,7 +212,7 @@ mod tests {
         std::fs::write(&path, "s3cret\n").unwrap();
         assert_eq!(SecretRef::File(path).read().unwrap(), "s3cret");
         assert!(SecretRef::File(dir.path().join("missing")).read().is_err());
-        assert!(SecretRef::Env("GANTRY_TEST_SURELY_UNSET".into()).read().is_err());
+        assert!(SecretRef::Env("CARRACK_TEST_SURELY_UNSET".into()).read().is_err());
     }
 
     #[tokio::test]

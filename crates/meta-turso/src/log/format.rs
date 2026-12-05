@@ -3,12 +3,14 @@
 //!
 //! Both are little-endian binary with an 8-byte magic, a format version, and
 //! a trailing SHA-256 of everything before it. A reader refuses any format
-//! version it does not know, so a newer Gantry never misreads an older one's
+//! version it does not know, so a newer Carrack never misreads an older one's
 //! log and an older one stops instead of misreading a newer one's.
 
-use gantry_core::{Error, Result};
+use carrack_core::{Error, Result};
 use sha2::{Digest as _, Sha256};
 
+// The magics are historical (from before the rename to Carrack): stored log
+// objects begin with them, so they must not change.
 const SEGMENT_MAGIC: &[u8; 8] = b"GNTYLSEG";
 const SNAPSHOT_MAGIC: &[u8; 8] = b"GNTYLSNP";
 pub const SEGMENT_FORMAT: u16 = 1;
@@ -349,7 +351,7 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8], magic: &[u8; 8], known: u16, what: &'static str) -> Result<Self> {
         if bytes.len() < magic.len() + 2 + 32 || &bytes[..8] != magic {
-            return Err(corrupt(what, "not a Gantry metadata log object"));
+            return Err(corrupt(what, "not a Carrack metadata log object"));
         }
         let (content, sum) = bytes.split_at(bytes.len() - 32);
         if Sha256::digest(content).as_slice() != sum {
@@ -359,7 +361,7 @@ impl<'a> Reader<'a> {
         if format != known {
             return Err(corrupt(
                 what,
-                format!("format version {format}; this Gantry reads version {known}, so upgrade Gantry"),
+                format!("format version {format}; this Carrack reads version {known}, so upgrade Carrack"),
             ));
         }
         Ok(Self { bytes: content, at: 10, what })

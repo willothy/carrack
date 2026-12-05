@@ -1391,13 +1391,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-cargo"
+name = "carrack-cargo"
 version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
  "futures",
- "gantry-core",
+ "carrack-core",
  "semver",
  "serde",
  "serde_json",
@@ -1406,7 +1406,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-config"
+name = "carrack-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1414,7 +1414,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "gantry-core",
+ "carrack-core",
  "hex",
  "http",
  "object_store",
@@ -1430,7 +1430,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-core"
+name = "carrack-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -1440,7 +1440,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "gantry-outbound",
+ "carrack-outbound",
  "hex",
  "hmac 0.12.1",
  "ipnet",
@@ -1460,7 +1460,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-fuzz"
+name = "carrack-fuzz"
 version = "0.0.0"
 dependencies = [
  "anyhow",
@@ -1470,10 +1470,10 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "gantry-config",
- "gantry-core",
- "gantry-meta-turso",
- "gantry-server",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-turso",
+ "carrack-server",
  "ipnet",
  "libfuzzer-sys",
  "object_store",
@@ -1486,12 +1486,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-meta-postgres"
+name = "carrack-meta-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "gantry-core",
+ "carrack-core",
  "ipnet",
  "serde_json",
  "sqlx",
@@ -1499,14 +1499,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-meta-turso"
+name = "carrack-meta-turso"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
  "chrono",
  "futures",
- "gantry-core",
+ "carrack-core",
  "ipnet",
  "object_store",
  "rustls",
@@ -1519,7 +1519,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-npm"
+name = "carrack-npm"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1527,7 +1527,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "gantry-core",
+ "carrack-core",
  "hex",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -1541,7 +1541,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-oci"
+name = "carrack-oci"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1550,7 +1550,7 @@ dependencies = [
  "der",
  "ed25519-dalek",
  "futures",
- "gantry-core",
+ "carrack-core",
  "hex",
  "p256",
  "p384",
@@ -1567,12 +1567,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-oidc"
+name = "carrack-oidc"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "gantry-outbound",
+ "carrack-outbound",
  "jsonwebtoken",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -1586,7 +1586,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-outbound"
+name = "carrack-outbound"
 version = "0.1.0"
 dependencies = [
  "ipnet",
@@ -1597,7 +1597,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-server"
+name = "carrack-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1608,14 +1608,14 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
- "gantry-cargo",
- "gantry-config",
- "gantry-core",
- "gantry-meta-postgres",
- "gantry-meta-turso",
- "gantry-npm",
- "gantry-oci",
- "gantry-oidc",
+ "carrack-cargo",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-postgres",
+ "carrack-meta-turso",
+ "carrack-npm",
+ "carrack-oci",
+ "carrack-oidc",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",

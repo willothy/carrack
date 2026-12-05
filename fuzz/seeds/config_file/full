@@ -3,18 +3,18 @@ listen = "0.0.0.0:8080"
 public_url = "https://registry.example.com"
 dashboard_origins = ["https://dashboard.example.com"]
 [storage]
-url = "s3://acme-gantry/registry"
+url = "s3://acme-carrack/registry"
 redirects = "on"
 redirect_ttl = "5m"
 [metadata]
-database_url = "postgres://gantry@db.internal/gantry"
-database_password = "file:/run/secrets/gantry-db-password"
+database_url = "postgres://carrack@db.internal/carrack"
+database_password = "file:/run/secrets/carrack-db-password"
 [gc]
 interval = "1h"
 [auth]
 session_key_rotation = "24h"
 [encryption]
-kms_key = ["awskms:alias/gantry"]
+kms_key = ["awskms:alias/carrack"]
 [outbound]
 allow_cidrs = ["10.20.0.0/16", "fd00::/8"]
 [limits]

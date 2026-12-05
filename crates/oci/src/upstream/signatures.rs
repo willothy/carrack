@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use gantry_core::{
-    Digest, Error, Gantry, Result,
+use carrack_core::{
+    Carrack, Digest, Error, Result,
     digest::Hasher,
     model::{BlobLink, Registry},
 };
@@ -29,18 +29,18 @@ const SIGN_PREDICATE: &str = "https://sigstore.dev/cosign/sign/v1";
 /// Caches the upstream's signatures of `digest` in `package` of the cache
 /// `registry`. Concurrent calls for one manifest share one fetch.
 pub(crate) async fn sync_signatures(
-    gantry: &Arc<Gantry>,
+    carrack: &Arc<Carrack>,
     registry: &Registry,
     package: &str,
     digest: &Digest,
 ) -> Result<()> {
-    let org = gantry.meta.org_by_id(&registry.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
+    let org = carrack.meta.org_by_id(&registry.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
     let full = format!("{}/{}/{package}", org.slug, registry.slug);
     let name = RepoName { full: &full, org: &org.slug, registry: &registry.slug, package };
-    let remote = Remote::new(gantry, registry, &name)?;
+    let remote = Remote::new(carrack, registry, &name)?;
     let key = format!("{}/signatures/{package}@{digest}", registry.id);
     let digest = digest.clone();
-    let (_, sync) = gantry.upstream.single_flight(key, move || async move { remote.sync_signatures(digest).await });
+    let (_, sync) = carrack.upstream.single_flight(key, move || async move { remote.sync_signatures(digest).await });
     sync.await
 }
 
@@ -85,7 +85,7 @@ impl Remote {
                 }
                 None => self.fetch_manifest(manifest.to_string(), Some(manifest.clone()), tag).await?,
             };
-            let document: Value = serde_json::from_slice(&self.gantry.blobs.read(&manifest).await?)
+            let document: Value = serde_json::from_slice(&self.carrack.blobs.read(&manifest).await?)
                 .map_err(|e| Error::upstream(format!("{manifest} is not JSON: {e}")))?;
             for layer in document.get("layers").and_then(Value::as_array).into_iter().flatten() {
                 let media_type = layer.get("mediaType").and_then(Value::as_str).unwrap_or_default();
@@ -96,7 +96,7 @@ impl Remote {
                 };
                 if (media_type == SIMPLE_SIGNING || media_type.starts_with(BUNDLE_PREFIX))
                     && size <= LAYER_LIMIT as i64
-                    && self.gantry.meta.package_blob(&version.package_id, &layer).await?.is_none()
+                    && self.carrack.meta.package_blob(&version.package_id, &layer).await?.is_none()
                 {
                     self.fetch_small_blob(&layer, media_type).await?;
                 }
@@ -140,9 +140,9 @@ impl Remote {
             return Err(Error::upstream(format!("the upstream sent {actual} for blob {digest}; refusing to cache it")));
         }
         let size = bytes.len() as i64;
-        self.gantry.blobs.put_bytes(bytes, digest.algorithm()).await?;
+        self.carrack.blobs.put_bytes(bytes, digest.algorithm()).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some(media_type.to_owned()) };
-        self.gantry.link_blob(&self.registry, &self.package, &link).await?;
+        self.carrack.link_blob(&self.registry, &self.package, &link).await?;
         Ok(())
     }
 }

@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
 };
 use bytes::{Buf, Bytes};
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, RegistryFormat, VersionRef},
@@ -20,7 +20,7 @@ use crate::{CargoError, Result, names, registry::Access};
 
 const MAX_PUBLISH: usize = 64 * 1024 * 1024;
 
-/// The JSON cargo sends ahead of the `.crate` file. Fields Gantry does not
+/// The JSON cargo sends ahead of the `.crate` file. Fields Carrack does not
 /// serve (description, authors, readme, ...) are ignored.
 #[derive(Deserialize)]
 struct NewCrate {
@@ -151,7 +151,7 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
         // Refuses before reading the upload: pull-through caches take no publishes.
         access.authorize(None, Action::Write)?;
     }
-    let _slot = access.gantry.uploads.try_acquire(RegistryFormat::Cargo).ok_or_else(CargoError::uploads_busy)?;
+    let _slot = access.carrack.uploads.try_acquire(RegistryFormat::Cargo).ok_or_else(CargoError::uploads_busy)?;
     let mut body = to_bytes(body, MAX_PUBLISH).await.map_err(|_| {
         CargoError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("crates are limited to {} MiB", MAX_PUBLISH >> 20))
     })?;
@@ -163,7 +163,7 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
     let version = semver::Version::parse(&new.vers)
         .map_err(|err| CargoError::invalid(format!("invalid version {:?}: {err}", new.vers)))?;
 
-    let meta = &access.gantry.meta;
+    let meta = &access.carrack.meta;
     let existing = meta.package_by_folded_name(&access.registry.id, &new.name).await?;
     access.authorize(Some(existing.as_ref().map_or(new.name.as_str(), |p| p.name.as_str())), Action::Write)?;
     if let Some(package) = &existing {
@@ -200,9 +200,9 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
     }
 
     let size = crate_file.len() as i64;
-    let digest = access.gantry.blobs.put_bytes(crate_file, Algorithm::Sha256).await?;
+    let digest = access.carrack.blobs.put_bytes(crate_file, Algorithm::Sha256).await?;
     let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/gzip".to_owned()) };
-    access.gantry.link_blob(&access.registry, &new.name, &link).await?;
+    access.carrack.link_blob(&access.registry, &new.name, &link).await?;
     let cksum = digest.hex().to_owned();
     let audit = access.audit("version.publish", &new.name, &new.vers, json!({ "size": size, "cksum": cksum }));
     let publish = Publish {

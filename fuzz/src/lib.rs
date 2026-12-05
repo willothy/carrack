@@ -1,5 +1,5 @@
-//! An in-process Gantry for the fuzz targets that go through the real HTTP handlers: Turso metadata in a temporary
-//! directory, an in-memory bucket, the router `gantry_server::app` serves, and a stub upstream on loopback for the
+//! An in-process Carrack for the fuzz targets that go through the real HTTP handlers: Turso metadata in a temporary
+//! directory, an in-memory bucket, the router `carrack_server::app` serves, and a stub upstream on loopback for the
 //! pull-through caches. Requests run on one current-thread runtime, so a fuzz input is one deterministic exchange.
 //!
 //! The org `acme` has a hosted OCI (`containers`), npm (`js`), and cargo (`crates`) registry, each holding a
@@ -21,13 +21,13 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
-use gantry_meta_turso::TursoMeta;
+use carrack_meta_turso::TursoMeta;
 use object_store::memory::InMemory;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256, Sha512};
@@ -84,14 +84,14 @@ impl Harness {
             let meta = TursoMeta::open(dir.path().join("meta.db")).await.expect("Turso metadata");
             let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
             let config =
-                GantryConfig { public_url: "http://gantry.test".parse().expect("a URL"), trust_proxy_headers: false };
-            let gantry = Gantry::new(Arc::new(meta), blobs, config)
+                CarrackConfig { public_url: "http://carrack.test".parse().expect("a URL"), trust_proxy_headers: false };
+            let carrack = Carrack::new(Arc::new(meta), blobs, config)
                 .await
-                .expect("Gantry")
+                .expect("Carrack")
                 .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().expect("a range")]));
-            let admin = gantry_core::auth::generate_token().2;
-            gantry.ensure_bootstrap_token(&admin).await.expect("the bootstrap token");
-            (gantry_server::app(Arc::new(gantry)), admin, upstream_base)
+            let admin = carrack_core::auth::generate_token().2;
+            carrack.ensure_bootstrap_token(&admin).await.expect("the bootstrap token");
+            (carrack_server::app(Arc::new(carrack)), admin, upstream_base)
         });
         let harness = Self { runtime, app, admin, upstream_base, upstream, _dir: dir };
         harness.seed();

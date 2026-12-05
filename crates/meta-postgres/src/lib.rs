@@ -1,4 +1,4 @@
-//! Metadata in Postgres, for deployments that run several Gantry replicas.
+//! Metadata in Postgres, for deployments that run several Carrack replicas.
 //!
 //! Every replica connects to the same database. Writes run in transactions at
 //! the default isolation (read committed); row locks from upserts serialize

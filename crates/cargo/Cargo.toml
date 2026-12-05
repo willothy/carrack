@@ -1,6 +1,6 @@
 [package]
-name = "gantry-cargo"
-description = "Cargo sparse registry for Gantry"
+name = "carrack-cargo"
+description = "Cargo sparse registry for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ rust-version.workspace = true
 axum.workspace = true
 bytes.workspace = true
 futures.workspace = true
-gantry-core.workspace = true
+carrack-core.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true

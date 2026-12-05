@@ -11,12 +11,12 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     identity::{Team, TeamSource},
     model::new_id,
     scim::{ScimGroup, ScimMemberFilter},
 };
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -110,7 +110,7 @@ fn resource(team: &Team, group: Option<&ScimGroup>, members: Option<&[(String, S
 
 /// Each org member's resource id, by user id.
 async fn resource_ids(state: &ApiState, org_id: &str) -> Result<HashMap<String, String>, ScimError> {
-    let members = state.gantry.meta.scim_members(org_id, &ScimMemberFilter::All).await?;
+    let members = state.carrack.meta.scim_members(org_id, &ScimMemberFilter::All).await?;
     Ok(members.iter().map(|m| (m.user.id.clone(), resource_id(m).to_owned())).collect())
 }
 
@@ -120,12 +120,12 @@ async fn members(
     ids: &HashMap<String, String>,
     team_id: &str,
 ) -> Result<Vec<(String, String)>, ScimError> {
-    let members = state.gantry.meta.team_members(team_id).await?;
+    let members = state.carrack.meta.team_members(team_id).await?;
     Ok(members.into_iter().map(|m| (ids.get(&m.user.id).cloned().unwrap_or(m.user.id), m.user.email)).collect())
 }
 
 async fn find(state: &ApiState, org_id: &str, id: &str) -> Result<(Team, Option<ScimGroup>), ScimError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let team = meta.list_teams(org_id).await?.into_iter().find(|t| t.id == id);
     let team = team.ok_or_else(|| ScimError::not_found(format!("group {id} not found")))?;
     let group = meta.scim_groups(org_id).await?.into_iter().find(|g| g.team_id == id);
@@ -159,7 +159,7 @@ async fn respond(
 /// The teams a list request matches, as resources, oldest first.
 pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListParams) -> Result<Vec<Value>, ScimError> {
     let filter = params.filter()?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let groups: HashMap<String, ScimGroup> =
         meta.scim_groups(&auth.org.id).await?.into_iter().map(|g| (g.team_id.clone(), g)).collect();
     let ids = if params.projection.wants("members") { Some(resource_ids(state, &auth.org.id).await?) } else { None };
@@ -211,7 +211,7 @@ async fn user_ids(
     if wanted.is_empty() {
         return Ok(Some(BTreeSet::new()));
     }
-    let members = state.gantry.meta.scim_members(&auth.org.id, &ScimMemberFilter::All).await?;
+    let members = state.carrack.meta.scim_members(&auth.org.id, &ScimMemberFilter::All).await?;
     wanted
         .iter()
         .map(|id| {
@@ -232,7 +232,7 @@ async fn check_name(
     name: &str,
     except: Option<&str>,
 ) -> Result<Vec<Team>, ScimError> {
-    let teams = state.gantry.meta.list_teams(&auth.org.id).await?;
+    let teams = state.carrack.meta.list_teams(&auth.org.id).await?;
     if teams.iter().any(|t| Some(t.id.as_str()) != except && t.name.eq_ignore_ascii_case(name)) {
         return Err(ScimError::uniqueness(format!("a group named {name:?} exists")));
     }
@@ -246,7 +246,7 @@ async fn sync_members(
     team: &Team,
     wanted: &BTreeSet<String>,
 ) -> Result<(), ScimError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let current: BTreeSet<String> = meta.team_members(&team.id).await?.into_iter().map(|m| m.user.id).collect();
     let target = format!("{}/{}", auth.org.slug, team.slug);
     for id in wanted.difference(&current) {
@@ -282,7 +282,7 @@ async fn put_external_id(
     };
     let details = json!({ "external_id": group.external_id, "source": "scim" });
     let audit = auth.ctx.audit(Some(&auth.org.id), "team.update", format!("{}/{}", auth.org.slug, team.slug), details);
-    state.gantry.meta.put_scim_group(&group, &audit).await?;
+    state.carrack.meta.put_scim_group(&group, &audit).await?;
     Ok(())
 }
 
@@ -310,7 +310,7 @@ pub(super) async fn create(
     };
     let details = json!({ "name": team.name, "idp_group": null, "grants": [], "source": "scim" });
     let audit = auth.ctx.audit(Some(&auth.org.id), "team.create", format!("{}/{}", auth.org.slug, team.slug), details);
-    state.gantry.meta.create_team(&team, &audit).await?;
+    state.carrack.meta.create_team(&team, &audit).await?;
     put_external_id(&state, &auth, &team, None, input.external_id).await?;
     if let Some(wanted) = &wanted {
         sync_members(&state, &auth, &team, wanted).await?;
@@ -337,7 +337,7 @@ async fn apply(
             json!({ "name": team.name, "idp_group": team.idp_group, "grants": team.grants, "source": "scim" });
         let target = format!("{}/{}", auth.org.slug, team.slug);
         state
-            .gantry
+            .carrack
             .meta
             .update_team(&team, &auth.ctx.audit(Some(&auth.org.id), "team.update", target, details))
             .await?;
@@ -392,7 +392,7 @@ pub(super) async fn remove(
     let (team, _) = find(&state, &auth.org.id, &id).await?;
     let details = json!({ "source": "scim" });
     let audit = auth.ctx.audit(Some(&auth.org.id), "team.delete", format!("{}/{}", auth.org.slug, team.slug), details);
-    state.gantry.meta.delete_team(&team.id, &audit).await?;
+    state.carrack.meta.delete_team(&team.id, &audit).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

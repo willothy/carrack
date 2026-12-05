@@ -1,15 +1,15 @@
 //! SSO enforcement: with it on, people whose email is at one of the org's
 //! verified domains reach the org only through its SSO, and their sessions
 //! signed in any other way stop working in it (see
-//! `Gantry::sso_blocks`). Opt-in per org, and audited.
+//! `Carrack::sso_blocks`). Opt-in per org, and audited.
 
 use axum::{
     Json, Router,
     extract::{Path, State},
     routing::get,
 };
+use carrack_core::{Error, identity::SsoPolicy, model::Org};
 use chrono::Utc;
-use gantry_core::{Error, identity::SsoPolicy, model::Org};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,9 +20,9 @@ pub(super) fn routes() -> Router<ApiState> {
 }
 
 /// The policy with what it applies to: the verified domains, and the SSO
-/// that satisfies it (the org's connection, or Gantry Cloud in cloud mode).
+/// that satisfies it (the org's connection, or Carrack Cloud in cloud mode).
 async fn describe(state: &ApiState, org: &Org, policy: Option<SsoPolicy>) -> Result<Value, ApiError> {
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let domains: Vec<String> = meta
         .verified_domains(&org.id)
         .await?
@@ -31,7 +31,7 @@ async fn describe(state: &ApiState, org: &Org, policy: Option<SsoPolicy>) -> Res
         .map(|d| d.domain)
         .collect();
     let provider = if state.settings.cloud.is_some() {
-        Some("gantry-cloud")
+        Some("carrack-cloud")
     } else if meta.sso_connection(&org.id).await?.is_some() {
         Some("oidc")
     } else if meta.saml_connection(&org.id).await?.is_some() {
@@ -54,7 +54,7 @@ async fn show(
     Path(org): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let policy = state.gantry.meta.sso_policy(&org.id).await?;
+    let policy = state.carrack.meta.sso_policy(&org.id).await?;
     Ok(Json(describe(&state, &org, policy).await?))
 }
 
@@ -83,8 +83,8 @@ async fn put(
             return Err(Error::invalid("enforcing SSO needs an SSO connection").into());
         }
         if let (Some(token), Some(user)) = (ctx.principal.token(), ctx.principal.user())
-            && token.kind == gantry_core::auth::TokenKind::Session
-            && state.gantry.sso_required(&org.id, token, user, &mut None).await?
+            && token.kind == carrack_core::auth::TokenKind::Session
+            && state.carrack.sso_required(&org.id, token, user, &mut None).await?
         {
             return Err(Error::conflict(
                 "your session did not sign in through SSO, so enforcing it would lock you out; sign in through SSO first",
@@ -100,6 +100,6 @@ async fn put(
     };
     let details = json!({ "enforced": body.enforced, "domains": current["domains"], "provider": current["provider"] });
     let audit = ctx.audit(Some(&org.id), "sso.enforcement.update", &org.slug, details);
-    state.gantry.meta.put_sso_policy(&policy, &audit).await?;
+    state.carrack.meta.put_sso_policy(&policy, &audit).await?;
     Ok(Json(describe(&state, &org, Some(policy)).await?))
 }

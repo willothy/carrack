@@ -1,7 +1,7 @@
 //! Transparency log entries: Rekor's signed entry timestamps (SETs), RFC 6962
 //! inclusion proofs with their signed checkpoints, and the entry bodies that
 //! tie an entry to one signature. Everything is checked offline against the
-//! trusted root; Gantry never calls a log.
+//! trusted root; Carrack never calls a log.
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use chrono::{DateTime, Utc};

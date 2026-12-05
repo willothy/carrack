@@ -1,9 +1,9 @@
-//! GANT-30 security review of company SAML (willothy/gantry#21). Each test
+//! GANT-30 security review of company SAML (willothy/carrack#21). Each test
 //! asserts the secure behaviour, so it fails while the finding is open.
 
 mod support;
 
-use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
+use carrack_saml::testing::{ResponseTemplate, TestIdp, encode};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use support::{Browser, Options, TestCloud};
@@ -17,7 +17,7 @@ async fn saml_company(cloud: &TestCloud, token: &str, idp: &TestIdp) -> String {
     let (status, company) = cloud.api(Method::PUT, &format!("/v1/companies/{id}/sso"), token, Some(sso)).await;
     assert_eq!(status, StatusCode::OK, "{company}");
     let value = company["domains"][0]["txt_record"]["value"].as_str().unwrap().to_owned();
-    cloud.dns.lock().await.insert("_gantry-verification.acme.test".into(), vec![value]);
+    cloud.dns.lock().await.insert("_carrack-verification.acme.test".into(), vec![value]);
     let (status, _) =
         cloud.api(Method::POST, &format!("/v1/companies/{id}/domains/acme.test/verify"), token, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -28,7 +28,7 @@ async fn saml_company(cloud: &TestCloud, token: &str, idp: &TestIdp) -> String {
 /// browser that started it. Mallory starts company SSO in her own browser,
 /// signs in at the IdP, and instead of posting the response herself has the
 /// victim's browser auto-submit it (a cross-site form POST). The victim's
-/// browser is now signed in to Gantry Cloud as Mallory, replacing their own
+/// browser is now signed in to Carrack Cloud as Mallory, replacing their own
 /// session, and lands on whatever `return_to` Mallory chose.
 #[tokio::test]
 async fn a_sign_in_cannot_be_finished_in_another_browser() {

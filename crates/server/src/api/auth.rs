@@ -1,5 +1,5 @@
 use axum::{extract::FromRequestParts, http::request::Parts};
-use gantry_core::{Ctx, Error};
+use carrack_core::{Ctx, Error};
 
 use super::{ApiState, error::ApiError};
 
@@ -11,7 +11,7 @@ impl FromRequestParts<ApiState> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, Self::Rejection> {
-        let ctx = state.gantry.context(&parts.headers, &parts.extensions).await?;
+        let ctx = state.carrack.context(&parts.headers, &parts.extensions).await?;
         if ctx.principal.token().is_none() {
             return Err(Error::Unauthenticated.into());
         }

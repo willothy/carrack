@@ -1,7 +1,7 @@
 //! `GET /api/v1/me`: who the caller is and which orgs they belong to.
 
 use axum::{Json, Router, extract::State, routing::get};
-use gantry_core::{Error, auth::TokenKind, identity::Role, model::Org, security::SecurityBlock};
+use carrack_core::{Error, auth::TokenKind, identity::Role, model::Org, security::SecurityBlock};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,15 +31,15 @@ struct MembershipView {
 /// bound to one, and the org they act in.
 async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value>, ApiError> {
     let token = ctx.principal.token().expect("the Auth extractor rejects anonymous callers");
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     if token.kind == TokenKind::Session {
         let user = ctx.principal.user().ok_or(Error::Unauthenticated)?;
         let mut memberships = Vec::new();
         let mut sign_in = None;
         for membership in meta.user_memberships(&user.id).await? {
             if let Some(org) = meta.org_by_id(&membership.org_id).await? {
-                let sso_required = state.gantry.sso_blocks(&org.id, token, user, &mut sign_in).await?;
-                let blocked = state.gantry.org_security_blocks(&org.id, token, &mut sign_in).await?;
+                let sso_required = state.carrack.sso_blocks(&org.id, token, user, &mut sign_in).await?;
+                let blocked = state.carrack.org_security_blocks(&org.id, token, &mut sign_in).await?;
                 memberships.push(MembershipView {
                     org,
                     role: membership.role,

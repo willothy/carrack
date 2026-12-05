@@ -1,6 +1,6 @@
 [package]
-name = "gantry-cloud"
-description = "Gantry Cloud: accounts, sign-in, an OpenID Connect provider, and the tenant registry"
+name = "carrack-cloud"
+description = "Carrack Cloud: accounts, sign-in, an OpenID Connect provider, and the tenant registry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "gantry-cloud"
+name = "carrack-cloud"
 path = "src/main.rs"
 
 [dependencies]
@@ -17,11 +17,11 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
-gantry-config.workspace = true
-gantry-core.workspace = true
-gantry-oidc.workspace = true
-gantry-outbound.workspace = true
-gantry-saml.workspace = true
+carrack-config.workspace = true
+carrack-core.workspace = true
+carrack-oidc.workspace = true
+carrack-outbound.workspace = true
+carrack-saml.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -50,9 +50,9 @@ webauthn-rs.workspace = true
 [dev-dependencies]
 p256 = { version = "0.14", features = ["ecdsa"] }
 futures.workspace = true
-gantry-meta-tests.workspace = true
-gantry-saml = { workspace = true, features = ["testing"] }
+carrack-meta-tests.workspace = true
+carrack-saml = { workspace = true, features = ["testing"] }
 miniz_oxide.workspace = true
-gantry-server.workspace = true
+carrack-server.workspace = true
 object_store.workspace = true
 tempfile.workspace = true

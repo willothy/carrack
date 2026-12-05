@@ -12,9 +12,9 @@ use object_store::{
 use tracing::Instrument;
 
 /// An [`ObjectStore`] that records each call's latency in
-/// `gantry_storage_operation_duration_seconds`, labeled by operation and
+/// `carrack_storage_operation_duration_seconds`, labeled by operation and
 /// outcome, inside a `storage` span. Listings and batch deletes are counted
-/// in `gantry_storage_operations_total` per item instead.
+/// in `carrack_storage_operations_total` per item instead.
 #[derive(Debug)]
 pub struct InstrumentedStore {
     inner: Arc<dyn ObjectStore>,
@@ -45,13 +45,13 @@ fn outcome<T>(result: &Result<T>) -> &'static str {
 async fn observe<T>(op: &'static str, span: &'static str, call: impl Future<Output = Result<T>>) -> Result<T> {
     let started = Instant::now();
     let result = call.instrument(tracing::debug_span!("storage", otel.name = span, op)).await;
-    metrics::histogram!("gantry_storage_operation_duration_seconds", "op" => op, "outcome" => outcome(&result))
+    metrics::histogram!("carrack_storage_operation_duration_seconds", "op" => op, "outcome" => outcome(&result))
         .record(started.elapsed().as_secs_f64());
     result
 }
 
 fn count<T>(op: &'static str, item: &Result<T>) {
-    metrics::counter!("gantry_storage_operations_total", "op" => op, "outcome" => outcome(item)).increment(1);
+    metrics::counter!("carrack_storage_operations_total", "op" => op, "outcome" => outcome(item)).increment(1);
 }
 
 #[async_trait]

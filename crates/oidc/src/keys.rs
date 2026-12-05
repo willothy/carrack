@@ -11,7 +11,7 @@ use crate::{OidcError, Result, discovery, discovery::Metadata};
 /// How long discovery and keys are trusted before they are fetched again.
 const MAX_AGE: Duration = Duration::from_secs(15 * 60);
 /// The least time between fetches prompted by unknown key ids, so tokens with
-/// made-up key ids cannot make Gantry hammer the provider. A provider's first
+/// made-up key ids cannot make Carrack hammer the provider. A provider's first
 /// rotation after discovery refetches at once.
 const MIN_REFRESH: Duration = Duration::from_secs(30);
 
@@ -29,7 +29,7 @@ struct Keys {
 }
 
 impl Provider {
-    pub async fn discover(http: &gantry_outbound::Client, issuer: &str) -> Result<Self> {
+    pub async fn discover(http: &carrack_outbound::Client, issuer: &str) -> Result<Self> {
         let metadata = discovery::fetch(http, issuer).await?;
         let set = fetch_keys(http, &metadata).await?;
         let now = Instant::now();
@@ -42,7 +42,7 @@ impl Provider {
 
     /// The key a token was signed with: by key id, or the only key when the
     /// token names none. Refetches the set once when the key is missing.
-    pub async fn key(&self, http: &gantry_outbound::Client, kid: Option<&str>) -> Result<Jwk> {
+    pub async fn key(&self, http: &carrack_outbound::Client, kid: Option<&str>) -> Result<Jwk> {
         let mut keys = self.keys.lock().await;
         if let Some(key) = find(&keys.set, kid) {
             if keys.fetched_at.elapsed() < MAX_AGE {
@@ -70,14 +70,14 @@ fn find(set: &JwkSet, kid: Option<&str>) -> Option<Jwk> {
     }
 }
 
-async fn fetch_keys(http: &gantry_outbound::Client, metadata: &Metadata) -> Result<JwkSet> {
+async fn fetch_keys(http: &carrack_outbound::Client, metadata: &Metadata) -> Result<JwkSet> {
     let issuer = &metadata.issuer;
     let response = http
         .get(&metadata.jwks_uri)
         .map_err(|e| OidcError::provider(issuer, e))?
         .send()
         .await
-        .map_err(|e| OidcError::provider(issuer, gantry_outbound::describe(e)))?;
+        .map_err(|e| OidcError::provider(issuer, carrack_outbound::describe(e)))?;
     if !response.status().is_success() {
         return Err(OidcError::provider(issuer, format!("the key set returned {}", response.status())));
     }

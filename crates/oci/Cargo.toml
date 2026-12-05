@@ -1,6 +1,6 @@
 [package]
-name = "gantry-oci"
-description = "OCI Distribution v1.1 registry for Gantry"
+name = "carrack-oci"
+description = "OCI Distribution v1.1 registry for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ chrono.workspace = true
 der.workspace = true
 ed25519-dalek.workspace = true
 futures.workspace = true
-gantry-core.workspace = true
+carrack-core.workspace = true
 hex.workspace = true
 p256.workspace = true
 p384.workspace = true

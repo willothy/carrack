@@ -1,4 +1,4 @@
-//! GANT-31 security review of willothy/gantry#36: each test asserts the
+//! GANT-31 security review of willothy/carrack#36: each test asserts the
 //! secure behaviour and fails on the reviewed branch (b4412121).
 
 mod support;
@@ -49,7 +49,7 @@ async fn post_json(cloud: &TestCloud, browser: &Browser, path: &str, body: Value
     let response = Client::new()
         .post(format!("{}{path}", cloud.url))
         .header("origin", &cloud.url)
-        .header("cookie", format!("gantry_cloud={}", browser.cookie.as_deref().unwrap()))
+        .header("cookie", format!("carrack_cloud={}", browser.cookie.as_deref().unwrap()))
         .json(&body)
         .send()
         .await
@@ -285,7 +285,7 @@ async fn a_code_from_a_revoked_session_does_not_redeem() {
     let (verifier, challenge) = pkce();
     let redirect = "http://localhost:3000/cloud/callback";
     let url = format!(
-        "{}/oauth/authorize?response_type=code&client_id=gantry-dashboard&redirect_uri={redirect}&scope=cloud&state=s&code_challenge={challenge}&code_challenge_method=S256",
+        "{}/oauth/authorize?response_type=code&client_id=carrack-dashboard&redirect_uri={redirect}&scope=cloud&state=s&code_challenge={challenge}&code_challenge_method=S256",
         cloud.url
     );
     let code = query(&stolen.follow(&url, redirect).await, "code").unwrap();
@@ -299,7 +299,7 @@ async fn a_code_from_a_revoked_session_does_not_redeem() {
             ("grant_type", "authorization_code"),
             ("code", &code),
             ("redirect_uri", redirect),
-            ("client_id", "gantry-dashboard"),
+            ("client_id", "carrack-dashboard"),
             ("code_verifier", &verifier),
         ])
         .send()
@@ -321,7 +321,7 @@ async fn a_code_from_a_revoked_session_does_not_redeem() {
 #[tokio::test]
 async fn a_first_factor_alone_links_no_identity() {
     let (github, base) = support::FakeGitHub::start().await;
-    let config = gantry_cloud::GitHub {
+    let config = carrack_cloud::GitHub {
         client_id: "gh-client".into(),
         client_secret: "gh-secret".into(),
         url: base.parse().unwrap(),
@@ -376,7 +376,7 @@ async fn cookie_writes_without_origin_or_fetch_metadata_are_refused() {
     cloud.sign_in_by_email(&mut browser, "tia@example.com").await;
     let response = Client::new()
         .post(format!("{}/v1/me/sessions/revoke-others", cloud.url))
-        .header("cookie", format!("gantry_cloud={}", browser.cookie.as_deref().unwrap()))
+        .header("cookie", format!("carrack_cloud={}", browser.cookie.as_deref().unwrap()))
         .send()
         .await
         .unwrap();

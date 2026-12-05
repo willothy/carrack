@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, VersionRef},
@@ -70,17 +70,17 @@ impl Handler<'_> {
         integrity.update(&tarball);
         integrity.verify()?;
 
-        let package = self.gantry.meta.package(&self.registry.id, name).await?;
+        let package = self.carrack.meta.package(&self.registry.id, name).await?;
         let mut has_latest = false;
         if let Some(package) = &package {
-            if self.gantry.meta.version(&package.id, &version).await?.is_some() {
+            if self.carrack.meta.version(&package.id, &version).await?.is_some() {
                 return Err(NpmError::forbidden(format!(
                     "cannot publish over the previously published version {name}@{version}"
                 )));
             }
-            has_latest = self.gantry.meta.tag(&package.id, "latest").await?.is_some();
+            has_latest = self.carrack.meta.tag(&package.id, "latest").await?.is_some();
         }
-        let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
+        let tombstones = self.carrack.meta.version_tombstones(&self.registry.id, name).await?;
         if let Some(tombstone) = tombstones.iter().find(|t| t.version == version) {
             return Err(NpmError::forbidden(format!(
                 "Cannot publish over previously published version \"{version}\": {name}@{version} was unpublished on {}, \
@@ -112,9 +112,9 @@ impl Handler<'_> {
             (_, None) => None,
         };
         let size = tarball.len() as i64;
-        let digest = self.gantry.blobs.put_bytes(Bytes::from(tarball), Algorithm::Sha512).await?;
+        let digest = self.carrack.blobs.put_bytes(Bytes::from(tarball), Algorithm::Sha512).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
-        self.gantry.link_blob(self.registry, name, &link).await?;
+        self.carrack.link_blob(self.registry, name, &link).await?;
 
         let audit = self.audit("version.publish", &format!("{name}@{version}"), json!({ "tags": tags, "size": size }));
         let publish = Publish {
@@ -128,7 +128,7 @@ impl Handler<'_> {
             tags,
             created_by: self.ctx.actor_id(),
         };
-        if !self.gantry.meta.publish(&publish, &audit).await?.created {
+        if !self.carrack.meta.publish(&publish, &audit).await?.created {
             return Err(NpmError::forbidden(format!(
                 "cannot publish over the previously published version {name}@{version}"
             )));

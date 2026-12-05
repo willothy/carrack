@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 
-use chrono::Utc;
-use gantry_core::{
-    Ctx, Error, Gantry, Result,
+use carrack_core::{
+    Carrack, Ctx, Error, Result,
     audit::{Actor, AuditRecord},
     identity::{Role, SignIn, TeamSource, User, UserIdentity},
     model::{Org, new_id},
     scim::ScimMemberFilter,
 };
+use chrono::Utc;
 use serde_json::{Value, json};
 
 /// Who a verified ID token says the user is.
@@ -40,16 +40,16 @@ fn audit(ctx: &Ctx, org_id: Option<&str>, user: &User, action: &str, details: Va
 /// chain of the org that provisioned the pending user. `sign_in` is how this
 /// sign-in came about, for SSO enforcement.
 async fn user(
-    gantry: &Gantry,
+    carrack: &Carrack,
     ctx: &Ctx,
     org_id: Option<&str>,
     issuer: &str,
     sign_in: &SignIn,
     profile: &Profile,
 ) -> Result<User> {
-    let meta = &gantry.meta;
+    let meta = &carrack.meta;
     let now = Utc::now();
-    let mut pending = pending(gantry, org_id, sign_in, profile).await?;
+    let mut pending = pending(carrack, org_id, sign_in, profile).await?;
     if pending.iter().any(|p| p.suspended_at.is_some()) {
         return Err(Error::forbidden("this account is suspended"));
     }
@@ -90,7 +90,7 @@ async fn user(
             };
             let details = json!({ "email": user.email, "issuer": identity.issuer, "subject": identity.subject });
             meta.create_user(&user, &identity, &audit(ctx, org_id, &user, "user.create", details)).await?;
-            return claim(gantry, ctx, user, issuer, pending).await;
+            return claim(carrack, ctx, user, issuer, pending).await;
         }
     };
     let changed = user.email != profile.email || user.name != profile.name;
@@ -98,20 +98,20 @@ async fn user(
     let record =
         changed.then(|| audit(ctx, org_id, &user, "user.update", json!({ "email": user.email, "name": user.name })));
     meta.update_user(&user, record.as_ref()).await?;
-    claim(gantry, ctx, user, issuer, pending).await
+    claim(carrack, ctx, user, issuer, pending).await
 }
 
 /// The pending users (SCIM-provisioned, never signed in) with the profile's
 /// verified email that this sign-in may claim, oldest first. Each belongs to
 /// one org. Through an org's own connection (`org_id`) only that org's
 /// qualify: its IdP asserts email for that org alone. Through a server-wide
-/// issuer (Gantry Cloud, or the server's own sign-in), trusted to assert email
+/// issuer (Carrack Cloud, or the server's own sign-in), trusted to assert email
 /// for every org as for invitations, every org's do. This is the only place a
 /// pending user is chosen, so SSO enforcement for a verified domain drops
 /// here the pending users of every enforcing org whose SSO this sign-in did
-/// not come through (`Gantry::sso_shuts_out`).
-async fn pending(gantry: &Gantry, org_id: Option<&str>, sign_in: &SignIn, profile: &Profile) -> Result<Vec<User>> {
-    let meta = &gantry.meta;
+/// not come through (`Carrack::sso_shuts_out`).
+async fn pending(carrack: &Carrack, org_id: Option<&str>, sign_in: &SignIn, profile: &Profile) -> Result<Vec<User>> {
+    let meta = &carrack.meta;
     let pending: Vec<User> = match org_id {
         Some(org_id) => meta
             .scim_members(org_id, &ScimMemberFilter::Email(profile.email.clone()))
@@ -131,7 +131,7 @@ async fn pending(gantry: &Gantry, org_id: Option<&str>, sign_in: &SignIn, profil
     let mut claimable = Vec::new();
     'users: for user in pending {
         for membership in meta.user_memberships(&user.id).await? {
-            if gantry.sso_shuts_out(&membership.org_id, &profile.email, sign_in).await? {
+            if carrack.sso_shuts_out(&membership.org_id, &profile.email, sign_in).await? {
                 continue 'users;
             }
         }
@@ -144,10 +144,10 @@ async fn pending(gantry: &Gantry, org_id: Option<&str>, sign_in: &SignIn, profil
 /// Merges each pending user into `user`: every org that provisioned one
 /// keeps its role, teams, suspension and SCIM record, now on `user`, and
 /// records the claim in its own chain.
-async fn claim(gantry: &Gantry, ctx: &Ctx, user: User, issuer: &str, pending: Vec<User>) -> Result<User> {
+async fn claim(carrack: &Carrack, ctx: &Ctx, user: User, issuer: &str, pending: Vec<User>) -> Result<User> {
     for p in pending {
         let details = json!({ "email": user.email, "pending_user": p.id, "issuer": issuer, "source": "scim" });
-        gantry.meta.merge_pending_user(&p.id, &user.id, &audit(ctx, None, &user, "user.claim", details)).await?;
+        carrack.meta.merge_pending_user(&p.id, &user.id, &audit(ctx, None, &user, "user.claim", details)).await?;
     }
     Ok(user)
 }
@@ -159,7 +159,7 @@ async fn claim(gantry: &Gantry, ctx: &Ctx, user: User, issuer: &str, pending: Ve
 /// syncs teams that follow IdP groups. Every change is audited with the user
 /// as the actor.
 pub async fn provision(
-    gantry: &Gantry,
+    carrack: &Carrack,
     ctx: &Ctx,
     org: &Org,
     issuer: &str,
@@ -167,8 +167,8 @@ pub async fn provision(
     default_role: Role,
     profile: Profile,
 ) -> Result<User> {
-    let meta = &gantry.meta;
-    let user = user(gantry, ctx, Some(&org.id), issuer, sign_in, &profile).await?;
+    let meta = &carrack.meta;
+    let user = user(carrack, ctx, Some(&org.id), issuer, sign_in, &profile).await?;
     if meta.membership(&org.id, &user.id).await?.is_some_and(|m| m.suspended_at.is_some()) {
         return Err(Error::forbidden(format!("your membership in {} is suspended", org.slug)));
     }
@@ -218,18 +218,18 @@ pub async fn provision(
     Ok(user)
 }
 
-/// Finds or creates a user who signed in through Gantry Cloud, and adds them
+/// Finds or creates a user who signed in through Carrack Cloud, and adds them
 /// to every org that auto-joins their verified email's domain. Nothing else
 /// grants membership: invitations are accepted explicitly.
 pub async fn provision_cloud(
-    gantry: &Gantry,
+    carrack: &Carrack,
     ctx: &Ctx,
     issuer: &str,
     sign_in: &SignIn,
     profile: Profile,
 ) -> Result<User> {
-    let meta = &gantry.meta;
-    let user = user(gantry, ctx, None, issuer, sign_in, &profile).await?;
+    let meta = &carrack.meta;
+    let user = user(carrack, ctx, None, issuer, sign_in, &profile).await?;
     for (org_id, role) in meta.domain_orgs(profile.domain()).await? {
         if meta.membership(&org_id, &user.id).await?.is_some() {
             continue;

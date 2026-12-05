@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditRecord},
     blob::{BlobStore, Bucket, Presigner},
     client_ip::ClientIp,
@@ -11,11 +11,11 @@ use gantry_core::{
     limits::UploadSlots,
     model::{Org, new_id, validate_slug},
     outbound,
-    service::GantryConfig,
+    service::CarrackConfig,
     session_keys::SessionKeyPolicy,
 };
-use gantry_outbound::dns::Dns;
-use gantry_server::{
+use carrack_outbound::dns::Dns;
+use carrack_server::{
     Settings,
     audit_export::{self, BucketSink, Exporter, HttpSink, Sink},
     cloud::{CloudConfig, CloudMode},
@@ -38,7 +38,7 @@ pub struct Opened {
     pub metadata: meta::Metadata,
     pub bucket: Bucket,
     pub storage_location: String,
-    /// Presigns blob downloads, with GANTRY_STORAGE_REDIRECTS=on.
+    /// Presigns blob downloads, with CARRACK_STORAGE_REDIRECTS=on.
     pub presigner: Option<Presigner>,
     pub encryption_key: Option<EncryptionKey>,
 }
@@ -54,7 +54,7 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
     let presigner = match (settings::redirect_ttl(args)?, signer) {
         (None, _) => None,
         (Some(_), None) => bail!(
-            "GANTRY_STORAGE_REDIRECTS=on needs a store that presigns URLs (s3://, gs://, az://); {storage_location} cannot"
+            "CARRACK_STORAGE_REDIRECTS=on needs a store that presigns URLs (s3://, gs://, az://); {storage_location} cannot"
         ),
         (Some(ttl), Some(signer)) => {
             Some(Presigner { signer, ttl, public_base_url: args.storage_public_base_url.clone() })
@@ -70,7 +70,7 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let telemetry = Telemetry::init(&args)?;
     if args.metrics_listen.is_some() {
-        gantry_server::observability::install();
+        carrack_server::observability::install();
     }
     let gc = settings::gc(&args)?;
     let webhooks = settings::webhooks(&args)?;
@@ -79,7 +79,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     if let Err(err) = health::mark(&bucket).await {
         tracing::warn!(error = %err, "writing the readiness marker to the bucket failed");
     }
-    let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
+    let config = CarrackConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
     let mut blobs = BlobStore::new(bucket);
     if let Some(presigner) = presigner {
         tracing::info!(
@@ -89,21 +89,21 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         );
         blobs = blobs.with_presigner(presigner);
     }
-    let mut gantry = Gantry::new(metadata.store.clone(), blobs, config)
+    let mut carrack = Carrack::new(metadata.store.clone(), blobs, config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()))
         .with_limits(body_limits, UploadSlots::new(args.upload_concurrency))
         .with_client_ip(ClientIp::configured(args.client_ip_header.clone(), args.trust_proxy_headers));
     if let Some(key) = &encryption_key {
-        gantry = gantry.with_encryption_key(key.clone());
+        carrack = carrack.with_encryption_key(key.clone());
     }
-    let gantry = Arc::new(gantry);
+    let carrack = Arc::new(carrack);
     let cloud = cloud_mode(&args, &secrets)?;
     if let Some(token) = &secrets.bootstrap_token {
         let expires = args.bootstrap_token_expires.as_ref().map(|e| e.from(chrono::Utc::now()));
-        gantry.ensure_bootstrap_token_until(&token.get(), expires).await?;
+        carrack.ensure_bootstrap_token_until(&token.get(), expires).await?;
     } else if cloud.is_none()
-        && let Some(token) = gantry_server::setup::issue_if_needed(&gantry).await?
+        && let Some(token) = carrack_server::setup::issue_if_needed(&carrack).await?
     {
         tracing::warn!(
             setup_url = %args.public_url.join("setup")?,
@@ -113,33 +113,33 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         );
     }
     if let Some(slug) = &args.default_org {
-        ensure_org(&gantry, slug).await?;
+        ensure_org(&carrack, slug).await?;
     }
 
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
-    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "gantry listening");
+    tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "carrack listening");
     let policy = SessionKeyPolicy { rotation: args.session_key_rotation.0, ..Default::default() };
-    tokio::spawn(gantry.clone().rotate_session_keys_every(policy));
+    tokio::spawn(carrack.clone().rotate_session_keys_every(policy));
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {
         tracing::info!(interval = %args.gc_interval, grace = %args.gc_grace, "scheduled garbage collection");
-        tokio::spawn(Arc::new(Collector::new(gantry.clone(), gc)).run_every(interval));
+        tokio::spawn(Arc::new(Collector::new(carrack.clone(), gc)).run_every(interval));
     }
     if let (Some(cloud), Some(key)) = (&cloud, &encryption_key) {
-        cloud.start(gantry.clone(), key.clone()).await?;
+        cloud.start(carrack.clone(), key.clone()).await?;
     }
     let draining = Draining::default();
     if let Some(listen) = args.metrics_listen {
-        let health = Health { gantry: gantry.clone(), cloud: cloud.clone(), draining: draining.clone() };
+        let health = Health { carrack: carrack.clone(), cloud: cloud.clone(), draining: draining.clone() };
         telemetry::serve_metrics(listen, health).await?;
     }
     // Background work stops when the drain starts and finishes what it holds within the drain timeout.
     let mut workers = vec![tokio::spawn(
-        Arc::new(Deliverer::new(gantry.clone(), encryption_key.clone(), webhooks.clone())).run(draining.clone()),
+        Arc::new(Deliverer::new(carrack.clone(), encryption_key.clone(), webhooks.clone())).run(draining.clone()),
     )];
-    let sinks = audit_sinks(&args, &secrets, &gantry)?;
+    let sinks = audit_sinks(&args, &secrets, &carrack)?;
     if !sinks.is_empty() {
         tracing::info!(
             bucket = args.audit_export_bucket,
@@ -147,14 +147,14 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
             "exporting the audit log"
         );
         let interval = audit_export::interval(args.audit_export_roll_after.0);
-        workers.push(tokio::spawn(Exporter::new(gantry.clone(), sinks).run(interval, draining.clone())));
+        workers.push(tokio::spawn(Exporter::new(carrack.clone(), sinks).run(interval, draining.clone())));
     }
     let signatures = match &args.signature_trusted_root {
         Some(path) => {
             let root = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-            gantry_oci::Signatures::new(Some(&root)).with_context(|| format!("loading {}", path.display()))?
+            carrack_oci::Signatures::new(Some(&root)).with_context(|| format!("loading {}", path.display()))?
         }
-        None => gantry_oci::Signatures::default(),
+        None => carrack_oci::Signatures::default(),
     };
     let settings = Settings {
         dashboard_origins: args.dashboard_origins,
@@ -167,7 +167,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         webhooks,
         dns: args.dns_server.map_or(Dns::System, Dns::Server),
     };
-    let app = gantry_server::app_with(gantry, settings);
+    let app = carrack_server::app_with(carrack, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
     // with an error, for the orchestrator to restart (it then refuses to
     // start until the data directory is removed and restored).
@@ -182,7 +182,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         Drain { delay: args.shutdown_delay.0.to_std()?, timeout: args.shutdown_timeout.0.to_std()?, draining, workers };
     let fenced = shutdown::serve(listener, app, drain, fenced).await?;
     if let Some(reason) = fenced {
-        bail!("stopped: another gantry took over the metadata log ({reason})");
+        bail!("stopped: another carrack took over the metadata log ({reason})");
     }
     if let Some(logged) = &metadata.logged {
         match logged.snapshot().await {
@@ -195,13 +195,13 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where the audit log goes, from the GANTRY_AUDIT_EXPORT_* settings. The
+/// Where the audit log goes, from the CARRACK_AUDIT_EXPORT_* settings. The
 /// endpoint is the operator's, so it is reached whatever its address.
-fn audit_sinks(args: &ServeArgs, secrets: &Secrets, gantry: &Gantry) -> anyhow::Result<Vec<Sink>> {
+fn audit_sinks(args: &ServeArgs, secrets: &Secrets, carrack: &Carrack) -> anyhow::Result<Vec<Sink>> {
     let mut sinks = Vec::new();
     if args.audit_export_bucket {
         sinks.push(Sink::Bucket(BucketSink {
-            bucket: gantry.blobs.bucket().clone(),
+            bucket: carrack.blobs.bucket().clone(),
             roll_events: args.audit_export_roll_events,
             roll_after: args.audit_export_roll_after.0,
         }));
@@ -209,7 +209,7 @@ fn audit_sinks(args: &ServeArgs, secrets: &Secrets, gantry: &Gantry) -> anyhow::
     if let Some(url) = &args.audit_export_url {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
-            .user_agent(concat!("Gantry/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Carrack/", env!("CARGO_PKG_VERSION")))
             .build()?;
         sinks.push(Sink::Http(HttpSink {
             url: url.clone(),
@@ -221,7 +221,7 @@ fn audit_sinks(args: &ServeArgs, secrets: &Secrets, gantry: &Gantry) -> anyhow::
     Ok(sinks)
 }
 
-/// Cloud mode from the GANTRY_CLOUD_* settings, which `settings::check`
+/// Cloud mode from the CARRACK_CLOUD_* settings, which `settings::check`
 /// has checked.
 fn cloud_mode(args: &ServeArgs, secrets: &Secrets) -> anyhow::Result<Option<Arc<CloudMode>>> {
     let Some(url) = args.cloud_url.clone() else { return Ok(None) };
@@ -229,7 +229,7 @@ fn cloud_mode(args: &ServeArgs, secrets: &Secrets) -> anyhow::Result<Option<Arc<
         (Some(id), Some(secret)) if args.cloud_primary => Some((id.clone(), secret.get().to_string())),
         _ => None,
     };
-    tracing::info!(cloud = %url, primary = primary.is_some(), "signing in through Gantry Cloud");
+    tracing::info!(cloud = %url, primary = primary.is_some(), "signing in through Carrack Cloud");
     let registration_token = secrets.cloud_registration_token.as_ref().map(|t| t.get().to_string());
     let cloud = Arc::new(CloudMode::new(CloudConfig { url, registration_token, primary }));
     if let Some(secret) = &secrets.cloud_client_secret
@@ -239,16 +239,16 @@ fn cloud_mode(args: &ServeArgs, secrets: &Secrets) -> anyhow::Result<Option<Arc<
         secret.on_change(move |secret| {
             if let Some(cloud) = weak.upgrade() {
                 cloud.set_client_secret(secret);
-                tracing::info!("signing in to Gantry Cloud with the reloaded client secret");
+                tracing::info!("signing in to Carrack Cloud with the reloaded client secret");
             }
         });
     }
     Ok(Some(cloud))
 }
 
-async fn ensure_org(gantry: &Gantry, slug: &str) -> anyhow::Result<()> {
+async fn ensure_org(carrack: &Carrack, slug: &str) -> anyhow::Result<()> {
     validate_slug("org", slug)?;
-    if gantry.meta.org_by_slug(slug).await?.is_some() {
+    if carrack.meta.org_by_slug(slug).await?.is_some() {
         return Ok(());
     }
     let org = Org { id: new_id(), slug: slug.to_owned(), name: slug.to_owned(), created_at: chrono::Utc::now() };
@@ -257,11 +257,11 @@ async fn ensure_org(gantry: &Gantry, slug: &str) -> anyhow::Result<()> {
         actor: Actor::system(),
         action: "org.create".to_owned(),
         target: slug.to_owned(),
-        details: serde_json::json!({ "org_id": org.id, "source": "GANTRY_DEFAULT_ORG" }),
+        details: serde_json::json!({ "org_id": org.id, "source": "CARRACK_DEFAULT_ORG" }),
         ip: None,
         user_agent: None,
     };
-    gantry.meta.create_org(&org, &audit).await?;
+    carrack.meta.create_org(&org, &audit).await?;
     tracing::info!(org = slug, "created default org");
     Ok(())
 }

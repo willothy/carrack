@@ -1,4 +1,4 @@
-//! Downloads redirected to presigned URLs, as with GANTRY_STORAGE_REDIRECTS=on,
+//! Downloads redirected to presigned URLs, as with CARRACK_STORAGE_REDIRECTS=on,
 //! with a test signer: whole OCI blobs, npm tarballs, and .crate files are
 //! 307s to the object's URL once authorized; HEAD, ranges, and manifests are
 //! served here; a denied request never sees a URL; and a pull-through cache
@@ -16,11 +16,11 @@ use std::{
 use axum::{body::Body, extract::Request, response::Response};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket, Presigner},
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::{memory::InMemory, path::Path, signer::Signer};
 use reqwest::{Client, Method, StatusCode, header, redirect};
@@ -58,17 +58,17 @@ struct Server {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let presigner = Presigner { signer: Arc::new(TestSigner), ttl: Duration::from_secs(300), public_base_url: None };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), "")).with_presigner(presigner);
-    let gantry = Gantry::new(meta, blobs, config).await.unwrap();
-    let gantry = Arc::new(gantry.with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()])));
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Carrack::new(meta, blobs, config).await.unwrap();
+    let carrack = Arc::new(carrack.with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()])));
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let http = Client::builder().redirect(redirect::Policy::none()).build().unwrap();
     let server = Server { base, admin, http, _meta: guard };
@@ -141,7 +141,7 @@ fn location(response: &reqwest::Response) -> Option<&str> {
 }
 
 fn cache_status(response: &reqwest::Response) -> Option<&str> {
-    response.headers().get("x-gantry-cache").map(|v| v.to_str().unwrap())
+    response.headers().get("x-carrack-cache").map(|v| v.to_str().unwrap())
 }
 
 /// An upstream serving fixed files.
@@ -344,7 +344,7 @@ async fn cargo_downloads_redirect() {
     }
 }
 
-/// A miss streams through Gantry while the content is verified; once it is
+/// A miss streams through Carrack while the content is verified; once it is
 /// cached, the same request redirects.
 #[tokio::test]
 async fn caches_redirect_only_once_cached() {
@@ -408,26 +408,26 @@ async fn startup_refuses_what_cannot_redirect() {
     let work = tempfile::tempdir().unwrap();
     let file = format!("file://{}", work.path().join("bucket").display());
     let cases = [
-        ("memory://", vec![("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
-        (file.as_str(), vec![("GANTRY_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
+        ("memory://", vec![("CARRACK_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
+        (file.as_str(), vec![("CARRACK_STORAGE_REDIRECTS", "on")], "needs a store that presigns URLs"),
         (
             "memory://",
-            vec![("GANTRY_STORAGE_PUBLIC_BASE_URL", "https://cdn.example.com")],
-            "GANTRY_STORAGE_PUBLIC_BASE_URL needs GANTRY_STORAGE_REDIRECTS=on",
+            vec![("CARRACK_STORAGE_PUBLIC_BASE_URL", "https://cdn.example.com")],
+            "CARRACK_STORAGE_PUBLIC_BASE_URL needs CARRACK_STORAGE_REDIRECTS=on",
         ),
         (
-            "s3://bucket/gantry",
-            vec![("GANTRY_STORAGE_REDIRECTS", "on"), ("GANTRY_STORAGE_REDIRECT_TTL", "8d")],
-            "GANTRY_STORAGE_REDIRECT_TTL must be between 1s and 7d",
+            "s3://bucket/carrack",
+            vec![("CARRACK_STORAGE_REDIRECTS", "on"), ("CARRACK_STORAGE_REDIRECT_TTL", "8d")],
+            "CARRACK_STORAGE_REDIRECT_TTL must be between 1s and 7d",
         ),
-        ("memory://", vec![("GANTRY_STORAGE_REDIRECTS", "sometimes")], "invalid value 'sometimes'"),
+        ("memory://", vec![("CARRACK_STORAGE_REDIRECTS", "sometimes")], "invalid value 'sometimes'"),
     ];
     for (storage, env, message) in cases {
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_gantry"))
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_carrack"))
             .env_clear()
-            .env("GANTRY_DATA_DIR", work.path().join("data"))
-            .env("GANTRY_LISTEN", "127.0.0.1:0")
-            .env("GANTRY_STORAGE_URL", storage)
+            .env("CARRACK_DATA_DIR", work.path().join("data"))
+            .env("CARRACK_LISTEN", "127.0.0.1:0")
+            .env("CARRACK_STORAGE_URL", storage)
             .envs(env.iter().copied())
             .stdin(Stdio::null())
             .output()

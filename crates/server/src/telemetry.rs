@@ -1,4 +1,4 @@
-//! Logs, and with GANTRY_OTEL_ENDPOINT, traces exported over OTLP.
+//! Logs, and with CARRACK_OTEL_ENDPOINT, traces exported over OTLP.
 
 use std::net::SocketAddr;
 
@@ -12,7 +12,7 @@ use crate::cli::{OtlpProtocol, ServeArgs};
 
 /// What the server's own crates trace at debug level (metadata, storage, and
 /// upstream calls), beside every request.
-const TRACED: &str = "info,gantry_server=debug,gantry_core=debug";
+const TRACED: &str = "info,carrack_server=debug,carrack_core=debug";
 
 fn filter() -> EnvFilter {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=info,turso_core=warn".into())
@@ -34,7 +34,7 @@ pub fn init_logs(json: bool, stderr: bool) {
     tracing_subscriber::registry().with(logs(json, stderr).with_filter(filter())).init();
 }
 
-/// The server's logs, and its tracer when GANTRY_OTEL_ENDPOINT is set.
+/// The server's logs, and its tracer when CARRACK_OTEL_ENDPOINT is set.
 /// Shut it down last, to export the spans still buffered.
 pub struct Telemetry(Option<SdkTracerProvider>);
 
@@ -73,13 +73,13 @@ impl Telemetry {
         .context("building the OTLP span exporter")?;
         let mut resource = Resource::builder();
         if std::env::var_os("OTEL_SERVICE_NAME").is_none() {
-            resource = resource.with_service_name("gantry");
+            resource = resource.with_service_name("carrack");
         }
         let resource = resource.with_attribute(KeyValue::new("service.version", env!("CARGO_PKG_VERSION"))).build();
         let provider = SdkTracerProvider::builder().with_batch_exporter(exporter).with_resource(resource).build();
         opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
         let traces =
-            tracing_opentelemetry::layer().with_tracer(provider.tracer("gantry")).with_filter(EnvFilter::new(TRACED));
+            tracing_opentelemetry::layer().with_tracer(provider.tracer("carrack")).with_filter(EnvFilter::new(TRACED));
         tracing_subscriber::registry().with(logs(args.log_json, false).with_filter(filter())).with(traces).init();
         tracing::info!(endpoint = %endpoint, ?protocol, "exporting traces over OTLP");
         Ok(Self(Some(provider)))
@@ -96,9 +96,9 @@ impl Telemetry {
 
 /// Serves /metrics, /healthz, and /readyz on their own listener until the
 /// process exits, so they answer through a graceful shutdown.
-pub async fn serve_metrics(listen: SocketAddr, health: gantry_server::health::Health) -> anyhow::Result<()> {
-    let app = gantry_server::observability::router(gantry_server::observability::install())
-        .merge(gantry_server::health::routes(health));
+pub async fn serve_metrics(listen: SocketAddr, health: carrack_server::health::Health) -> anyhow::Result<()> {
+    let app = carrack_server::observability::router(carrack_server::observability::install())
+        .merge(carrack_server::health::routes(health));
     let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("binding {listen}"))?;
     tracing::info!(listen = %listen, "serving metrics");
     tokio::spawn(async move {

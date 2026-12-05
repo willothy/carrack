@@ -10,13 +10,13 @@ use axum::{
     http::StatusCode,
     routing::{get, post, put},
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     identity::Role,
     model::Org,
     scim::{ScimMember, ScimMemberFilter},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -76,7 +76,7 @@ async fn members(state: &ApiState, members: Vec<ScimMember>) -> Result<Vec<Membe
 }
 
 async fn find(state: &ApiState, org: &Org, user_id: &str) -> Result<Member, ApiError> {
-    let found = state.gantry.meta.scim_members(&org.id, &ScimMemberFilter::UserId(user_id.to_owned())).await?;
+    let found = state.carrack.meta.scim_members(&org.id, &ScimMemberFilter::UserId(user_id.to_owned())).await?;
     Ok(members(state, found).await?.into_iter().next().ok_or_else(|| Error::not_found(format!("member {user_id}")))?)
 }
 
@@ -86,7 +86,7 @@ async fn list(
     Path(org): Path<String>,
 ) -> Result<Json<Vec<Member>>, ApiError> {
     let org = member_org(&state, &ctx, &org, false).await?;
-    let mut members = members(&state, state.gantry.meta.scim_members(&org.id, &ScimMemberFilter::All).await?).await?;
+    let mut members = members(&state, state.carrack.meta.scim_members(&org.id, &ScimMemberFilter::All).await?).await?;
     members.sort_by(|a, b| (&a.user.user.email, &a.user.user.id).cmp(&(&b.user.user.email, &b.user.user.id)));
     Ok(Json(members))
 }
@@ -106,7 +106,7 @@ async fn set(
     Json(body): Json<SetMember>,
 ) -> Result<Json<Member>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let meta = &state.gantry.meta;
+    let meta = &state.carrack.meta;
     let user = meta.user(&user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
     let existing = meta.membership(&org.id, &user.id).await?;
     if existing.is_none()
@@ -128,9 +128,9 @@ async fn remove(
     Path((org, user_id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    let email = state.gantry.meta.user(&user_id).await?.map(|u| u.email);
+    let email = state.carrack.meta.user(&user_id).await?.map(|u| u.email);
     let audit = ctx.audit(Some(&org.id), "member.remove", &user_id, json!({ "email": email }));
-    if !state.gantry.meta.remove_membership(&org.id, &user_id, &audit).await? {
+    if !state.carrack.meta.remove_membership(&org.id, &user_id, &audit).await? {
         return Err(Error::not_found(format!("member {user_id}")).into());
     }
     Ok(StatusCode::NO_CONTENT)
@@ -151,7 +151,7 @@ async fn set_suspended(
     let action = if suspended { "member.suspend" } else { "member.reactivate" };
     let details = json!({ "email": member.user.user.email, "source": "api" });
     if !state
-        .gantry
+        .carrack
         .meta
         .set_member_suspended(&org.id, user_id, suspended, &ctx.audit(Some(&org.id), action, user_id, details))
         .await?

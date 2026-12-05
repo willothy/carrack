@@ -1,4 +1,4 @@
-//! Encryption at rest for secrets Gantry must be able to read back: IdP client
+//! Encryption at rest for secrets Carrack must be able to read back: IdP client
 //! secrets, upstream registry passwords, and cloud credentials. AES-256-GCM
 //! with a random nonce per value; the owning row's id (an org for SSO, a
 //! registry for upstreams) is bound in as associated data so a ciphertext
@@ -26,7 +26,7 @@ use sha2::Sha256;
 const LEGACY_VERSION: u8 = 1;
 const VERSION: u8 = 2;
 const NONCE_LEN: usize = 12;
-/// The id `GANTRY_ENCRYPTION_KEY` gets in the keyring.
+/// The id `CARRACK_ENCRYPTION_KEY` gets in the keyring.
 pub const DEFAULT_KEY_ID: &str = "default";
 
 /// The associated data of the cloud link's client secret.
@@ -42,9 +42,9 @@ pub enum SealedKind {
     SsoClientSecret,
     /// A pull-through cache's upstream password; `id` is the registry.
     UpstreamPassword,
-    /// The Gantry Cloud client secret; `id` is `cloud_link`.
+    /// The Carrack Cloud client secret; `id` is `cloud_link`.
     CloudClientSecret,
-    /// The Gantry Cloud private key; `id` is `cloud_link`.
+    /// The Carrack Cloud private key; `id` is `cloud_link`.
     CloudPrivateKey,
     /// A webhook's signing secret; `id` is the webhook.
     WebhookSecret,
@@ -103,6 +103,8 @@ impl Keyring {
                 return Err(Error::invalid(format!("the keyring has key {id} twice")));
             }
             let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("any key length");
+            // The label is historical (from before the rename to Carrack): stored keyed digests (2FA recovery codes)
+            // were computed under it, so it must not change.
             mac.update(b"gantry keyed digest");
             macs.push(mac.finalize().into_bytes().into());
             ring.push((id, Aes256Gcm::new(&key.into())));
@@ -116,7 +118,7 @@ impl Keyring {
         Ok(Self { active: active.to_owned(), keys: ring, macs })
     }
 
-    /// Parses `id=base64,id=base64`, as in `GANTRY_ENCRYPTION_KEYS`.
+    /// Parses `id=base64,id=base64`, as in `CARRACK_ENCRYPTION_KEYS`.
     pub fn parse_list(list: &str) -> std::result::Result<Vec<(String, [u8; 32])>, String> {
         list.split(',')
             .map(str::trim)
@@ -156,7 +158,7 @@ pub struct EncryptionKey(Arc<RwLock<Arc<Keyring>>>);
 impl std::str::FromStr for EncryptionKey {
     type Err = String;
 
-    /// One base64 key, as in `GANTRY_ENCRYPTION_KEY`, with id `default`.
+    /// One base64 key, as in `CARRACK_ENCRYPTION_KEY`, with id `default`.
     fn from_str(s: &str) -> std::result::Result<Self, String> {
         let key = parse_key(s)?;
         let keyring =
@@ -282,7 +284,7 @@ mod tests {
         assert!(digests.contains(&stored), "and the old key's still matches");
     }
 
-    /// A value sealed the way Gantry did before keyrings.
+    /// A value sealed the way Carrack did before keyrings.
     fn legacy_seal(key: [u8; 32], context: &str, plaintext: &[u8]) -> Vec<u8> {
         let nonce = [3u8; NONCE_LEN];
         let ciphertext = Aes256Gcm::new(&key.into())

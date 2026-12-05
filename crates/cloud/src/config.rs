@@ -1,9 +1,9 @@
 //! What the cloud is configured with; `main` fills it from the environment.
 
+use carrack_config::Secret;
+use carrack_core::{client_ip::ClientIp, encryption::EncryptionKey};
+use carrack_outbound::dns::Dns;
 use chrono::TimeDelta;
-use gantry_config::Secret;
-use gantry_core::{client_ip::ClientIp, encryption::EncryptionKey};
-use gantry_outbound::dns::Dns;
 use url::Url;
 
 use crate::mail::Mailer;
@@ -21,8 +21,8 @@ pub struct Config {
     pub dns: Dns,
     /// Which addresses outbound requests may reach (upstream IdPs, GitHub,
     /// and registry servers' registration callbacks).
-    pub outbound: gantry_outbound::Policy,
-    /// The hosted dashboard's host, such as `app.gantry.dev`: its
+    pub outbound: carrack_outbound::Policy,
+    /// The hosted dashboard's host, such as `app.carrack.dev`: its
     /// `/cloud/callback` is the dashboard client's redirect URI, and its origin
     /// may call `/v1` and `/oauth/token` from a browser.
     pub primary_host: Option<String>,

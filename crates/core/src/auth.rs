@@ -267,7 +267,7 @@ impl Credential {
         self.token.org_id.as_deref() == Some(org_id) || (self.is_server_wide() && self.orgs.contains_key(org_id))
     }
 
-    /// A session with no org: signed in through Gantry Cloud, it acts in
+    /// A session with no org: signed in through Carrack Cloud, it acts in
     /// every org its user belongs to.
     pub fn is_server_wide(&self) -> bool {
         self.token.kind == TokenKind::Session && self.token.org_id.is_none() && !self.token.instance_admin

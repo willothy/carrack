@@ -196,7 +196,7 @@ pub fn generate_secret() -> String {
     format!("{SECRET_PREFIX}{random}")
 }
 
-/// The `Gantry-Signature` header: `t=<unix seconds>`, then `v1=<hex
+/// The `Carrack-Signature` header: `t=<unix seconds>`, then `v1=<hex
 /// HMAC-SHA256 of "<t>.<body>">` for each secret (the current one first, then
 /// one a rotation replaced while it still signs).
 pub fn signature(secrets: &[&str], timestamp: i64, body: &[u8]) -> String {
@@ -212,7 +212,7 @@ pub fn signature(secrets: &[&str], timestamp: i64, body: &[u8]) -> String {
     header
 }
 
-/// Checks a `Gantry-Signature` header the way a receiver should: some `v1`
+/// Checks a `Carrack-Signature` header the way a receiver should: some `v1`
 /// matches `secret` and `t` is within `tolerance` seconds of `now`.
 pub fn verify_signature(header: &str, secret: &str, body: &[u8], now: i64, tolerance: i64) -> bool {
     let mut timestamp = None;

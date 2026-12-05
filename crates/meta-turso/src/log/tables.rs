@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use gantry_core::{Error, Result};
+use carrack_core::{Error, Result};
 use turso::Connection;
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{rows::db_err, store::query};
 
-/// Whether `table` is Gantry data that the log carries: not SQLite's or
+/// Whether `table` is Carrack data that the log carries: not SQLite's or
 /// Turso's own bookkeeping (`sqlite_sequence` travels separately), and not
 /// the log's local state.
 pub fn logged(table: &str) -> bool {

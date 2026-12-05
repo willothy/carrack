@@ -1,5 +1,5 @@
 [package]
-name = "gantry-outbound"
+name = "carrack-outbound"
 description = "Outbound HTTP to user-configured URLs, refusing private addresses"
 version.workspace = true
 edition.workspace = true

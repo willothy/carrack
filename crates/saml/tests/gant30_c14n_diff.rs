@@ -2,7 +2,7 @@
 //! set, verifies every `signed/*.xml` (signed by xmlsec1) with `cert.pem`
 //! and writes this crate's canonical forms to `ours/`.
 
-use gantry_saml::{
+use carrack_saml::{
     Certificate,
     testing::{canonical_forms, verify_enveloped},
 };

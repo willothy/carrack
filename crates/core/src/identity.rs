@@ -26,12 +26,14 @@ pub struct User {
     pub suspended_at: Option<DateTime<Utc>>,
 }
 
-/// The seed of the generated avatar of someone who signs in through Gantry
+/// The seed of the generated avatar of someone who signs in through Carrack
 /// Cloud: a digest of their cloud subject (the cloud's id for them), so the
 /// cloud and every server linked to it draw the same face, and the subject
 /// itself is not shown. Anyone else's seed is their user id on the server.
 pub fn avatar_seed(cloud_subject: &str) -> String {
     use sha2::Digest;
+    // The label is historical (from before the rename to Carrack): changing it would change every
+    // existing avatar, so it must not change.
     let digest = sha2::Sha256::digest(format!("gantry avatar seed\0{cloud_subject}").as_bytes());
     hex::encode(&digest[..16])
 }
@@ -212,7 +214,7 @@ pub struct VerifiedDomain {
 
 /// Whether people with an email at one of the org's verified domains must
 /// sign in through its SSO (its own connection, or their company's SSO at
-/// Gantry Cloud in cloud mode).
+/// Carrack Cloud in cloud mode).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SsoPolicy {
     pub org_id: String,
@@ -231,7 +233,7 @@ pub struct SignIn {
     /// entity id. `None` for cloud sign-ins.
     pub connection: Option<String>,
     /// For cloud sign-ins: the user's email domain when they signed in
-    /// through the SSO of the company at Gantry Cloud that verified it.
+    /// through the SSO of the company at Carrack Cloud that verified it.
     #[serde(default)]
     pub sso_domains: Vec<String>,
     /// For cloud sign-ins: how the person signed in to the cloud, from the ID
@@ -252,7 +254,7 @@ pub struct SignIn {
 pub struct SsoState {
     pub id: String,
     /// The org whose SSO connection runs the sign-in; `None` for a sign-in
-    /// through Gantry Cloud, which yields a session in every membership.
+    /// through Carrack Cloud, which yields a session in every membership.
     pub org_id: Option<String>,
     pub nonce: String,
     /// The PKCE verifier toward the IdP.
@@ -284,7 +286,7 @@ pub struct SsoCode {
     pub expires_at: DateTime<Utc>,
 }
 
-/// Which CI workloads may exchange their OIDC token for a short-lived Gantry
+/// Which CI workloads may exchange their OIDC token for a short-lived Carrack
 /// token, and what that token may do.
 #[derive(Clone, Debug, Serialize)]
 pub struct TrustPolicy {
@@ -327,7 +329,7 @@ pub struct AutoJoinDomain {
     pub role: Role,
 }
 
-/// This server's registration with Gantry Cloud. `client_secret` is
+/// This server's registration with Carrack Cloud. `client_secret` is
 /// ciphertext; the server holds the key.
 #[derive(Clone, Debug)]
 pub struct CloudLink {

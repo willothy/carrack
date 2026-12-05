@@ -6,23 +6,23 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/willothy/gantry"
+repository = "https://github.com/willothy/carrack"
 rust-version = "1.88"
 
 [workspace.dependencies]
-gantry-cargo = { path = "crates/cargo" }
-gantry-cloud = { path = "crates/cloud" }
-gantry-config = { path = "crates/config" }
-gantry-core = { path = "crates/core" }
-gantry-meta-postgres = { path = "crates/meta-postgres" }
-gantry-meta-tests = { path = "crates/meta-tests" }
-gantry-meta-turso = { path = "crates/meta-turso" }
-gantry-npm = { path = "crates/npm" }
-gantry-oci = { path = "crates/oci" }
-gantry-oidc = { path = "crates/oidc" }
-gantry-outbound = { path = "crates/outbound" }
-gantry-saml = { path = "crates/saml" }
-gantry-server = { path = "crates/server" }
+carrack-cargo = { path = "crates/cargo" }
+carrack-cloud = { path = "crates/cloud" }
+carrack-config = { path = "crates/config" }
+carrack-core = { path = "crates/core" }
+carrack-meta-postgres = { path = "crates/meta-postgres" }
+carrack-meta-tests = { path = "crates/meta-tests" }
+carrack-meta-turso = { path = "crates/meta-turso" }
+carrack-npm = { path = "crates/npm" }
+carrack-oci = { path = "crates/oci" }
+carrack-oidc = { path = "crates/oidc" }
+carrack-outbound = { path = "crates/outbound" }
+carrack-saml = { path = "crates/saml" }
+carrack-server = { path = "crates/server" }
 
 aes-gcm = "0.10"
 anyhow = "1"

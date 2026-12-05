@@ -5,10 +5,10 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header};
@@ -24,15 +24,15 @@ struct Server {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Server { base, admin, http: Client::new(), _meta: guard }
 }
@@ -376,7 +376,7 @@ async fn stale_revisions_are_refused() {
 async fn search_finds_readable_packages() {
     let (server, token) = registry().await;
     let t = Some(token.as_str());
-    for name in ["gantry-hello", "hello", "@acme/hello-ui", "@acme/greet", "other"] {
+    for name in ["carrack-hello", "hello", "@acme/hello-ui", "@acme/greet", "other"] {
         let mut doc = publish_doc(name, "1.0.0", name.as_bytes(), "latest");
         doc["versions"]["1.0.0"]["description"] = json!(format!("{name} says hi"));
         doc["versions"]["1.0.0"]["keywords"] = json!(["greeting"]);
@@ -388,11 +388,11 @@ async fn search_finds_readable_packages() {
 
     let (status, body) = server.npm(Method::GET, "-/v1/search?text=HELLO&size=20&from=0", t, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(names(&body), ["@acme/hello-ui", "gantry-hello", "hello"]);
+    assert_eq!(names(&body), ["@acme/hello-ui", "carrack-hello", "hello"]);
     assert_eq!(body["total"], 3);
     let first = &body["objects"][1];
     assert_eq!(first["package"]["version"], "1.0.0");
-    assert_eq!(first["package"]["description"], "gantry-hello says hi");
+    assert_eq!(first["package"]["description"], "carrack-hello says hi");
     assert_eq!(first["package"]["keywords"], json!(["greeting"]));
     assert_eq!(first["package"]["scope"], "unscoped");
     assert_eq!(first["package"]["publisher"]["username"], "ci");
@@ -400,11 +400,11 @@ async fn search_finds_readable_packages() {
     assert!(first["package"]["date"].is_string() && first["score"]["final"].is_number());
 
     let (_, body) = server.npm(Method::GET, "-/v1/search?text=hello&size=1&from=1", t, None).await;
-    assert_eq!((names(&body), body["total"].clone()), (vec!["gantry-hello".to_owned()], json!(3)));
+    assert_eq!((names(&body), body["total"].clone()), (vec!["carrack-hello".to_owned()], json!(3)));
     let (_, body) = server.npm(Method::GET, "-/v1/search?text=hello+scope:acme", t, None).await;
     assert_eq!(names(&body), ["@acme/hello-ui"]);
-    let (_, body) = server.npm(Method::GET, "-/v1/search?text=gantry%20hello", t, None).await;
-    assert_eq!(names(&body), ["gantry-hello"]);
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=carrack%20hello", t, None).await;
+    assert_eq!(names(&body), ["carrack-hello"]);
     let (_, body) = server.npm(Method::GET, "-/v1/search?text=", t, None).await;
     assert_eq!(body["total"], 5);
     assert_eq!(server.npm(Method::GET, "-/v1/search?text=x&size=many", t, None).await.0, StatusCode::BAD_REQUEST);
@@ -463,7 +463,7 @@ async fn owners_access_and_stars_explain_themselves() {
         .send()
         .await
         .unwrap();
-    refused((owner_ls.status(), owner_ls.json().await.unwrap()), "Gantry token grants");
+    refused((owner_ls.status(), owner_ls.json().await.unwrap()), "Carrack token grants");
     refused(server.npm(Method::GET, "-/user/org.couchdb.user:bob", t, None).await, "does not track npm package owners");
     let (_, mut doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
     doc["maintainers"] = json!([{ "name": "bob", "email": "bob@example.com" }]);

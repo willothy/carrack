@@ -1,5 +1,4 @@
-use chrono::{Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     auth::SessionKey,
     encryption::{SealedKind, SealedSecret},
     gc::Period,
@@ -7,6 +6,7 @@ use gantry_core::{
     meta::MetaStore,
     model::{Registry, RegistryFormat, Upstream, Visibility, new_id},
 };
+use chrono::{Duration, Utc};
 
 use crate::support::{actions, audit, events, org};
 
@@ -18,7 +18,7 @@ pub async fn sealed_secrets_reseal_once(meta: &dyn MetaStore) {
     let connection = SsoConnection {
         org_id: acme.id.clone(),
         issuer: "https://idp.example".into(),
-        client_id: "gantry".into(),
+        client_id: "carrack".into(),
         client_secret: vec![1, 1],
         scopes: vec!["openid".into()],
         groups_claim: None,
@@ -47,11 +47,11 @@ pub async fn sealed_secrets_reseal_once(meta: &dyn MetaStore) {
     let plain = Registry { id: new_id(), slug: "plain".into(), upstream: None, ..cache.clone() };
     meta.create_registry(&plain, &audit(Some(&acme.id), "registry.create")).await.unwrap();
     let link = CloudLink {
-        cloud_url: "https://cloud.gantry.dev".into(),
+        cloud_url: "https://cloud.carrack.dev".into(),
         token_hash: "h".into(),
         public_url: "https://registry.acme.dev".into(),
         tenant: "acme".into(),
-        issuer: "https://cloud.gantry.dev".into(),
+        issuer: "https://cloud.carrack.dev".into(),
         client_id: "c".into(),
         client_secret: vec![3, 3],
         private_key: Some(vec![4, 4]),

@@ -9,12 +9,12 @@ use axum::{
     Json,
     response::{IntoResponse, Response},
 };
-use chrono::{SecondsFormat, Utc};
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     model::{Package, Version},
     search::{PackageCursor, fold_name},
 };
+use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 
 use crate::{Handler, NpmError, Result};
@@ -74,7 +74,7 @@ impl Handler<'_> {
         let terms = Terms::parse(self.query.get("text").map_or("", String::as_str));
         let size = parameter(self, "size", 20)?.clamp(1, MAX_SIZE);
         let from = parameter(self, "from", 0)?.min(MAX_FROM);
-        let meta = &self.gantry.meta;
+        let meta = &self.carrack.meta;
         let registries = [self.registry.id.clone()];
         let lookup = terms.lookup();
         let (mut total, mut found, mut after) = (0, Vec::new(), None::<PackageCursor>);
@@ -116,7 +116,7 @@ impl Handler<'_> {
 
     /// The version the `latest` dist-tag names, else the newest.
     async fn latest(&self, package: &Package) -> Result<Option<Version>> {
-        let meta = &self.gantry.meta;
+        let meta = &self.carrack.meta;
         if let Some(tag) = meta.tag(&package.id, "latest").await?
             && let Some(version) = meta.version(&package.id, &tag.version).await?
         {
@@ -171,13 +171,13 @@ mod tests {
         let terms = Terms::parse("Hello  scope:@acme keywords:x");
         assert_eq!(terms.words, ["hello"]);
         assert_eq!(terms.lookup().as_deref(), Some("@acme/"));
-        assert!(terms.matches("@acme/gantry-hello"));
-        assert!(!terms.matches("gantry-hello"));
+        assert!(terms.matches("@acme/carrack-hello"));
+        assert!(!terms.matches("carrack-hello"));
         assert!(!terms.matches("@acme/greet"));
 
-        let terms = Terms::parse("gantry_HELLO");
-        assert!(terms.matches("gantry-hello"));
-        assert!(terms.matches("@acme/gantry-hello"));
+        let terms = Terms::parse("carrack_HELLO");
+        assert!(terms.matches("carrack-hello"));
+        assert!(terms.matches("@acme/carrack-hello"));
         assert!(Terms::parse("").lookup().is_none());
         assert!(Terms::parse("").matches("anything"));
     }

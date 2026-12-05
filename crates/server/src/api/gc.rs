@@ -5,7 +5,7 @@ use axum::{
     extract::{Query, State},
     routing::{get, post},
 };
-use gantry_core::{
+use carrack_core::{
     Ctx, Error,
     gc::{GcReport, GcRun, GcTrigger, RunRequest, Scope},
 };
@@ -62,5 +62,5 @@ async fn runs(
 ) -> Result<Json<Vec<GcRun>>, ApiError> {
     instance_admin(&ctx)?;
     let limit = params.limit.unwrap_or(50).clamp(1, 500);
-    Ok(Json(state.gantry.meta.list_gc_runs(params.before.as_deref(), limit).await?))
+    Ok(Json(state.carrack.meta.list_gc_runs(params.before.as_deref(), limit).await?))
 }

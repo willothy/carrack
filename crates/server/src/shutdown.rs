@@ -1,6 +1,6 @@
-//! Graceful shutdown: fail /readyz, keep serving for GANTRY_SHUTDOWN_DELAY
+//! Graceful shutdown: fail /readyz, keep serving for CARRACK_SHUTDOWN_DELAY
 //! (or until a second signal), close the listener, and give what is in flight
-//! GANTRY_SHUTDOWN_TIMEOUT: requests, and background workers (webhook
+//! CARRACK_SHUTDOWN_TIMEOUT: requests, and background workers (webhook
 //! delivery, audit export), which stop taking new work when the drain starts
 //! and finish what they hold.
 
@@ -11,7 +11,7 @@ use std::{
 };
 
 use axum::Router;
-use gantry_server::{health::Draining, observability};
+use carrack_server::{health::Draining, observability};
 use tokio::sync::Notify;
 
 pub struct Drain {
@@ -78,7 +78,7 @@ pub async fn serve(
         served = finished => served?,
         () = deadline => tracing::warn!(
             in_flight = observability::in_flight(),
-            "requests or background work were still in flight at GANTRY_SHUTDOWN_TIMEOUT; stopping anyway"
+            "requests or background work were still in flight at CARRACK_SHUTDOWN_TIMEOUT; stopping anyway"
         ),
     }
     Ok(reason.get().cloned())

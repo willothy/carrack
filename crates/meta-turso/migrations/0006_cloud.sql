@@ -1,4 +1,4 @@
--- Sign-ins through Gantry Cloud have no org. The rows are short-lived, so
+-- Sign-ins through Carrack Cloud have no org. The rows are short-lived, so
 -- sign-ins in flight during the upgrade are dropped rather than copied.
 DROP TABLE sso_states;
 

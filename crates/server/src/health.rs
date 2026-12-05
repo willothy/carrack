@@ -2,7 +2,7 @@
 //!
 //! `/healthz` says the process serves HTTP. `/readyz` says it can serve
 //! requests: the metadata store answers a query, the bucket answers a `HEAD`
-//! of a marker object, a cloud-mode server has registered with Gantry Cloud,
+//! of a marker object, a cloud-mode server has registered with Carrack Cloud,
 //! and it is not shutting down. Load balancers should route by `/readyz` and
 //! orchestrators restart by `/healthz`.
 
@@ -22,13 +22,15 @@ use axum::{
     routing::get,
 };
 use bytes::Bytes;
-use gantry_core::{Gantry, blob::Bucket};
+use carrack_core::{Carrack, blob::Bucket};
 use object_store::ObjectStoreExt;
 use serde_json::json;
 
 use crate::cloud::CloudMode;
 
 /// The object `/readyz` checks for, at the root of the bucket's prefix.
+/// The name is historical (from before the rename to Carrack): buckets
+/// already hold the marker under it, so it must not change.
 pub const MARKER: &str = "gantry-ready";
 
 /// How long each check may take before it counts as failed.
@@ -52,7 +54,7 @@ impl Draining {
 /// What `/readyz` checks.
 #[derive(Clone)]
 pub struct Health {
-    pub gantry: Arc<Gantry>,
+    pub carrack: Arc<Carrack>,
     pub cloud: Option<Arc<CloudMode>>,
     pub draining: Draining,
 }
@@ -63,7 +65,8 @@ pub fn routes(health: Health) -> Router {
 }
 
 /// Writes the marker, which also shows the bucket takes writes.
-pub async fn mark(bucket: &Bucket) -> gantry_core::Result<()> {
+pub async fn mark(bucket: &Bucket) -> carrack_core::Result<()> {
+    // The contents are historical (from before the rename to Carrack), kept so existing markers stay byte-identical.
     let marker = Bytes::from_static(b"gantry\n");
     bucket.store.put(&bucket.path(MARKER), marker.into()).await?;
     Ok(())
@@ -84,10 +87,10 @@ async fn check<T, E: std::fmt::Display>(name: &str, call: impl Future<Output = R
 }
 
 async fn readyz(State(health): State<Health>) -> Response {
-    let bucket = health.gantry.blobs.bucket();
+    let bucket = health.carrack.blobs.bucket();
     let marker = bucket.path(MARKER);
     let (metadata, storage) = tokio::join!(
-        check("metadata", health.gantry.meta.org_by_id("readyz")),
+        check("metadata", health.carrack.meta.org_by_id("readyz")),
         check("storage", async {
             match bucket.store.head(&marker).await {
                 Err(object_store::Error::NotFound { .. }) => Ok(()),

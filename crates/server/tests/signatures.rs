@@ -2,16 +2,16 @@
 //! cosign layouts (bundles as referrers, simple signing under the legacy
 //! `.sig` tag), key rotation, indexes covering their manifests, and the
 //! management API. Signatures are made here in cosign's formats with P-256
-//! keys; tests/e2e and gantry-oci's unit tests check real cosign output.
+//! keys; tests/e2e and carrack-oci's unit tests check real cosign output.
 
 use std::{net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::memory::InMemory;
 use p256::{
@@ -54,21 +54,21 @@ fn sign(key: &SigningKey, message: &[u8]) -> String {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(
-        Gantry::new(meta, blobs, config)
+    let carrack = Arc::new(
+        Carrack::new(meta, blobs, config)
             .await
             .unwrap()
             .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()]))
             .with_encryption_key(B64.encode([9u8; 32]).parse().unwrap()),
     );
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut server = Server { base, admin, reader: String::new(), http: Client::new(), _meta: guard };
     let (status, _) = server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme", "name": "Acme" }))).await;

@@ -30,7 +30,7 @@ pub enum Route {
     /// `/-/package/{name}/visibility`, read by `npm access get status`.
     Visibility(String),
     /// What `npm access` manages on npmjs (collaborators, teams, org and
-    /// user package lists, publish settings), which Gantry grants decide.
+    /// user package lists, publish settings), which Carrack grants decide.
     Access,
     /// `/-/_view/starredByUser`, read by `npm stars`.
     Stars,

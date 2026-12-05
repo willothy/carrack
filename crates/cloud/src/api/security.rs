@@ -16,8 +16,8 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use carrack_core::Error;
 use chrono::{DateTime, Utc};
-use gantry_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -354,7 +354,7 @@ pub struct SessionView {
     current: bool,
 }
 
-/// `GET /v1/me/sessions`: browsers signed in to Gantry Cloud, newest first.
+/// `GET /v1/me/sessions`: browsers signed in to Carrack Cloud, newest first.
 pub async fn sessions(State(cloud): State<Arc<Cloud>>, caller: Caller) -> Result<Json<Vec<SessionView>>, ApiError> {
     let mut sessions: Vec<SessionView> = sqlx::query_as(
         "SELECT id, method, company_id, second_factor, ip, user_agent, created_at, last_seen_at, expires_at \

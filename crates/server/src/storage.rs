@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use gantry_core::blob::Bucket;
-use gantry_server::observability::InstrumentedStore;
+use carrack_core::blob::Bucket;
+use carrack_server::observability::InstrumentedStore;
 use object_store::{
     ObjectStore, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder, gcp::GoogleCloudStorageBuilder,
     local::LocalFileSystem, memory::InMemory, signer::Signer,

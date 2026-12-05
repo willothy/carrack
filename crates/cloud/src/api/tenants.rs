@@ -9,13 +9,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     auth::hash_secret,
     model::{new_id, validate_slug},
 };
-use gantry_oidc::random_secret;
+use carrack_oidc::random_secret;
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

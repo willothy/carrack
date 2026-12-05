@@ -1,11 +1,11 @@
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error,
     gc::Period,
     meta::MetaStore,
     model::{Registry, RegistryFormat, Upstream, Visibility, new_id},
     upstream::UpstreamEntry,
 };
+use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::support::{audit, org, setup};
 

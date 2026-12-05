@@ -10,14 +10,14 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{Json, extract::State, http::HeaderMap};
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::{Actor, ActorKind},
     auth::hash_secret,
     model::new_id,
 };
-use gantry_oidc::random_secret;
+use carrack_oidc::random_secret;
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -252,7 +252,7 @@ async fn challenge(cloud: &Cloud, public_url: &str, token: &str) -> Result<(), A
     let failed = |why: String| Error::invalid(format!("the registration challenge at {public_url} failed: {why}"));
     let request = cloud.http.get(&url).map_err(|e| failed(e.to_string()))?;
     let response =
-        request.timeout(Duration::from_secs(10)).send().await.map_err(|e| failed(gantry_outbound::describe(e)))?;
+        request.timeout(Duration::from_secs(10)).send().await.map_err(|e| failed(carrack_outbound::describe(e)))?;
     if !response.status().is_success() {
         return Err(failed(format!("it answered {}", response.status())).into());
     }

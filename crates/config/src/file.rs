@@ -21,7 +21,7 @@ use crate::secret::SecretRef;
 
 /// How a binary's settings map to file sections.
 pub struct Layout {
-    /// The variable that names the file, like `GANTRY_CONFIG`.
+    /// The variable that names the file, like `CARRACK_CONFIG`.
     pub env: &'static str,
     /// The first section takes settings without a heading.
     pub sections: &'static [Section],
@@ -262,7 +262,7 @@ impl Layout {
 
 /// Checks that the Markdown file at `path` holds `reference` between
 /// `<!-- BEGIN {name} reference -->` and `<!-- END {name} reference -->`, or
-/// with `GANTRY_UPDATE_DOCS` set, writes it there. For a test that keeps a
+/// with `CARRACK_UPDATE_DOCS` set, writes it there. For a test that keeps a
 /// generated reference current.
 pub fn check_reference(path: &str, name: &str, reference: &str) {
     let (begin, end) = (format!("<!-- BEGIN {name} reference -->\n"), format!("<!-- END {name} reference -->"));
@@ -273,11 +273,11 @@ pub fn check_reference(path: &str, name: &str, reference: &str) {
     if text[start..stop] == expected {
         return;
     }
-    if std::env::var_os("GANTRY_UPDATE_DOCS").is_some() {
+    if std::env::var_os("CARRACK_UPDATE_DOCS").is_some() {
         std::fs::write(path, format!("{}{expected}{}", &text[..start], &text[stop..])).unwrap();
         return;
     }
-    panic!("{path} is out of date with the settings; run GANTRY_UPDATE_DOCS=1 cargo test to regenerate it");
+    panic!("{path} is out of date with the settings; run CARRACK_UPDATE_DOCS=1 cargo test to regenerate it");
 }
 
 /// The value of `--config` in `args`, read the way clap reads it.
@@ -345,7 +345,7 @@ mod tests {
     use super::*;
 
     const LAYOUT: Layout = Layout {
-        env: "GANTRY_TEST_CONFIG_FILE",
+        env: "CARRACK_TEST_CONFIG_FILE",
         sections: &[
             Section { name: "server", heading: "Server", prefixes: &[] },
             Section { name: "gc", heading: "GC", prefixes: &["gc_"] },
@@ -356,23 +356,23 @@ mod tests {
     struct Test {
         #[arg(long, global = true)]
         config: Option<PathBuf>,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_P_LISTEN", default_value = "default")]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_P_LISTEN", default_value = "default")]
         listen: String,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_P_PORT", default_value_t = 1)]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_P_PORT", default_value_t = 1)]
         port: u16,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_P_ORIGINS", value_delimiter = ',')]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_P_ORIGINS", value_delimiter = ',')]
         origins: Vec<String>,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_P_SECRET", hide_env_values = true)]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_P_SECRET", hide_env_values = true)]
         secret: Option<SecretRef>,
-        #[arg(long, help_heading = "GC", env = "GANTRY_TEST_P_GC_INTERVAL", default_value = "1h")]
+        #[arg(long, help_heading = "GC", env = "CARRACK_TEST_P_GC_INTERVAL", default_value = "1h")]
         gc_interval: String,
-        #[arg(long, help_heading = "GC", env = "GANTRY_TEST_P_GC_ON", default_value_t = false, action = clap::ArgAction::Set)]
+        #[arg(long, help_heading = "GC", env = "CARRACK_TEST_P_GC_ON", default_value_t = false, action = clap::ArgAction::Set)]
         gc_on: bool,
     }
 
     fn file(text: &str) -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gantry.toml");
+        let path = dir.path().join("carrack.toml");
         std::fs::write(&path, text).unwrap();
         let path = path.to_str().unwrap().to_owned();
         (dir, path)
@@ -411,9 +411,9 @@ on = true
 
         // SAFETY: no other test reads or writes these variables.
         unsafe {
-            std::env::set_var("GANTRY_TEST_P_LISTEN", "from-env");
-            std::env::set_var("GANTRY_TEST_P_SECRET_FILE", "/run/secrets/x");
-            std::env::set_var("GANTRY_TEST_CONFIG_FILE", &path);
+            std::env::set_var("CARRACK_TEST_P_LISTEN", "from-env");
+            std::env::set_var("CARRACK_TEST_P_SECRET_FILE", "/run/secrets/x");
+            std::env::set_var("CARRACK_TEST_CONFIG_FILE", &path);
         }
         let (test, loaded) = parse(&["--port", "9"]).unwrap();
         assert_eq!(test.listen, "from-env");
@@ -422,23 +422,26 @@ on = true
         assert_eq!(test.secret, Some(SecretRef::File("/run/secrets/x".into())));
         assert_eq!(loaded.file.as_deref(), Some(Path::new(&path)));
         let described = LAYOUT.describe(&loaded.command, &loaded.matches, &loaded.origins);
-        assert!(described.contains("listen = \"from-env\"  # GANTRY_TEST_P_LISTEN"), "{described}");
+        assert!(described.contains("listen = \"from-env\"  # CARRACK_TEST_P_LISTEN"), "{described}");
         assert!(described.contains("port = 9  # --port"), "{described}");
-        assert!(described.contains("secret = \"file:/run/secrets/x\"  # GANTRY_TEST_P_SECRET_FILE"), "{described}");
+        assert!(described.contains("secret = \"file:/run/secrets/x\"  # CARRACK_TEST_P_SECRET_FILE"), "{described}");
         assert!(described.contains("[gc]\ninterval = \"2h\"  # config file"), "{described}");
 
         // The variable itself beats its _FILE form, and is never printed.
-        unsafe { std::env::set_var("GANTRY_TEST_P_SECRET", "hunter2") };
+        unsafe { std::env::set_var("CARRACK_TEST_P_SECRET", "hunter2") };
         let (test, loaded) = parse(&["--listen=from-flag"]).unwrap();
         assert_eq!(test.listen, "from-flag");
         assert_eq!(test.secret, Some(SecretRef::Literal("hunter2".into())));
         let described = LAYOUT.describe(&loaded.command, &loaded.matches, &loaded.origins);
         assert!(!described.contains("hunter2"), "{described}");
-        assert!(described.contains("secret = \"<redacted>\"  # GANTRY_TEST_P_SECRET"), "{described}");
+        assert!(described.contains("secret = \"<redacted>\"  # CARRACK_TEST_P_SECRET"), "{described}");
         unsafe {
-            for var in
-                ["GANTRY_TEST_P_LISTEN", "GANTRY_TEST_P_SECRET", "GANTRY_TEST_P_SECRET_FILE", "GANTRY_TEST_CONFIG_FILE"]
-            {
+            for var in [
+                "CARRACK_TEST_P_LISTEN",
+                "CARRACK_TEST_P_SECRET",
+                "CARRACK_TEST_P_SECRET_FILE",
+                "CARRACK_TEST_CONFIG_FILE",
+            ] {
                 std::env::remove_var(var);
             }
         }
@@ -448,15 +451,15 @@ on = true
     struct Required {
         #[arg(long, global = true)]
         config: Option<PathBuf>,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_R_URL")]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_R_URL")]
         url: String,
-        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_R_SECRET", hide_env_values = true)]
+        #[arg(long, help_heading = "Server", env = "CARRACK_TEST_R_SECRET", hide_env_values = true)]
         secret: SecretRef,
     }
 
     fn parse_required(args: &[&str]) -> anyhow::Result<Required> {
         // Its own config variable: the test above sets LAYOUT's while this one runs.
-        let layout = Layout { env: "GANTRY_TEST_R_CONFIG_FILE", sections: LAYOUT.sections };
+        let layout = Layout { env: "CARRACK_TEST_R_CONFIG_FILE", sections: LAYOUT.sections };
         Ok(layout.try_parse::<Required>(std::iter::once("test").chain(args.iter().copied()))?.0)
     }
 
@@ -474,9 +477,9 @@ on = true
         assert_eq!(test.secret, SecretRef::Literal("file-literal".into()));
 
         // SAFETY: no other test reads or writes this variable.
-        unsafe { std::env::set_var("GANTRY_TEST_R_SECRET_FILE", "/run/secrets/r") };
+        unsafe { std::env::set_var("CARRACK_TEST_R_SECRET_FILE", "/run/secrets/r") };
         let test = parse_required(&["--url", "from-flag"]);
-        unsafe { std::env::remove_var("GANTRY_TEST_R_SECRET_FILE") };
+        unsafe { std::env::remove_var("CARRACK_TEST_R_SECRET_FILE") };
         let test = test.unwrap();
         assert_eq!(test.url, "from-flag");
         assert_eq!(test.secret, SecretRef::File("/run/secrets/r".into()));
@@ -496,15 +499,15 @@ on = true
         assert!(parse(&["--config", &path]).unwrap_err().to_string().contains("[server] port"));
         let (_dir, path) = file("[server\n");
         assert!(parse(&["--config", &path]).unwrap_err().to_string().contains("parsing the config file"));
-        assert!(parse(&["--config", "/nonexistent/gantry.toml"]).is_err());
+        assert!(parse(&["--config", "/nonexistent/carrack.toml"]).is_err());
     }
 
     #[test]
     fn references_name_every_setting_once() {
         let reference = LAYOUT.reference(&Test::command());
         assert!(reference.contains("### `[gc]`"));
-        assert!(reference.contains("| `interval` | `GANTRY_TEST_P_GC_INTERVAL` | `1h` |"), "{reference}");
-        assert!(reference.contains("`GANTRY_TEST_P_SECRET_FILE`"), "{reference}");
+        assert!(reference.contains("| `interval` | `CARRACK_TEST_P_GC_INTERVAL` | `1h` |"), "{reference}");
+        assert!(reference.contains("`CARRACK_TEST_P_SECRET_FILE`"), "{reference}");
         assert!(!reference.contains("| `config` |"));
     }
 }

@@ -1,11 +1,11 @@
-//! Cargo's sparse registry protocol on Gantry's package model.
+//! Cargo's sparse registry protocol on Carrack's package model.
 //!
 //! Registry `<org>/<registry>` is served under `/cargo/<org>/<registry>/`: the
 //! sparse index at `index/` and the web API cargo calls (publish, download,
 //! yank, search, owners) at `api/v1/crates`. A crate is a package, and each
 //! published version is a version whose digest is the `.crate` blob and whose
 //! metadata is its index line. Cargo sends the token as the whole
-//! `Authorization` header, which Gantry accepts as is.
+//! `Authorization` header, which Carrack accepts as is.
 
 mod download;
 mod error;
@@ -24,7 +24,7 @@ use axum::{
     Router,
     routing::{any, delete, get, put},
 };
-use gantry_core::{Gantry, format::Format, model::RegistryFormat};
+use carrack_core::{Carrack, format::Format, model::RegistryFormat};
 
 pub use error::CargoError;
 
@@ -37,7 +37,7 @@ impl Format for Cargo {
         RegistryFormat::Cargo
     }
 
-    fn router(&self, gantry: Arc<Gantry>) -> Router {
+    fn router(&self, carrack: Arc<Carrack>) -> Router {
         let api = "/cargo/{org}/{registry}/api/v1/crates";
         Router::new()
             .route("/cargo/{org}/{registry}/index/config.json", get(index::config))
@@ -48,6 +48,6 @@ impl Format for Cargo {
             .route(&format!("{api}/{{name}}/{{version}}/yank"), delete(yank::yank))
             .route(&format!("{api}/{{name}}/{{version}}/unyank"), put(yank::unyank))
             .route(&format!("{api}/{{name}}/owners"), any(owners::owners))
-            .with_state(gantry)
+            .with_state(carrack)
     }
 }

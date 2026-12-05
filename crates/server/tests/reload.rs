@@ -1,7 +1,7 @@
-//! Secrets in files reload under a running `gantry`: swap the file, and the
+//! Secrets in files reload under a running `carrack`: swap the file, and the
 //! server uses the new value without a restart and without logging it.
-//! Postgres needs `GANTRY_TEST_POSTGRES_URL` (a user that may create roles and
-//! databases); Turso needs `GANTRY_TEST_TURSO_SYNC_URL`.
+//! Postgres needs `CARRACK_TEST_POSTGRES_URL` (a user that may create roles and
+//! databases); Turso needs `CARRACK_TEST_TURSO_SYNC_URL`.
 
 use std::{
     path::{Path, PathBuf},
@@ -16,11 +16,11 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use gantry_meta_tests::fixtures;
+use carrack_meta_tests::fixtures;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
 
-struct Gantry {
+struct Carrack {
     child: Child,
     log: PathBuf,
     base: String,
@@ -28,7 +28,7 @@ struct Gantry {
     _dir: tempfile::TempDir,
 }
 
-impl Drop for Gantry {
+impl Drop for Carrack {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -47,38 +47,38 @@ fn swap(path: &Path, value: &str) {
     std::fs::rename(next, path).unwrap();
 }
 
-async fn start(env: &[(&str, String)]) -> Gantry {
+async fn start(env: &[(&str, String)]) -> Carrack {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let base = format!("http://127.0.0.1:{port}");
-    let admin = gantry_core::auth::generate_token().2;
-    let log = dir.path().join("gantry.log");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gantry"));
+    let admin = carrack_core::auth::generate_token().2;
+    let log = dir.path().join("carrack.log");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_carrack"));
     command
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("RUST_LOG", "info")
-        .env("GANTRY_LISTEN", format!("127.0.0.1:{port}"))
-        .env("GANTRY_PUBLIC_URL", &base)
-        .env("GANTRY_DATA_DIR", dir.path().join("data"))
-        .env("GANTRY_BOOTSTRAP_TOKEN", &admin)
+        .env("CARRACK_LISTEN", format!("127.0.0.1:{port}"))
+        .env("CARRACK_PUBLIC_URL", &base)
+        .env("CARRACK_DATA_DIR", dir.path().join("data"))
+        .env("CARRACK_BOOTSTRAP_TOKEN", &admin)
         .stdout(Stdio::from(std::fs::File::create(&log).unwrap()))
         .stderr(Stdio::from(std::fs::File::create(dir.path().join("stderr.log")).unwrap()));
     for (name, value) in env {
         command.env(name, value);
     }
     let child = command.spawn().unwrap();
-    let gantry = Gantry { child, log, base, admin, _dir: dir };
+    let carrack = Carrack { child, log, base, admin, _dir: dir };
     for _ in 0..300 {
-        if reqwest::get(format!("{}/healthz", gantry.base)).await.is_ok_and(|r| r.status().is_success()) {
-            return gantry;
+        if reqwest::get(format!("{}/healthz", carrack.base)).await.is_ok_and(|r| r.status().is_success()) {
+            return carrack;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("gantry did not start: {}", gantry.logs());
+    panic!("carrack did not start: {}", carrack.logs());
 }
 
-impl Gantry {
+impl Carrack {
     fn logs(&self) -> String {
         let stderr = std::fs::read_to_string(self._dir.path().join("stderr.log")).unwrap_or_default();
         std::fs::read_to_string(&self.log).unwrap_or_default() + &stderr
@@ -114,7 +114,7 @@ async fn a_rotated_postgres_password_takes_effect_without_a_restart() {
         return;
     };
     let mut admin = PgConnection::connect(&admin_url).await.unwrap();
-    let name = format!("reload_{}", gantry_core::model::new_id().to_lowercase());
+    let name = format!("reload_{}", carrack_core::model::new_id().to_lowercase());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE ROLE {name} LOGIN PASSWORD 'first-password'")))
         .execute(&mut admin)
         .await
@@ -128,19 +128,19 @@ async fn a_rotated_postgres_password_takes_effect_without_a_restart() {
     let secrets = tempfile::tempdir().unwrap();
     let password = secrets.path().join("db-password");
     swap(&password, "first-password");
-    let gantry = start(&[
-        ("GANTRY_DATABASE_URL", url.to_string()),
-        ("GANTRY_DATABASE_PASSWORD_FILE", password.display().to_string()),
+    let carrack = start(&[
+        ("CARRACK_DATABASE_URL", url.to_string()),
+        ("CARRACK_DATABASE_PASSWORD_FILE", password.display().to_string()),
     ])
     .await;
-    assert_eq!(gantry.create_org("before").await, StatusCode::CREATED);
+    assert_eq!(carrack.create_org("before").await, StatusCode::CREATED);
 
     sqlx::query(sqlx::AssertSqlSafe(format!("ALTER ROLE {name} PASSWORD 'second-password'")))
         .execute(&mut admin)
         .await
         .unwrap();
     swap(&password, "second-password");
-    gantry.wait_for_log("new Postgres connections use the reloaded credentials").await;
+    carrack.wait_for_log("new Postgres connections use the reloaded credentials").await;
     // Close every connection the server holds, so it has to open new ones
     // with the new password.
     sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1")
@@ -150,17 +150,17 @@ async fn a_rotated_postgres_password_takes_effect_without_a_restart() {
         .unwrap();
     let mut status = StatusCode::INTERNAL_SERVER_ERROR;
     for attempt in ["after-1", "after-2", "after-3"] {
-        status = gantry.create_org(attempt).await;
+        status = carrack.create_org(attempt).await;
         if status == StatusCode::CREATED {
             break;
         }
     }
-    assert_eq!(status, StatusCode::CREATED, "{}", gantry.logs());
-    let logs = gantry.logs();
+    assert_eq!(status, StatusCode::CREATED, "{}", carrack.logs());
+    let logs = carrack.logs();
     assert!(logs.contains("reloaded a secret from its file"), "{logs}");
-    assert!(logs.contains("GANTRY_DATABASE_PASSWORD"), "{logs}");
+    assert!(logs.contains("CARRACK_DATABASE_PASSWORD"), "{logs}");
     assert!(!logs.contains("first-password") && !logs.contains("second-password"), "{logs}");
-    drop(gantry);
+    drop(carrack);
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE {name} WITH (FORCE)"))).execute(&mut admin).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {name}"))).execute(&mut admin).await.unwrap();
 }
@@ -217,22 +217,22 @@ async fn a_rotated_turso_token_takes_effect_without_a_restart() {
     let secrets = tempfile::tempdir().unwrap();
     let token = secrets.path().join("turso-token");
     swap(&token, "first-token");
-    let db = format!("{proxy_url}/db/{}", gantry_core::model::new_id());
-    let gantry =
-        start(&[("GANTRY_TURSO_DATABASE_URL", db), ("GANTRY_TURSO_AUTH_TOKEN_FILE", token.display().to_string())])
+    let db = format!("{proxy_url}/db/{}", carrack_core::model::new_id());
+    let carrack =
+        start(&[("CARRACK_TURSO_DATABASE_URL", db), ("CARRACK_TURSO_AUTH_TOKEN_FILE", token.display().to_string())])
             .await;
-    assert_eq!(gantry.create_org("before").await, StatusCode::CREATED);
+    assert_eq!(carrack.create_org("before").await, StatusCode::CREATED);
     assert_eq!(*proxy.refused.lock().unwrap(), 0);
 
     // The remote moves to a new token first: writes fail to push until the
     // server reads the new file.
     *proxy.token.lock().unwrap() = "second-token".into();
-    assert_ne!(gantry.create_org("refused").await, StatusCode::CREATED);
+    assert_ne!(carrack.create_org("refused").await, StatusCode::CREATED);
     assert!(*proxy.refused.lock().unwrap() > 0);
     swap(&token, "second-token");
-    gantry.wait_for_log("reloaded a secret from its file").await;
-    assert_eq!(gantry.create_org("after").await, StatusCode::CREATED, "{}", gantry.logs());
-    let logs = gantry.logs();
-    assert!(logs.contains("GANTRY_TURSO_AUTH_TOKEN"), "{logs}");
+    carrack.wait_for_log("reloaded a secret from its file").await;
+    assert_eq!(carrack.create_org("after").await, StatusCode::CREATED, "{}", carrack.logs());
+    let logs = carrack.logs();
+    assert!(logs.contains("CARRACK_TURSO_AUTH_TOKEN"), "{logs}");
     assert!(!logs.contains("first-token") && !logs.contains("second-token"), "{logs}");
 }

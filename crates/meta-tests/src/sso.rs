@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     auth::{Action, Grant},
     identity::{
         Role, SamlConnection, SignIn, SsoCode, SsoConnection, SsoPolicy, SsoState, TrustPolicy, VerifiedDomain,
@@ -9,6 +8,7 @@ use gantry_core::{
     meta::MetaStore,
     model::new_id,
 };
+use chrono::{Duration, Utc};
 
 use crate::support::{actions, audit, events, org, setup, user};
 
@@ -18,7 +18,7 @@ pub async fn sso_connections_replace(meta: &dyn MetaStore) {
     let connection = SsoConnection {
         org_id: org.id.clone(),
         issuer: "https://idp.example".into(),
-        client_id: "gantry".into(),
+        client_id: "carrack".into(),
         client_secret: vec![0, 1, 2, 254, 255],
         scopes: vec!["openid".into(), "email".into()],
         groups_claim: Some("groups".into()),
@@ -108,7 +108,7 @@ pub async fn sso_states_and_codes_are_single_use(meta: &dyn MetaStore) {
     meta.create_sso_code(&expired).await.unwrap();
     assert!(meta.take_sso_code("c2").await.unwrap().is_none());
 
-    // Sign-ins through Gantry Cloud have no org.
+    // Sign-ins through Carrack Cloud have no org.
     meta.create_sso_state(&state(None, "s3", Duration::minutes(5))).await.unwrap();
     assert_eq!(meta.take_sso_state("s3").await.unwrap().unwrap().org_id, None);
     let serverwide =
@@ -156,7 +156,7 @@ pub async fn trust_policies_are_scoped_to_their_org(meta: &dyn MetaStore) {
     let deploy = policy("deploy", &acme.id);
     meta.create_trust_policy(&deploy, &audit(Some(&acme.id), "trust_policy.create")).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-    let release = TrustPolicy { audience: Some("gantry".into()), ..policy("release", &acme.id) };
+    let release = TrustPolicy { audience: Some("carrack".into()), ..policy("release", &acme.id) };
     meta.create_trust_policy(&release, &audit(Some(&acme.id), "trust_policy.create")).await.unwrap();
     meta.create_trust_policy(&policy("other", &zeta.id), &audit(Some(&zeta.id), "trust_policy.create")).await.unwrap();
 
@@ -168,7 +168,7 @@ pub async fn trust_policies_are_scoped_to_their_org(meta: &dyn MetaStore) {
     assert!(meta.trust_policy(&zeta.id, &deploy.id).await.unwrap().is_none());
     let names: Vec<_> = meta.list_trust_policies(&acme.id).await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(names, ["deploy", "release"]);
-    assert_eq!(meta.trust_policy(&acme.id, &release.id).await.unwrap().unwrap().audience.as_deref(), Some("gantry"));
+    assert_eq!(meta.trust_policy(&acme.id, &release.id).await.unwrap().unwrap().audience.as_deref(), Some("carrack"));
 
     meta.delete_trust_policy(&deploy.id, &audit(Some(&acme.id), "trust_policy.delete")).await.unwrap();
     assert!(meta.trust_policy(&acme.id, &deploy.id).await.unwrap().is_none());
@@ -202,7 +202,7 @@ pub async fn saml_connections_replace_oidc_connections(meta: &dyn MetaStore) {
     let oidc = SsoConnection {
         org_id: org.id.clone(),
         issuer: "https://idp.example".into(),
-        client_id: "gantry".into(),
+        client_id: "carrack".into(),
         client_secret: vec![1],
         scopes: vec!["openid".into()],
         groups_claim: None,
@@ -315,7 +315,7 @@ pub async fn verified_domains_and_policies_round_trip(meta: &dyn MetaStore) {
 }
 
 pub async fn session_sign_ins_round_trip(meta: &dyn MetaStore) {
-    use gantry_core::auth::{Token, TokenKind};
+    use carrack_core::auth::{Token, TokenKind};
     let (org, _) = setup(meta).await;
     let ada = user(meta, &org, "ada@acme.dev").await;
     let session = |id: &str, expires_at| Token {

@@ -1,8 +1,7 @@
 //! Row shapes for each query, as tuples sqlx decodes, and their conversions
 //! into the model. Each `*_cols!` lists the columns its tuple expects, in order.
 
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Error, Result,
     audit::{Actor, AuditEvent, AuditExportCursor},
     auth::{Grant, Token},
@@ -17,6 +16,7 @@ use gantry_core::{
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use ipnet::IpNet;
 use serde_json::Value;
 use sqlx::{Row, postgres::PgRow, types::Json};

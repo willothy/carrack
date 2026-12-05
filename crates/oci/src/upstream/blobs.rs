@@ -6,13 +6,13 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::Response,
 };
-use futures::{StreamExt, TryStreamExt};
-use gantry_core::{
+use carrack_core::{
     Digest, Error,
     model::BlobLink,
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Fetched, Source},
 };
+use futures::{StreamExt, TryStreamExt};
 use reqwest::Method;
 
 use super::Remote;
@@ -30,8 +30,8 @@ impl Handler<'_> {
     /// without fetching; content another repository already stored is linked
     /// once the upstream confirms it has it; anything else is fetched.
     pub(crate) async fn proxy_blob(&self, digest: &Digest, head: bool) -> crate::Result<Response> {
-        let remote = Remote::new(self.gantry, &self.repo.registry, &self.repo.name)?;
-        let stored = self.gantry.blobs.size(digest).await?;
+        let remote = Remote::new(self.carrack, &self.repo.registry, &self.repo.name)?;
+        let stored = self.carrack.blobs.size(digest).await?;
         if head || stored.is_some() {
             let size = remote.head_blob(digest).await.map_err(unknown_blob)?;
             let Some(stored) = stored else {
@@ -45,16 +45,16 @@ impl Handler<'_> {
                 return Ok(response.body(Body::empty()).expect("valid response"));
             };
             let link = BlobLink { digest: digest.clone(), size: stored as i64, media_type: None };
-            self.gantry.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
+            self.carrack.link_blob(&self.repo.registry, self.repo.name.package, &link).await?;
             return self.cached_blob(digest, stored, head).await;
         }
 
         let key = format!("{}/blob/{}@{digest}", self.repo.registry.id, self.repo.name.package);
         let (expected, wanted) = (digest.clone(), digest.clone());
-        let (gantry, registry, package) =
-            (self.gantry.clone(), self.repo.registry.clone(), self.repo.name.package.to_owned());
+        let (carrack, registry, package) =
+            (self.carrack.clone(), self.repo.registry.clone(), self.repo.name.package.to_owned());
         let fetched = upstream::fetch_blob(
-            self.gantry,
+            self.carrack,
             key,
             digest.algorithm(),
             move || async move { remote.open_blob(&wanted).await },
@@ -66,7 +66,7 @@ impl Handler<'_> {
             },
             move |digest, size| async move {
                 let link = BlobLink { digest, size: size as i64, media_type: None };
-                gantry.link_blob(&registry, &package, &link).await.map(drop)
+                carrack.link_blob(&registry, &package, &link).await.map(drop)
             },
         )
         .await
@@ -84,7 +84,7 @@ impl Handler<'_> {
                 Ok(response.body(Body::from_stream(body)).expect("valid response"))
             }
             Fetched::Stored => {
-                let size = self.gantry.blobs.size(digest).await?.ok_or_else(OciError::blob_unknown)?;
+                let size = self.carrack.blobs.size(digest).await?.ok_or_else(OciError::blob_unknown)?;
                 self.cached_blob(digest, size, false).await
             }
         }
@@ -99,7 +99,7 @@ impl Handler<'_> {
 
 impl Remote {
     /// The blob's size, if the upstream has it.
-    async fn head_blob(&self, digest: &Digest) -> gantry_core::Result<Option<u64>> {
+    async fn head_blob(&self, digest: &Digest) -> carrack_core::Result<Option<u64>> {
         let response = self.send(Method::HEAD, &format!("blobs/{digest}"), None).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(Error::not_found(format!("blob {digest}"))),
@@ -112,7 +112,7 @@ impl Remote {
         }
     }
 
-    async fn open_blob(&self, digest: &Digest) -> gantry_core::Result<Source> {
+    async fn open_blob(&self, digest: &Digest) -> carrack_core::Result<Source> {
         let response = self.send(Method::GET, &format!("blobs/{digest}"), None).await?;
         match response.status() {
             StatusCode::NOT_FOUND => Err(Error::not_found(format!("blob {digest}"))),

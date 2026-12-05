@@ -3,11 +3,11 @@ use axum::{
     extract::{Path, Query, State},
     routing::get,
 };
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::{ActorKind, AuditEvent, AuditQuery, ChainVerification, GENESIS_HASH, verify_events},
 };
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{ApiState, auth::Auth, avatars, error::ApiError, member_org};
@@ -85,7 +85,7 @@ async fn instance_events(
     if !ctx.principal.is_instance_admin() {
         return Err(Error::forbidden("the instance audit log needs an instance administrator token").into());
     }
-    Ok(Json(views(&state, state.gantry.meta.list_audit(&params.query(None)).await?).await?))
+    Ok(Json(views(&state, state.carrack.meta.list_audit(&params.query(None)).await?).await?))
 }
 
 async fn org_events(
@@ -95,7 +95,7 @@ async fn org_events(
     Query(params): Query<AuditParams>,
 ) -> Result<Json<Vec<EventView>>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(views(&state, state.gantry.meta.list_audit(&params.query(Some(org.id))).await?).await?))
+    Ok(Json(views(&state, state.carrack.meta.list_audit(&params.query(Some(org.id))).await?).await?))
 }
 
 /// Recomputes the org's whole hash chain from the first event.
@@ -111,7 +111,7 @@ async fn verify(
     loop {
         let query =
             AuditQuery { org_id: Some(org.id.clone()), after, limit: 1000, ascending: true, ..Default::default() };
-        let page = state.gantry.meta.list_audit(&query).await?;
+        let page = state.carrack.meta.list_audit(&query).await?;
         let Some(last) = page.last() else { break };
         after = Some(last.seq);
         match verify_events(&page, head) {

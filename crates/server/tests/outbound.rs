@@ -16,16 +16,16 @@ use axum::{
     response::Response,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use chrono::{TimeDelta, Utc};
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditRecord},
     blob::{BlobStore, Bucket},
     gc::Period,
     model::{Registry, RegistryFormat, Upstream, Visibility, new_id},
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
+use chrono::{TimeDelta, Utc};
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -34,26 +34,26 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start(allow: &[&str]) -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let key: gantry_core::encryption::EncryptionKey = B64.encode([3u8; 32]).parse().unwrap();
+    let key: carrack_core::encryption::EncryptionKey = B64.encode([3u8; 32]).parse().unwrap();
     let outbound = Policy::new(allow.iter().map(|net| net.parse().unwrap()).collect());
-    let gantry = Gantry::new(meta, blobs, config).await.unwrap().with_outbound(outbound);
-    let gantry = Arc::new(gantry.with_encryption_key(key.clone()));
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let settings = gantry_server::Settings { encryption_key: Some(key), ..Default::default() };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Carrack::new(meta, blobs, config).await.unwrap().with_outbound(outbound);
+    let carrack = Arc::new(carrack.with_encryption_key(key.clone()));
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let settings = carrack_server::Settings { encryption_key: Some(key), ..Default::default() };
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), gantry, _meta: guard };
+    let server = Server { base, admin, http: Client::new(), carrack, _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
     server
 }
@@ -98,7 +98,7 @@ async fn private_urls_are_refused_when_saved() {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
             assert!(body["error"]["message"].as_str().unwrap().contains("not a public address"), "{body}");
         }
-        let sso = json!({ "issuer": url, "client_id": "gantry", "client_secret": "s" });
+        let sso = json!({ "issuer": url, "client_id": "carrack", "client_secret": "s" });
         let (status, body) = server.api(Method::PUT, "/api/v1/orgs/acme/sso", sso).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
         assert!(body["error"]["message"].as_str().unwrap().contains("not a public address"), "{body}");
@@ -164,7 +164,7 @@ async fn redirects_and_resolution_are_checked_at_request_time() {
 
     // A stored upstream whose name resolves somewhere private (as after DNS
     // rebinding) is refused when it is connected to.
-    let org = server.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+    let org = server.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
     let rebound = Registry {
         id: new_id(),
         org_id: org.id.clone(),
@@ -189,7 +189,7 @@ async fn redirects_and_resolution_are_checked_at_request_time() {
         ip: None,
         user_agent: None,
     };
-    server.gantry.meta.create_registry(&rebound, &audit).await.unwrap();
+    server.carrack.meta.create_registry(&rebound, &audit).await.unwrap();
     let response = server.http.get(format!("{}/npm/acme/rebound/secret", server.base)).bearer_auth(&token).send().await;
     let response = response.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);

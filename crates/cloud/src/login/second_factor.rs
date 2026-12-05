@@ -11,7 +11,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use webauthn_rs::prelude::PublicKeyCredential;
@@ -138,7 +138,7 @@ pub async fn verify(
     Form(form): Form<CodeForm>,
 ) -> Response {
     if !accounts::same_site(&cloud, &headers) {
-        return pages::error(StatusCode::FORBIDDEN, "Enter the code on the Gantry Cloud page.");
+        return pages::error(StatusCode::FORBIDDEN, "Enter the code on the Carrack Cloud page.");
     }
     let return_to = safe_return(form.return_to.as_deref());
     let session = match accounts::pending_session(&cloud, &headers).await {

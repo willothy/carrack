@@ -1,4 +1,4 @@
-//! Configuration for the Gantry binaries: settings layered from flags,
+//! Configuration for the Carrack binaries: settings layered from flags,
 //! environment variables, and a TOML file; secret settings that may name a
 //! file or variable and reload when their file changes; and the encryption
 //! keyring, with data keys wrapped by a KMS.

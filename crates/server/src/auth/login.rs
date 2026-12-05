@@ -1,6 +1,6 @@
 //! Starting a sign-in: `GET /auth/{org}/login` sends the browser to the
-//! org's IdP (or, in cloud mode, to Gantry Cloud), `GET /auth/login` to
-//! Gantry Cloud without naming an org, and `GET /auth/{org}/sso` and
+//! org's IdP (or, in cloud mode, to Carrack Cloud), `GET /auth/login` to
+//! Carrack Cloud without naming an org, and `GET /auth/{org}/sso` and
 //! `GET /auth/sso` say whether there is somewhere to send it.
 
 use axum::{
@@ -9,9 +9,9 @@ use axum::{
     http::header,
     response::{IntoResponse, Redirect, Response},
 };
+use carrack_core::{Error, identity::SsoState};
+use carrack_oidc::{AuthorizationRequest, Oidc, random_secret};
 use chrono::{Duration, Utc};
-use gantry_core::{Error, identity::SsoState};
-use gantry_oidc::{AuthorizationRequest, Oidc, random_secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -24,15 +24,15 @@ pub(super) const SIGN_IN_TTL: Duration = Duration::minutes(10);
 
 /// Whether the sign-in page should offer SSO. Unknown orgs say no, so this
 /// does not reveal which orgs exist. In cloud mode every org signs in
-/// through Gantry Cloud.
+/// through Carrack Cloud.
 pub async fn enabled(State(state): State<ApiState>, Path(org): Path<String>) -> Result<Json<Value>, ApiError> {
     if state.settings.cloud.is_some() {
         return Ok(cloud_enabled(&state));
     }
-    let enabled = match state.gantry.meta.org_by_slug(&org).await? {
+    let enabled = match state.carrack.meta.org_by_slug(&org).await? {
         Some(org) => {
-            state.gantry.meta.sso_connection(&org.id).await?.is_some()
-                || state.gantry.meta.saml_connection(&org.id).await?.is_some()
+            state.carrack.meta.sso_connection(&org.id).await?.is_some()
+                || state.carrack.meta.saml_connection(&org.id).await?.is_some()
         }
         None => false,
     };
@@ -49,7 +49,7 @@ pub async fn enabled_any(State(state): State<ApiState>) -> Json<Value> {
 
 fn cloud_enabled(state: &ApiState) -> Json<Value> {
     let enabled = state.settings.cloud.as_ref().is_some_and(|cloud| cloud.client().is_some());
-    Json(json!({ "enabled": enabled, "provider": "gantry-cloud" }))
+    Json(json!({ "enabled": enabled, "provider": "carrack-cloud" }))
 }
 
 #[derive(Deserialize)]
@@ -60,13 +60,13 @@ pub struct LoginParams {
     code_challenge_method: Option<String>,
 }
 
-/// Only dashboards in `GANTRY_DASHBOARD_ORIGINS` (or the tenant's dashboard)
+/// Only dashboards in `CARRACK_DASHBOARD_ORIGINS` (or the tenant's dashboard)
 /// may receive sign-in codes.
 pub(crate) fn allowed_redirect(state: &ApiState, redirect_uri: &str) -> Result<Url, ApiError> {
     let url = Url::parse(redirect_uri).map_err(|_| Error::invalid("redirect_uri is not a URL"))?;
     let allowed = url.fragment().is_none() && url.username().is_empty() && state.settings.allows_origin(&url.origin());
     if !allowed {
-        return Err(Error::invalid("redirect_uri is not on an origin in GANTRY_DASHBOARD_ORIGINS").into());
+        return Err(Error::invalid("redirect_uri is not on an origin in CARRACK_DASHBOARD_ORIGINS").into());
     }
     Ok(url)
 }
@@ -76,7 +76,7 @@ fn valid_challenge(challenge: &str) -> bool {
     challenge.len() == 43 && challenge.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Where the IdP is and who Gantry is to it, for one sign-in.
+/// Where the IdP is and who Carrack is to it, for one sign-in.
 struct Upstream<'a> {
     oidc: &'a Oidc,
     issuer: String,
@@ -95,7 +95,7 @@ pub async fn start(
     begin(&state, Some(&org), params).await
 }
 
-/// `GET /auth/login`: signs in through Gantry Cloud for every org at once.
+/// `GET /auth/login`: signs in through Carrack Cloud for every org at once.
 pub async fn start_any(State(state): State<ApiState>, Query(params): Query<LoginParams>) -> Result<Response, ApiError> {
     if state.settings.cloud.is_none() {
         return Err(Error::not_found("this server signs in per org, at /auth/{org}/login").into());
@@ -123,20 +123,20 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
                 scopes: ["openid", "email", "profile"].map(str::to_owned).to_vec(),
                 org_id: None,
             },
-            None => return fail("temporarily_unavailable", "this server has not registered with Gantry Cloud yet"),
+            None => return fail("temporarily_unavailable", "this server has not registered with Carrack Cloud yet"),
         },
         (None, Some(org)) => {
-            let org = state.gantry.meta.org_by_slug(org).await?;
+            let org = state.carrack.meta.org_by_slug(org).await?;
             let connection = match &org {
-                Some(org) => state.gantry.meta.sso_connection(&org.id).await?,
+                Some(org) => state.carrack.meta.sso_connection(&org.id).await?,
                 None => None,
             };
             if connection.is_none()
                 && let Some(org) = &org
-                && let Some(saml) = state.gantry.meta.saml_connection(&org.id).await?
+                && let Some(saml) = state.carrack.meta.saml_connection(&org.id).await?
             {
                 let (client_state, challenge) = (params.state.clone(), params.code_challenge.clone());
-                let (binding, cookie) = bind_browser(&state.gantry);
+                let (binding, cookie) = bind_browser(&state.carrack);
                 let started =
                     super::saml::start(state, org, &saml, &redirect_uri, client_state, challenge, Some(&binding)).await;
                 return match started {
@@ -162,7 +162,7 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
     };
 
     let (idp_state, nonce, verifier) = (random_secret(), random_secret(), random_secret());
-    let callback = callback_url(&state.gantry);
+    let callback = callback_url(&state.carrack);
     let request = AuthorizationRequest {
         client_id: &upstream.client_id,
         redirect_uri: &callback,
@@ -178,7 +178,7 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
             return fail("temporarily_unavailable", "the identity provider is unreachable");
         }
     };
-    let (binding, cookie) = bind_browser(&state.gantry);
+    let (binding, cookie) = bind_browser(&state.carrack);
     let pending = SsoState {
         id: bound_id(&idp_state, &binding),
         org_id: upstream.org_id,
@@ -190,6 +190,6 @@ async fn begin(state: &ApiState, org: Option<&str>, params: LoginParams) -> Resu
         test: false,
         expires_at: Utc::now() + SIGN_IN_TTL,
     };
-    state.gantry.meta.create_sso_state(&pending).await?;
+    state.carrack.meta.create_sso_state(&pending).await?;
     Ok(([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response())
 }

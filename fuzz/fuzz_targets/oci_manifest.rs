@@ -10,7 +10,7 @@ use axum::{
     body::Body,
     http::{Method, StatusCode, header},
 };
-use gantry_fuzz::{harness, sha256};
+use carrack_fuzz::{harness, sha256};
 use libfuzzer_sys::fuzz_target;
 
 const MEDIA_TYPES: [&str; 6] = [

@@ -7,12 +7,12 @@ use axum::{
     extract::FromRequestParts,
     http::{HeaderMap, HeaderValue, Method, header, request::Parts},
 };
-use chrono::{DateTime, Duration, Utc};
-use gantry_core::{
+use carrack_core::{
     Error, Result,
     audit::{Actor, ActorKind},
     model::new_id,
 };
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, types::Json};
@@ -28,7 +28,7 @@ use crate::{
 /// The session cookie. Over HTTPS it carries the `__Host-` prefix, so no
 /// other host (a sibling subdomain) can set or shadow it.
 fn session_cookie(cloud: &Cloud) -> &'static str {
-    if cloud.config.secure_cookies() { "__Host-gantry_cloud" } else { "gantry_cloud" }
+    if cloud.config.secure_cookies() { "__Host-carrack_cloud" } else { "carrack_cloud" }
 }
 const SESSION_TTL: Duration = Duration::days(7);
 
@@ -120,7 +120,7 @@ pub async fn sign_in(cloud: &Cloud, origin: &Origin, verified: Verified) -> Resu
                 Some(user) => user,
                 None if !cloud.config.may_sign_up(&email) => {
                     return Err(Error::Forbidden(format!(
-                        "{email} isn't on the Gantry early-access list yet, so it can't create an account."
+                        "{email} isn't on the Carrack early-access list yet, so it can't create an account."
                     )));
                 }
                 None => {
@@ -408,7 +408,7 @@ pub async fn link(cloud: &Cloud, origin: &Origin, session: &Session, verified: &
         Some(owner) if owner == session.user.id => {}
         Some(_) => {
             return Err(Error::forbidden(format!(
-                "That {} account is linked to another Gantry account. Unlink it there first.",
+                "That {} account is linked to another Carrack account. Unlink it there first.",
                 provider_name(&verified.provider)
             )));
         }

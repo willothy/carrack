@@ -26,8 +26,8 @@ use std::{
     sync::{Arc, Mutex as StdMutex, Weak},
 };
 
+use carrack_core::{Error, Result, blob::Bucket};
 use futures::TryStreamExt;
-use gantry_core::{Error, Result, blob::Bucket};
 use object_store::{ObjectStoreExt, PutMode, PutOptions, PutPayload};
 use tokio::sync::{Mutex, Notify, watch};
 use turso::Connection;
@@ -41,6 +41,8 @@ use crate::{rows::db_err, store::query};
 
 /// The local table holding this database's id, generation, and last
 /// shipped segment. It is not logged.
+/// The name is historical (from before the rename to Carrack): existing
+/// databases hold the table under it, so it must not change.
 pub(crate) const STATE_TABLE: &str = "gantry_meta_log";
 const DATABASE_KEY: &str = "database";
 /// Snapshot early when this many segment bytes accumulated since the last.
@@ -251,7 +253,7 @@ impl Log {
     }
 
     fn fence(&self, reason: String) -> Error {
-        tracing::error!(reason, "fenced: this gantry no longer accepts metadata writes");
+        tracing::error!(reason, "fenced: this carrack no longer accepts metadata writes");
         let error = Error::Database(format!("metadata writes are stopped: {reason}"));
         self.fenced.send_replace(Some(reason));
         error
@@ -263,7 +265,7 @@ impl Log {
     async fn bookkeep(&self, conn: &Connection, statements: &[(&str, Vec<turso::Value>)]) -> Result<()> {
         uncaptured(conn, statements)
             .await
-            .map_err(|e| self.fence(format!("recording shipped metadata changes failed ({e}); restart gantry")))
+            .map_err(|e| self.fence(format!("recording shipped metadata changes failed ({e}); restart carrack")))
     }
 
     /// Ships what the last commit on `conn` (the writer, still locked)
@@ -305,12 +307,13 @@ impl Log {
                     Body::Seal { next_generation } => {
                         return Err(self.fence(format!(
                             "generation {generation} of the metadata log was sealed by a restore that continued in \
-                             generation {next_generation}; another gantry owns the log"
+                             generation {next_generation}; another carrack owns the log"
                         )));
                     }
                     Body::Changes(_) => {
-                        return Err(self
-                            .fence(format!("segment {seq} of generation {generation} was written by another gantry")));
+                        return Err(self.fence(format!(
+                            "segment {seq} of generation {generation} was written by another carrack"
+                        )));
                     }
                 }
             }
@@ -358,15 +361,15 @@ impl Log {
             if newest.is_some() || database.is_some() {
                 return Err(Error::Database(
                     "the metadata log already holds a database that this data directory did not write; remove \
-                     meta.db to restore from the log, or point GANTRY_META_LOG elsewhere"
+                     meta.db to restore from the log, or point CARRACK_META_LOG elsewhere"
                         .into(),
                 ));
             }
-            return self.start_generation(conn, &gantry_core::model::new_id(), 1).await;
+            return self.start_generation(conn, &carrack_core::model::new_id(), 1).await;
         };
         if let Some(theirs) = database.as_ref().filter(|theirs| **theirs != ours) {
             return Err(Error::Database(format!(
-                "the metadata log holds database {theirs}, not this data directory's {ours}; is GANTRY_META_LOG \
+                "the metadata log holds database {theirs}, not this data directory's {ours}; is CARRACK_META_LOG \
                  pointing at the right bucket?"
             )));
         }
@@ -383,7 +386,7 @@ impl Log {
         {
             return Err(Error::Database(format!(
                 "the metadata log does not hold this database's generation {generation} (its newest is {newest}); \
-                 is GANTRY_META_LOG pointing at the right bucket?"
+                 is CARRACK_META_LOG pointing at the right bucket?"
             )));
         }
         let superseded = |by: String| {
@@ -432,7 +435,7 @@ impl Log {
             Ok(()) => {}
             Err(object_store::Error::AlreadyExists { .. }) => {
                 return Err(Error::Database(format!(
-                    "another gantry started generation {generation} of the metadata log at the same time"
+                    "another carrack started generation {generation} of the metadata log at the same time"
                 )));
             }
             Err(err) => return Err(log_err("writing the first metadata snapshot", err)),

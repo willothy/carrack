@@ -17,7 +17,7 @@ use super::crypto::{Check, Hash, PublicKey};
 
 /// Sigstore's public-good trust root, as its TUF repository published it on
 /// 2026-12-05 (Rekor v1 and the 2025 Rekor v2 log, Fulcio, the timestamp
-/// authority). `GANTRY_SIGNATURE_TRUSTED_ROOT` takes a newer one.
+/// authority). `CARRACK_SIGNATURE_TRUSTED_ROOT` takes a newer one.
 const PUBLIC_GOOD: &[u8] = include_bytes!("trusted_root.json");
 
 pub(crate) const CODE_SIGNING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.3");
@@ -184,7 +184,7 @@ impl TrustedRoot {
         Ok(root)
     }
 
-    /// Sigstore's public-good instance, built into Gantry.
+    /// Sigstore's public-good instance, built into Carrack.
     pub fn public_good() -> Arc<Self> {
         static ROOT: LazyLock<Arc<TrustedRoot>> =
             LazyLock::new(|| Arc::new(TrustedRoot::parse(PUBLIC_GOOD).expect("the built-in trusted root parses")));

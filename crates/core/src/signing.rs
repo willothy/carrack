@@ -1,6 +1,6 @@
 //! Signature policies for OCI registries: which signatures a manifest needs
 //! before it is served, and the cached verdicts that keep the check off the
-//! pull path. Verification itself lives in `gantry-oci`.
+//! pull path. Verification itself lives in `carrack-oci`.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,7 @@ pub struct TrustedIdentity {
 }
 
 impl SignaturePolicy {
-    /// Structural checks; `gantry-oci` also parses the keys, regexes, and
+    /// Structural checks; `carrack-oci` also parses the keys, regexes, and
     /// trusted root.
     pub fn validate(&self) -> Result<()> {
         if self.keys.is_empty() && self.identities.is_empty() {

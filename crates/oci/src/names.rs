@@ -1,8 +1,8 @@
-use gantry_core::Digest;
+use carrack_core::Digest;
 
 use crate::OciError;
 
-/// A repository name split into Gantry's namespace: the first two components
+/// A repository name split into Carrack's namespace: the first two components
 /// pick the org and registry, the rest is the package name.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RepoName<'a> {
@@ -100,7 +100,7 @@ impl<'a> Route<'a> {
 /// found by its suffix.
 pub fn route(path: &str) -> Result<Route<'_>, OciError> {
     let digest = |value: &str| -> Result<Digest, OciError> {
-        value.parse().map_err(|err: gantry_core::Error| OciError::digest_invalid(err.to_string()))
+        value.parse().map_err(|err: carrack_core::Error| OciError::digest_invalid(err.to_string()))
     };
     if let Some(name) = path.strip_suffix("/tags/list") {
         return Ok(Route::Tags(name));

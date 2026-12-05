@@ -1,11 +1,11 @@
-//! Company SSO through a SAML IdP with Gantry Cloud as the service provider,
+//! Company SSO through a SAML IdP with Carrack Cloud as the service provider,
 //! and company SSO enforcement: other sign-in methods refused for the
 //! company's verified domains, and credentials from them cut off.
 
 mod support;
 
-use gantry_oidc::{Expected, Oidc, random_secret};
-use gantry_saml::testing::TestIdp;
+use carrack_oidc::{Expected, Oidc, random_secret};
+use carrack_saml::testing::TestIdp;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
@@ -16,11 +16,11 @@ use url::Url;
 
 /// The claims of the ID token the hosted server gets for `browser`.
 async fn id_token_claims(cloud: &TestCloud, browser: &mut Browser) -> serde_json::Map<String, Value> {
-    let oidc = Oidc::new(&gantry_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
+    let oidc = Oidc::new(&carrack_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
     let redirect = format!("{PRIMARY_API}/auth/callback");
     let (state, nonce, verifier) = (random_secret(), random_secret(), random_secret());
     let scopes = ["openid", "email", "profile"].map(str::to_owned);
-    let request = gantry_oidc::AuthorizationRequest {
+    let request = carrack_oidc::AuthorizationRequest {
         client_id: PRIMARY_CLIENT,
         redirect_uri: &redirect,
         scopes: &scopes,
@@ -179,7 +179,7 @@ async fn company_owners_test_their_saml_idp_and_manage_domains() {
     let mut stranger = Browser::new();
     cloud.sign_in_by_email(&mut stranger, "eve@other.test").await;
     let stranger = cloud.dashboard_token(&mut stranger).await;
-    let page = json!({ "redirect_uri": "https://app.gantry.test/acme/sso" });
+    let page = json!({ "redirect_uri": "https://app.carrack.test/acme/sso" });
     assert_eq!(cloud.api(Method::POST, &test, &stranger, Some(page.clone())).await.0, StatusCode::NOT_FOUND);
 
     let run = |email: &'static str| {
@@ -200,7 +200,7 @@ async fn company_owners_test_their_saml_idp_and_manage_domains() {
             assert_eq!(response.status(), StatusCode::SEE_OTHER);
             assert!(browser.cookie.is_none(), "a test signs nobody in");
             let location = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
-            assert!(location.as_str().starts_with("https://app.gantry.test/acme/sso?"), "{location}");
+            assert!(location.as_str().starts_with("https://app.carrack.test/acme/sso?"), "{location}");
             location.query_pairs().into_owned().collect::<std::collections::HashMap<_, _>>()
         }
     };

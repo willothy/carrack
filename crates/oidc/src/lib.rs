@@ -1,4 +1,4 @@
-//! OpenID Connect for Gantry: discovering providers, caching their signing
+//! OpenID Connect for Carrack: discovering providers, caching their signing
 //! keys through rotation, verifying ID tokens and CI workload tokens, and the
 //! authorization code flow with PKCE.
 //!
@@ -15,7 +15,7 @@ mod verify;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use gantry_outbound::Policy;
+use carrack_outbound::Policy;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -30,7 +30,7 @@ pub use self::{
 /// Discovers providers and verifies their tokens, caching each issuer's
 /// metadata and signing keys.
 pub struct Oidc {
-    http: gantry_outbound::Client,
+    http: carrack_outbound::Client,
     providers: Mutex<HashMap<String, Arc<Provider>>>,
 }
 

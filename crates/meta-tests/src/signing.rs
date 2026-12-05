@@ -1,10 +1,10 @@
-use chrono::{TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest,
     meta::MetaStore,
     model::{RefKind, Registry, Version, VersionRef},
     signing::{SignatureMode, SignaturePolicy, SignatureVerdict, TrustedKey, VerdictStatus},
 };
+use chrono::{TimeDelta, Utc};
 use serde_json::json;
 
 use crate::support::{actions, audit, events, publish, setup};

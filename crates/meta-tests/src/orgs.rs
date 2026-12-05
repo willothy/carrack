@@ -1,4 +1,4 @@
-use gantry_core::{Digest, Error, meta::MetaStore, model::Org};
+use carrack_core::{Digest, Error, meta::MetaStore, model::Org};
 
 use crate::support::{actions, audit, events, org, publish, registry, setup};
 
@@ -19,7 +19,7 @@ pub async fn orgs_and_registries(meta: &dyn MetaStore) {
     let web = registry(meta, &acme, "web").await;
     registry(meta, &acme, "containers").await;
     registry(meta, &zeta, "web").await;
-    let again = gantry_core::model::Registry { id: "other".into(), ..web.clone() };
+    let again = carrack_core::model::Registry { id: "other".into(), ..web.clone() };
     let conflict = meta.create_registry(&again, &audit(Some(&acme.id), "registry.create")).await;
     assert!(matches!(conflict, Err(Error::Conflict(_))));
 

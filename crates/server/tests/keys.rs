@@ -6,17 +6,17 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use chrono::Utc;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{Actor, AuditQuery, AuditRecord},
     blob::{BlobStore, Bucket},
     encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey, Keyring},
     gc::Period,
     identity::{CloudLink, Role, SsoConnection},
     model::{Org, Registry, RegistryFormat, Upstream, Visibility, new_id},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
+use chrono::Utc;
 use object_store::memory::InMemory;
 use serde_json::{Value, json};
 
@@ -38,8 +38,8 @@ fn ring(active: &str, keys: &[(&str, u8)]) -> Keyring {
 
 #[tokio::test]
 async fn rotating_reseals_every_secret_under_the_active_key() {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
-    // What a server with only GANTRY_ENCRYPTION_KEY stored.
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
+    // What a server with only CARRACK_ENCRYPTION_KEY stored.
     let old: EncryptionKey = B64.encode([1u8; 32]).parse().unwrap();
     let now = Utc::now();
     let org = Org { id: new_id(), slug: "acme".into(), name: "Acme".into(), created_at: now };
@@ -47,7 +47,7 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
     let sso = SsoConnection {
         org_id: org.id.clone(),
         issuer: "https://idp.example".into(),
-        client_id: "gantry".into(),
+        client_id: "carrack".into(),
         client_secret: old.encrypt(&org.id, b"idp secret").unwrap(),
         scopes: vec!["openid".into()],
         groups_claim: None,
@@ -75,11 +75,11 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
     };
     meta.create_registry(&cache, &record(Some(&org.id), "registry.create")).await.unwrap();
     let link = CloudLink {
-        cloud_url: "https://cloud.gantry.dev".into(),
+        cloud_url: "https://cloud.carrack.dev".into(),
         token_hash: "h".into(),
         public_url: "https://registry.acme.dev".into(),
         tenant: "acme".into(),
-        issuer: "https://cloud.gantry.dev".into(),
+        issuer: "https://cloud.carrack.dev".into(),
         client_id: "c".into(),
         client_secret: old.encrypt(CLOUD_SECRET_CONTEXT, b"cloud secret").unwrap(),
         private_key: Some(old.encrypt(CLOUD_KEY_CONTEXT, b"private key").unwrap()),
@@ -93,13 +93,13 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
     let key = EncryptionKey::new(ring("2025", &[("2025", 2), ("default", 1)]));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta.clone(), blobs, config).await.unwrap().with_encryption_key(key.clone()));
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let settings = gantry_server::Settings { encryption_key: Some(key.clone()), ..Default::default() };
-    let app = gantry_server::app_with(gantry.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta.clone(), blobs, config).await.unwrap().with_encryption_key(key.clone()));
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let settings = carrack_server::Settings { encryption_key: Some(key.clone()), ..Default::default() };
+    let app = carrack_server::app_with(carrack.clone(), settings).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // Old ciphertexts still decrypt before anything is rotated.
@@ -124,7 +124,7 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
     assert!(old.decrypt(&org.id, &meta.sso_connection(&org.id).await.unwrap().unwrap().client_secret).is_err());
 
     // Rotating again finds nothing to do.
-    let again = gantry_server::keys::rotate(meta.as_ref(), &key, &Actor::system()).await.unwrap();
+    let again = carrack_server::keys::rotate(meta.as_ref(), &key, &Actor::system()).await.unwrap();
     assert_eq!((again.resealed, again.current), (0, 4));
 
     let events = |org_id: Option<&str>| {
@@ -141,10 +141,10 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
     assert!(rotations.iter().any(|e| e.actor.id.is_some()), "the API run names the administrator's token");
 
     // Only instance administrators may rotate.
-    let (_, member) = gantry
+    let (_, member) = carrack
         .mint_token(
-            gantry_core::service::NewToken {
-                kind: gantry_core::auth::TokenKind::Api,
+            carrack_core::service::NewToken {
+                kind: carrack_core::auth::TokenKind::Api,
                 org_id: Some(org.id.clone()),
                 user_id: None,
                 name: "ci".into(),
@@ -160,7 +160,7 @@ async fn rotating_reseals_every_secret_under_the_active_key() {
         .await
         .unwrap();
     assert_eq!(rotate(&member).await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
-    drop(gantry);
+    drop(carrack);
     drop(meta);
     drop(guard);
 }

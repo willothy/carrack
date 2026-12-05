@@ -1,13 +1,13 @@
 //! The cloud's audit log: every mutation records an event in the same
 //! transaction, chained by hash exactly like a registry server's org chains
-//! (`gantry_core::audit`), so editing or removing an event breaks the chain.
+//! (`carrack_core::audit`), so editing or removing an event breaks the chain.
 
-use chrono::{DateTime, Utc};
-use gantry_core::{
+use carrack_core::{
     Error, Result,
     audit::{Actor, AuditEvent, AuditRecord, GENESIS_HASH, chain_hash, verify_events},
     model::new_id,
 };
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgConnection, types::Json};
 

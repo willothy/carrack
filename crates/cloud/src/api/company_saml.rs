@@ -1,6 +1,6 @@
 //! A company's SAML IdP (`PUT /v1/companies/{id}/sso` with
 //! `"protocol": "saml"`), and SSO enforcement for its verified domains
-//! (`PUT /v1/companies/{id}/enforcement`). Gantry Cloud is the service
+//! (`PUT /v1/companies/{id}/enforcement`). Carrack Cloud is the service
 //! provider: one per company, at `/login/saml/{company}/metadata`.
 
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use gantry_core::{Error, limits::cpu_bound};
-use gantry_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
+use carrack_core::{Error, limits::cpu_bound};
+use carrack_saml::{Certificate, IdpMetadata, fetch_metadata, parse_idp_metadata};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as Jsonb;
@@ -159,7 +159,7 @@ pub struct PutEnforcement {
 }
 
 /// `PUT /v1/companies/{id}/enforcement`: with it on, addresses at the
-/// company's verified domains sign in to Gantry Cloud only through its SSO.
+/// company's verified domains sign in to Carrack Cloud only through its SSO.
 /// It needs SSO and a verified domain, and is refused to an owner whose own
 /// session or token it would shut out.
 pub async fn put_enforcement(
@@ -208,7 +208,7 @@ pub async fn put_enforcement(
 
 #[derive(Deserialize)]
 pub struct TestSso {
-    /// Where the result goes: a page of the Gantry dashboard.
+    /// Where the result goes: a page of the Carrack dashboard.
     redirect_uri: String,
 }
 
@@ -232,7 +232,7 @@ pub async fn test(
     let redirect_uri = url::Url::parse(&body.redirect_uri)
         .ok()
         .filter(|url| url.fragment().is_none() && dashboard(url))
-        .ok_or_else(|| Error::invalid("redirect_uri must be a page of the Gantry dashboard"))?;
+        .ok_or_else(|| Error::invalid("redirect_uri must be a page of the Carrack dashboard"))?;
     let url = test_url(&cloud, id, redirect_uri.to_string())
         .await?
         .ok_or_else(|| Error::invalid("testing needs the company's SAML IdP connected"))?;

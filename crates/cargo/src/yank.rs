@@ -1,5 +1,5 @@
 use axum::{Json, extract::Path};
-use gantry_core::auth::Action;
+use carrack_core::auth::Action;
 use serde_json::{Value, json};
 
 use crate::{
@@ -19,6 +19,6 @@ async fn set_yanked(access: Access, path: CrateVersion, yanked: bool) -> Result<
     let (package, version) = access.find_version(&path, Action::Write).await?;
     let action = if yanked { "version.yank" } else { "version.unyank" };
     let audit = access.audit(action, &package.name, &version.version, json!({}));
-    access.gantry.meta.set_yanked(&version.id, yanked, &audit).await?;
+    access.carrack.meta.set_yanked(&version.id, yanked, &audit).await?;
     Ok(Json(json!({ "ok": true })))
 }

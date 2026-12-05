@@ -1,6 +1,6 @@
 //! A company with a SAML IdP at the test cloud, and signing in through it.
 
-use gantry_saml::testing::{ResponseTemplate, TestIdp, encode};
+use carrack_saml::testing::{ResponseTemplate, TestIdp, encode};
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use url::Url;
@@ -19,7 +19,7 @@ pub async fn saml_company(cloud: &TestCloud, token: &str, idp: &TestIdp) -> Stri
     assert_eq!(company["sso"]["protocol"], "saml");
     assert_eq!(company["sso"]["acs_url"], format!("{}/login/saml/{id}/acs", cloud.url));
     let value = company["domains"][0]["txt_record"]["value"].as_str().unwrap().to_owned();
-    cloud.dns.lock().await.insert("_gantry-verification.acme.test".into(), vec![value]);
+    cloud.dns.lock().await.insert("_carrack-verification.acme.test".into(), vec![value]);
     let (status, _) =
         cloud.api(Method::POST, &format!("/v1/companies/{id}/domains/acme.test/verify"), token, None).await;
     assert_eq!(status, StatusCode::OK);

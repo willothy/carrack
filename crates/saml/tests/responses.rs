@@ -4,15 +4,15 @@
 use std::sync::OnceLock;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use chrono::{Duration, Utc};
-use gantry_saml::{
+use carrack_saml::{
     Certificate, Expected, SamlError, ServiceProvider, authn_request, decode_response, parse_idp_metadata,
     testing::{ResponseTemplate, TestIdp, encode},
     verify_response,
 };
+use chrono::{Duration, Utc};
 
-const SP: &str = "https://gantry.test/auth/acme/saml/metadata";
-const ACS: &str = "https://gantry.test/auth/acme/saml/acs";
+const SP: &str = "https://carrack.test/auth/acme/saml/metadata";
+const ACS: &str = "https://carrack.test/auth/acme/saml/acs";
 const REQUEST: &str = "_request-1";
 
 fn idp() -> &'static TestIdp {
@@ -41,7 +41,7 @@ fn expected<'a>(certificates: &'a [Certificate]) -> Expected<'a> {
     }
 }
 
-fn verify(xml: &str) -> Result<gantry_saml::Assertion, SamlError> {
+fn verify(xml: &str) -> Result<carrack_saml::Assertion, SamlError> {
     let certs = [idp().certificate.clone()];
     verify_response(xml, &expected(&certs))
 }
@@ -337,7 +337,7 @@ fn weak_signature_algorithms_are_refused() {
 
 #[test]
 fn oversized_responses_are_refused() {
-    let huge = "A".repeat(gantry_saml::MAX_RESPONSE_BYTES + 1);
+    let huge = "A".repeat(carrack_saml::MAX_RESPONSE_BYTES + 1);
     assert!(decode_response(&huge).unwrap_err().to_string().contains("larger than"));
     let xml = template().signed_assertion(idp());
     assert_eq!(decode_response(&encode(&xml)).unwrap(), xml);

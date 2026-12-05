@@ -1,5 +1,5 @@
 //! First-run setup. A server that starts with an empty database and no
-//! administrator (and no `GANTRY_BOOTSTRAP_TOKEN`) logs a one-time setup
+//! administrator (and no `CARRACK_BOOTSTRAP_TOKEN`) logs a one-time setup
 //! token, valid for an hour. Redeeming it at `/setup` creates the first
 //! instance administrator token and spends every setup token.
 
@@ -10,13 +10,13 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use chrono::{TimeDelta, Utc};
-use gantry_core::{
-    Ctx, Error, Gantry,
+use carrack_core::{
+    Carrack, Ctx, Error,
     audit::{Actor, AuditRecord},
     auth::{Principal, TokenKind, parse_token, secret_matches},
     service::NewToken,
 };
+use chrono::{TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -37,15 +37,15 @@ pub(crate) fn router(state: ApiState) -> Router {
 
 /// Mints and returns a setup token when the server is empty: no instance
 /// administrator token was ever created (a revoked bootstrap token counts),
-/// and no org has members (`GANTRY_DEFAULT_ORG` may have created one).
+/// and no org has members (`CARRACK_DEFAULT_ORG` may have created one).
 /// Otherwise `None`.
-pub async fn issue_if_needed(gantry: &Gantry) -> gantry_core::Result<Option<String>> {
+pub async fn issue_if_needed(carrack: &Carrack) -> carrack_core::Result<Option<String>> {
     let now = Utc::now();
-    if gantry.meta.list_tokens(None).await?.iter().any(|t| t.instance_admin) {
+    if carrack.meta.list_tokens(None).await?.iter().any(|t| t.instance_admin) {
         return Ok(None);
     }
-    for org in gantry.meta.list_orgs().await? {
-        if !gantry.meta.list_members(&org.id).await?.is_empty() {
+    for org in carrack.meta.list_orgs().await? {
+        if !carrack.meta.list_members(&org.id).await?.is_empty() {
             return Ok(None);
         }
     }
@@ -69,7 +69,7 @@ pub async fn issue_if_needed(gantry: &Gantry) -> gantry_core::Result<Option<Stri
         ip: None,
         user_agent: None,
     };
-    let (_, full) = gantry.mint_token(new, None, audit).await?;
+    let (_, full) = carrack.mint_token(new, None, audit).await?;
     Ok(Some(full))
 }
 
@@ -93,9 +93,9 @@ async fn page() -> Html<String> {
 
 fn layout(body: &str) -> String {
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Gantry setup</title>
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>Carrack setup</title>
 <style>body{{font:16px system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem}}label{{display:block;margin:1rem 0}}input{{display:block;width:100%;padding:.4rem;font:inherit}}code{{word-break:break-all}}</style>
-</head><body><h1>Gantry setup</h1>{body}</body></html>"#
+</head><body><h1>Carrack setup</h1>{body}</body></html>"#
     )
 }
 
@@ -109,7 +109,7 @@ async fn redeem(State(state): State<ApiState>, request: Request) -> Result<Respo
         .is_some_and(|v| v.starts_with("application/json"));
     let ctx = Ctx {
         principal: Principal::Anonymous,
-        ip: state.gantry.client_ip(request.headers(), request.extensions()),
+        ip: state.carrack.client_ip(request.headers(), request.extensions()),
         user_agent: request.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned),
     };
     let body = if json {
@@ -117,8 +117,8 @@ async fn redeem(State(state): State<ApiState>, request: Request) -> Result<Respo
     } else {
         Form::<Redeem>::from_request(request, &()).await.map_err(|e| Error::invalid(e.body_text()))?.0
     };
-    let (token, secret) = create_admin(&state.gantry, &ctx, &body).await?;
-    let claim = create_claim(&state.gantry).await?;
+    let (token, secret) = create_admin(&state.carrack, &ctx, &body).await?;
+    let claim = create_claim(&state.carrack).await?;
     tracing::info!(token = token, "setup created the first administrator token");
     if json {
         let created = json!({ "id": token, "token": secret, "admin_claim": claim });
@@ -133,7 +133,7 @@ async fn redeem(State(state): State<ApiState>, request: Request) -> Result<Respo
 
 /// The one-time claim that makes the first person to sign in through SSO an
 /// instance administrator (see [`FIRST_ADMIN_CLAIM`]).
-async fn create_claim(gantry: &Gantry) -> Result<String, Error> {
+async fn create_claim(carrack: &Carrack) -> Result<String, Error> {
     let new = NewToken {
         kind: TokenKind::Setup,
         org_id: None,
@@ -154,12 +154,12 @@ async fn create_claim(gantry: &Gantry) -> Result<String, Error> {
         ip: None,
         user_agent: None,
     };
-    Ok(gantry.mint_token(new, None, audit).await?.1)
+    Ok(carrack.mint_token(new, None, audit).await?.1)
 }
 
-async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(String, String), Error> {
+async fn create_admin(carrack: &Carrack, ctx: &Ctx, body: &Redeem) -> Result<(String, String), Error> {
     let (id, secret) = parse_token(body.token.trim()).ok_or(Error::Unauthenticated)?;
-    let (token, hash) = gantry.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
+    let (token, hash) = carrack.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
     // The first-administrator claim is a setup-kind token too, but it only
     // makes the person who signs in with it an administrator.
     if token.kind != TokenKind::Setup
@@ -171,7 +171,7 @@ async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(Stri
     }
     let spend = ctx.audit(None, "setup.complete", id, json!({}));
     // Revoking is the single use: of two requests, one revokes it.
-    if !gantry.meta.revoke_token(id, &spend).await? {
+    if !carrack.meta.revoke_token(id, &spend).await? {
         return Err(Error::Unauthenticated);
     }
     let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("admin").to_owned();
@@ -188,11 +188,11 @@ async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(Stri
     };
     let audit =
         ctx.audit(None, "token.create", "", json!({ "name": new.name, "instance_admin": true, "source": "setup" }));
-    let (admin, full) = gantry.mint_token(new, None, audit).await?;
+    let (admin, full) = carrack.mint_token(new, None, audit).await?;
     // Other replicas may have logged setup tokens of their own.
-    for other in gantry.meta.list_tokens(None).await? {
+    for other in carrack.meta.list_tokens(None).await? {
         if other.kind == TokenKind::Setup && other.revoked_at.is_none() {
-            gantry.meta.revoke_token(&other.id, &ctx.audit(None, "setup.complete", &other.id, json!({}))).await?;
+            carrack.meta.revoke_token(&other.id, &ctx.audit(None, "setup.complete", &other.id, json!({}))).await?;
         }
     }
     Ok((admin.id, full))

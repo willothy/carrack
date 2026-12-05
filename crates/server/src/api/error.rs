@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde_json::json;
 
 pub(crate) struct ApiError(Error);

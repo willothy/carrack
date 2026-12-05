@@ -1,9 +1,9 @@
 //! Envelope encryption against real KMS servers. `scripts/kms-e2e.sh` runs
 //! these with Vault (dev mode) and LocalStack's KMS in Docker:
 //!
-//! - Vault: `GANTRY_TEST_VAULT_ADDR`, `GANTRY_TEST_VAULT_TOKEN` (root), and a
-//!   transit key `gantry`.
-//! - AWS KMS: `GANTRY_TEST_AWS_KMS_ENDPOINT`, `GANTRY_TEST_AWS_KMS_KEY`, and
+//! - Vault: `CARRACK_TEST_VAULT_ADDR`, `CARRACK_TEST_VAULT_TOKEN` (root), and a
+//!   transit key `carrack`.
+//! - AWS KMS: `CARRACK_TEST_AWS_KMS_ENDPOINT`, `CARRACK_TEST_AWS_KMS_KEY`, and
 //!   credentials in the usual `AWS_*` variables.
 //!
 //! Without them, the tests pass without running and say so.
@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use gantry_config::{
+use carrack_config::{
     SecretRef,
     keyring::KeyringConfig,
     kms::{Kms, KmsKey, KmsOptions},
@@ -52,10 +52,10 @@ async fn shares_one_wrapped_data_key(key: &str, options: impl Fn() -> KmsOptions
 }
 
 fn vault() -> Option<(String, String)> {
-    match (std::env::var("GANTRY_TEST_VAULT_ADDR"), std::env::var("GANTRY_TEST_VAULT_TOKEN")) {
+    match (std::env::var("CARRACK_TEST_VAULT_ADDR"), std::env::var("CARRACK_TEST_VAULT_TOKEN")) {
         (Ok(addr), Ok(token)) => Some((addr, token)),
         _ => {
-            eprintln!("skipped: set GANTRY_TEST_VAULT_ADDR and GANTRY_TEST_VAULT_TOKEN to run against Vault");
+            eprintln!("skipped: set CARRACK_TEST_VAULT_ADDR and CARRACK_TEST_VAULT_TOKEN to run against Vault");
             None
         }
     }
@@ -78,10 +78,10 @@ async fn vault_transit_wraps_data_keys() {
     let Some((addr, root)) = vault() else { return };
     let options = || KmsOptions {
         endpoint: Some(addr.parse().unwrap()),
-        vault_token: Some(SecretRef::Literal(root.clone()).load("GANTRY_VAULT_TOKEN").unwrap()),
+        vault_token: Some(SecretRef::Literal(root.clone()).load("CARRACK_VAULT_TOKEN").unwrap()),
         ..Default::default()
     };
-    shares_one_wrapped_data_key("vault:gantry", options).await;
+    shares_one_wrapped_data_key("vault:carrack", options).await;
 }
 
 /// A token file that Vault Agent rewrites is read again: the old token is
@@ -89,20 +89,20 @@ async fn vault_transit_wraps_data_keys() {
 #[tokio::test]
 async fn vault_tokens_reload_from_their_file() {
     let Some((addr, root)) = vault() else { return };
-    let policy = r#"path "transit/encrypt/gantry" { capabilities = ["update"] }
-path "transit/decrypt/gantry" { capabilities = ["update"] }"#;
-    vault_call(&addr, &root, "sys/policies/acl/gantry-test", json!({ "policy": policy })).await;
+    let policy = r#"path "transit/encrypt/carrack" { capabilities = ["update"] }
+path "transit/decrypt/carrack" { capabilities = ["update"] }"#;
+    vault_call(&addr, &root, "sys/policies/acl/carrack-test", json!({ "policy": policy })).await;
     let token = async || {
         let answer =
-            vault_call(&addr, &root, "auth/token/create", json!({ "policies": ["gantry-test"], "ttl": "1h" })).await;
+            vault_call(&addr, &root, "auth/token/create", json!({ "policies": ["carrack-test"], "ttl": "1h" })).await;
         answer["auth"]["client_token"].as_str().unwrap().to_owned()
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault-token");
     let first = token().await;
     std::fs::write(&path, &first).unwrap();
-    let secret = SecretRef::File(path.clone()).load_every("GANTRY_VAULT_TOKEN", Duration::from_millis(50)).unwrap();
-    let key: KmsKey = "vault:gantry".parse().unwrap();
+    let secret = SecretRef::File(path.clone()).load_every("CARRACK_VAULT_TOKEN", Duration::from_millis(50)).unwrap();
+    let key: KmsKey = "vault:carrack".parse().unwrap();
     let options =
         KmsOptions { endpoint: Some(addr.parse().unwrap()), vault_token: Some(secret.clone()), ..Default::default() };
     let kms = Kms::new(vec![key.clone()], options).unwrap();
@@ -119,9 +119,9 @@ path "transit/decrypt/gantry" { capabilities = ["update"] }"#;
 #[tokio::test]
 async fn aws_kms_wraps_data_keys() {
     let (Ok(endpoint), Ok(key)) =
-        (std::env::var("GANTRY_TEST_AWS_KMS_ENDPOINT"), std::env::var("GANTRY_TEST_AWS_KMS_KEY"))
+        (std::env::var("CARRACK_TEST_AWS_KMS_ENDPOINT"), std::env::var("CARRACK_TEST_AWS_KMS_KEY"))
     else {
-        eprintln!("skipped: set GANTRY_TEST_AWS_KMS_ENDPOINT and GANTRY_TEST_AWS_KMS_KEY to run against AWS KMS");
+        eprintln!("skipped: set CARRACK_TEST_AWS_KMS_ENDPOINT and CARRACK_TEST_AWS_KMS_KEY to run against AWS KMS");
         return;
     };
     let options = || KmsOptions { endpoint: Some(endpoint.parse().unwrap()), ..Default::default() };

@@ -3,7 +3,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::Error;
+use carrack_core::Error;
 use serde_json::json;
 
 /// An error as npm expects it: a status and a JSON `error` message, which
@@ -28,14 +28,14 @@ impl NpmError {
     }
 
     pub fn unauthorized() -> Self {
-        Self::new(StatusCode::UNAUTHORIZED, "authentication required: set _authToken to a Gantry token in .npmrc")
+        Self::new(StatusCode::UNAUTHORIZED, "authentication required: set _authToken to a Carrack token in .npmrc")
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, message)
     }
 
-    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`):
+    /// Every upload slot on this server is taken (`CARRACK_UPLOAD_CONCURRENCY`):
     /// 503 with `Retry-After`, which clients retry (docker gives up on 429).
     pub fn uploads_busy() -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "too many uploads in progress on this server; retry shortly")

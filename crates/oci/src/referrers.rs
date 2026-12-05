@@ -3,7 +3,7 @@ use axum::{
     http::{StatusCode, header},
     response::Response,
 };
-use gantry_core::Digest;
+use carrack_core::Digest;
 use serde_json::{Value, json};
 
 use crate::{Handler, INDEX_MEDIA_TYPE, Result};
@@ -14,7 +14,7 @@ impl Handler<'_> {
     pub(crate) async fn referrers(&self, subject: &Digest) -> Result<Response> {
         let filter = self.query.get("artifactType");
         let versions = match self.package().await? {
-            Some(package) => self.gantry.meta.referrers(&package.id, subject).await?,
+            Some(package) => self.carrack.meta.referrers(&package.id, subject).await?,
             None => Vec::new(),
         };
         let manifests: Vec<Value> = versions

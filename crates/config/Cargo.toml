@@ -1,6 +1,6 @@
 [package]
-name = "gantry-config"
-description = "Configuration files, secret references that reload, and key management for Gantry"
+name = "carrack-config"
+description = "Configuration files, secret references that reload, and key management for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +13,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
-gantry-core.workspace = true
+carrack-core.workspace = true
 http.workspace = true
 object_store.workspace = true
 rand.workspace = true

@@ -10,8 +10,8 @@ use axum::{
     body::Body,
     http::{Method, header},
 };
-use gantry_core::Digest;
-use gantry_fuzz::harness;
+use carrack_core::Digest;
+use carrack_fuzz::harness;
 use libfuzzer_sys::fuzz_target;
 
 const METHODS: [Method; 6] = [Method::GET, Method::HEAD, Method::GET, Method::DELETE, Method::PATCH, Method::PUT];

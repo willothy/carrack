@@ -1,6 +1,6 @@
-//! `/api/v1/orgs/{org}/security`: how people must have signed in to Gantry
+//! `/api/v1/orgs/{org}/security`: how people must have signed in to Carrack
 //! Cloud to act in the org (require two-factor authentication, allowed
-//! sign-in methods), on servers in cloud mode. See `Gantry::security_blocks`
+//! sign-in methods), on servers in cloud mode. See `Carrack::security_blocks`
 //! for how sessions are held to it.
 
 use axum::{
@@ -8,8 +8,8 @@ use axum::{
     extract::{Path, State},
     routing::get,
 };
+use carrack_core::{Error, security::OrgSecurity};
 use chrono::{DateTime, Utc};
-use gantry_core::{Error, security::OrgSecurity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -48,7 +48,7 @@ async fn show(
     Path(org): Path<String>,
 ) -> Result<Json<SecurityView>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(view(state.gantry.meta.org_security(&org.id).await?)))
+    Ok(Json(view(state.carrack.meta.org_security(&org.id).await?)))
 }
 
 #[derive(Deserialize)]
@@ -67,7 +67,7 @@ async fn put(
     let org = member_org(&state, &ctx, &org, true).await?;
     if state.settings.cloud.is_none() {
         return Err(Error::invalid(
-            "sign-in rules apply to Gantry Cloud sign-ins; on a self-hosted server, set them in the org's identity provider",
+            "sign-in rules apply to Carrack Cloud sign-ins; on a self-hosted server, set them in the org's identity provider",
         )
         .into());
     }
@@ -98,7 +98,7 @@ async fn put(
     // Rules that would keep out the session saving them are refused: an
     // administrator cannot lock themselves out by accident.
     if let Some(token) = ctx.principal.token()
-        && state.gantry.security_blocks(&security, token, &mut None).await?.is_some()
+        && state.carrack.security_blocks(&security, token, &mut None).await?.is_some()
     {
         return Err(Error::invalid(
             "these rules would keep you out: allow the way you signed in, or sign in an allowed way first",
@@ -110,6 +110,6 @@ async fn put(
         "allowed_methods": security.allowed_methods,
     });
     let audit = ctx.audit(Some(&org.id), "org.security.update", &org.slug, details);
-    state.gantry.meta.put_org_security(&security, &audit).await?;
+    state.carrack.meta.put_org_security(&security, &audit).await?;
     Ok(Json(view(Some(security))))
 }

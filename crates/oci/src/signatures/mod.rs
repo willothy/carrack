@@ -20,13 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
-use futures::future::BoxFuture;
-use gantry_core::{
-    Digest, Error, Gantry, Result,
+use carrack_core::{
+    Carrack, Digest, Error, Result,
     model::{Package, Registry, Version},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
 };
+use chrono::Utc;
+use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 pub(crate) use self::gate::artifact_tag_subject;
@@ -106,13 +106,13 @@ impl Signatures {
     /// one, which is cached.
     pub async fn verdict(
         &self,
-        gantry: &Arc<Gantry>,
+        carrack: &Arc<Carrack>,
         registry: &Registry,
         policy: &SignaturePolicy,
         package: &Package,
         version: &Version,
     ) -> Result<SignatureVerdict> {
-        self.verdict_at(gantry, registry, policy, package, version, true).await
+        self.verdict_at(carrack, registry, policy, package, version, true).await
     }
 
     /// Verdicts for `versions` of one package, by version id: cached ones,
@@ -120,14 +120,14 @@ impl Signatures {
     /// left out), for listings.
     pub async fn verdicts(
         &self,
-        gantry: &Arc<Gantry>,
+        carrack: &Arc<Carrack>,
         registry: &Registry,
         policy: &SignaturePolicy,
         package: &Package,
         versions: &[Version],
         compute: usize,
     ) -> Result<HashMap<String, SignatureVerdict>> {
-        let mut verdicts: HashMap<String, SignatureVerdict> = gantry
+        let mut verdicts: HashMap<String, SignatureVerdict> = carrack
             .meta
             .signature_verdicts(&package.id)
             .await?
@@ -137,7 +137,7 @@ impl Signatures {
             .collect();
         let missing: Vec<&Version> = versions.iter().filter(|v| !verdicts.contains_key(&v.id)).take(compute).collect();
         for version in missing {
-            let verdict = self.verdict(gantry, registry, policy, package, version).await?;
+            let verdict = self.verdict(carrack, registry, policy, package, version).await?;
             verdicts.insert(version.id.clone(), verdict);
         }
         Ok(verdicts)
@@ -145,7 +145,7 @@ impl Signatures {
 
     fn verdict_at<'a>(
         &'a self,
-        gantry: &'a Arc<Gantry>,
+        carrack: &'a Arc<Carrack>,
         registry: &'a Registry,
         policy: &'a SignaturePolicy,
         package: &'a Package,
@@ -154,7 +154,7 @@ impl Signatures {
     ) -> BoxFuture<'a, Result<SignatureVerdict>> {
         Box::pin(async move {
             let digest = version.digest.clone().ok_or_else(|| Error::internal("an OCI version has no digest"))?;
-            if let Some(cached) = gantry.meta.signature_verdict(&package.id, &digest).await?
+            if let Some(cached) = carrack.meta.signature_verdict(&package.id, &digest).await?
                 && cached.revision == policy.revision
                 && cached.version_id == version.id
                 && (cached.status.allowed()
@@ -162,7 +162,7 @@ impl Signatures {
             {
                 return Ok(cached);
             }
-            let (status, details) = self.evaluate(gantry, registry, policy, package, &digest, through_indexes).await?;
+            let (status, details) = self.evaluate(carrack, registry, policy, package, &digest, through_indexes).await?;
             let verdict = SignatureVerdict {
                 registry_id: registry.id.clone(),
                 package_id: package.id.clone(),
@@ -173,7 +173,7 @@ impl Signatures {
                 details,
                 checked_at: Utc::now(),
             };
-            if let Err(err) = gantry.meta.put_signature_verdict(&verdict).await {
+            if let Err(err) = carrack.meta.put_signature_verdict(&verdict).await {
                 tracing::warn!(error = %err, digest = %verdict.digest, "could not cache a signature verdict");
             }
             Ok(verdict)
@@ -182,7 +182,7 @@ impl Signatures {
 
     async fn evaluate(
         &self,
-        gantry: &Arc<Gantry>,
+        carrack: &Arc<Carrack>,
         registry: &Registry,
         policy: &SignaturePolicy,
         package: &Package,
@@ -190,13 +190,13 @@ impl Signatures {
         through_indexes: bool,
     ) -> Result<(VerdictStatus, Value)> {
         let document =
-            read_bounded(gantry, digest, crate::manifests::MANIFEST_LIMIT).await?.map_err(Error::internal)?;
+            read_bounded(carrack, digest, crate::manifests::MANIFEST_LIMIT).await?.map_err(Error::internal)?;
         let document: Value = serde_json::from_slice(&document)
             .map_err(|e| Error::internal(format!("stored manifest {digest} is not JSON: {e}")))?;
-        if let Some(reason) = artifacts::exemption(gantry, package, &document).await? {
+        if let Some(reason) = artifacts::exemption(carrack, package, &document).await? {
             return Ok((VerdictStatus::Exempt, json!({ "reason": reason })));
         }
-        let repositories = repositories(gantry, registry, package).await?;
+        let repositories = repositories(carrack, registry, package).await?;
         let trust = match Trust::new(policy, self.root.as_ref()) {
             Ok(trust) => trust,
             Err(err) => {
@@ -206,13 +206,13 @@ impl Signatures {
         };
         let mut notes = Vec::new();
         if registry.upstream.is_some()
-            && let Err(err) = crate::upstream::sync_signatures(gantry, registry, &package.name, digest).await
+            && let Err(err) = crate::upstream::sync_signatures(carrack, registry, &package.name, digest).await
         {
             tracing::warn!(error = %err, %digest, "could not fetch signatures from the upstream");
             notes.push(format!("fetching signatures from the upstream failed: {err}"));
         }
         let mut errors = Vec::new();
-        for (source, candidate) in candidates(gantry, &package.id, digest).await? {
+        for (source, candidate) in candidates(carrack, &package.id, digest).await? {
             let candidate = match candidate {
                 Ok(candidate) => candidate,
                 Err(err) => {
@@ -226,8 +226,8 @@ impl Signatures {
             }
         }
         if through_indexes {
-            for index in parents(gantry, registry, package, digest).await? {
-                let verdict = self.verdict_at(gantry, registry, policy, package, &index, false).await?;
+            for index in parents(carrack, registry, package, digest).await? {
+                let verdict = self.verdict_at(carrack, registry, policy, package, &index, false).await?;
                 if verdict.status == VerdictStatus::Signed {
                     let details = json!({ "index": verdict.digest, "source": verdict.details.get("source"),
                         "signer": verdict.details.get("signer") });
@@ -248,12 +248,12 @@ impl Signatures {
 /// cache records an index before the platform manifests clients go on to
 /// pull, so its indexes do not refer to them; there the newest cached indexes
 /// are read instead.
-async fn parents(gantry: &Gantry, registry: &Registry, package: &Package, digest: &Digest) -> Result<Vec<Version>> {
-    let mut parents = gantry.meta.manifest_parents(&package.id, digest).await?;
+async fn parents(carrack: &Carrack, registry: &Registry, package: &Package, digest: &Digest) -> Result<Vec<Version>> {
+    let mut parents = carrack.meta.manifest_parents(&package.id, digest).await?;
     if registry.upstream.is_none() {
         return Ok(parents);
     }
-    let mut versions = gantry.meta.list_versions(&package.id).await?;
+    let mut versions = carrack.meta.list_versions(&package.id).await?;
     versions.sort_by_key(|v| std::cmp::Reverse(v.created_at));
     let indexes = versions.into_iter().filter(|v| {
         let media_type = v.metadata.get("mediaType").and_then(Value::as_str).unwrap_or_default();
@@ -262,7 +262,7 @@ async fn parents(gantry: &Gantry, registry: &Registry, package: &Package, digest
     });
     for index in indexes.take(INDEXES_READ).collect::<Vec<_>>() {
         let Some(index_digest) = &index.digest else { continue };
-        let Ok(document) = gantry.blobs.read(index_digest).await.map(|b| serde_json::from_slice::<Value>(&b)) else {
+        let Ok(document) = carrack.blobs.read(index_digest).await.map(|b| serde_json::from_slice::<Value>(&b)) else {
             continue;
         };
         let lists = document.ok().and_then(|d| d.get("manifests").cloned()).and_then(|m| m.as_array().cloned());
@@ -278,9 +278,9 @@ async fn parents(gantry: &Gantry, registry: &Registry, package: &Package, digest
 const INDEXES_READ: usize = 20;
 
 /// The names a signature's `docker-reference` may give the repository: its
-/// name in Gantry, and for a pull-through cache, its name upstream.
-async fn repositories(gantry: &Gantry, registry: &Registry, package: &Package) -> Result<Vec<String>> {
-    let org = gantry.meta.org_by_id(&registry.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
+/// name in Carrack, and for a pull-through cache, its name upstream.
+async fn repositories(carrack: &Carrack, registry: &Registry, package: &Package) -> Result<Vec<String>> {
+    let org = carrack.meta.org_by_id(&registry.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
     let mut names = vec![format!("{}/{}/{}", org.slug, registry.slug, package.name)];
     if let Some(upstream) = &registry.upstream {
         names.push(crate::upstream::locate(&upstream.url, &package.name)?.1);
@@ -297,14 +297,14 @@ pub(crate) fn signature_tag(digest: &Digest) -> String {
 /// bundle or simple-signing layers, and the legacy `.sig` tag. Each comes
 /// with where it was found.
 async fn candidates(
-    gantry: &Arc<Gantry>,
+    carrack: &Arc<Carrack>,
     package_id: &str,
     digest: &Digest,
 ) -> Result<Vec<(Value, std::result::Result<Candidate, String>)>> {
     let mut manifests: Vec<(Version, &str)> =
-        gantry.meta.referrers(package_id, digest).await?.into_iter().map(|v| (v, "referrer")).collect();
-    if let Some(tag) = gantry.meta.tag(package_id, &signature_tag(digest)).await?
-        && let Some(version) = gantry.meta.version(package_id, &tag.version).await?
+        carrack.meta.referrers(package_id, digest).await?.into_iter().map(|v| (v, "referrer")).collect();
+    if let Some(tag) = carrack.meta.tag(package_id, &signature_tag(digest)).await?
+        && let Some(version) = carrack.meta.version(package_id, &tag.version).await?
         && !manifests.iter().any(|(v, _)| v.id == version.id)
     {
         manifests.push((version, "tag"));
@@ -312,7 +312,7 @@ async fn candidates(
     let mut found = Vec::new();
     for (version, via) in manifests {
         let Some(manifest) = version.digest else { continue };
-        let document: Value = match gantry.blobs.read(&manifest).await.map(|b| serde_json::from_slice(&b)) {
+        let document: Value = match carrack.blobs.read(&manifest).await.map(|b| serde_json::from_slice(&b)) {
             Ok(Ok(document)) => document,
             Ok(Err(_)) | Err(Error::NotFound(_)) => continue,
             Err(err) => return Err(err),
@@ -323,7 +323,7 @@ async fn candidates(
                 continue;
             }
             let source = json!({ "via": via, "manifest": manifest, "media_type": media_type });
-            let candidate = read_layer(gantry, layer).await?.and_then(|bytes| {
+            let candidate = read_layer(carrack, layer).await?.and_then(|bytes| {
                 if media_type == SIMPLE_SIGNING {
                     let annotations = layer.get("annotations").cloned().unwrap_or_default();
                     Ok(Candidate::Simple { payload: bytes, annotations })
@@ -343,23 +343,23 @@ async fn candidates(
 }
 
 /// A signature layer's content, or why it cannot be read.
-async fn read_layer(gantry: &Gantry, layer: &Value) -> Result<std::result::Result<Vec<u8>, String>> {
+async fn read_layer(carrack: &Carrack, layer: &Value) -> Result<std::result::Result<Vec<u8>, String>> {
     let Some(digest) = layer.get("digest").and_then(Value::as_str).and_then(|d| d.parse::<Digest>().ok()) else {
         return Ok(Err("the signature layer has no valid digest".to_owned()));
     };
-    read_bounded(gantry, &digest, LAYER_LIMIT).await
+    read_bounded(carrack, &digest, LAYER_LIMIT).await
 }
 
 /// A stored blob of at most `limit` bytes, or why not: refused by the size
 /// the store reports before anything is read, and the read stops at the
 /// limit whatever the store sends.
 pub(crate) async fn read_bounded(
-    gantry: &Gantry,
+    carrack: &Carrack,
     digest: &Digest,
     limit: usize,
 ) -> Result<std::result::Result<Vec<u8>, String>> {
     use futures::TryStreamExt;
-    let read = match gantry.blobs.get(digest, None).await {
+    let read = match carrack.blobs.get(digest, None).await {
         Ok(read) => read,
         Err(Error::NotFound(_)) => return Ok(Err(format!("{digest} is not stored"))),
         Err(err) => return Err(err),

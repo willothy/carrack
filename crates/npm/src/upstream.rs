@@ -2,7 +2,7 @@
 //!
 //! Packuments are documents cached with the registry's TTL, in the form the
 //! client asked for (abbreviated for installs, full otherwise), and served
-//! with every tarball URL rewritten to point at Gantry. A tarball is fetched
+//! with every tarball URL rewritten to point at Carrack. A tarball is fetched
 //! the first time it is downloaded, checked against the `shasum` and
 //! `integrity` the packument declares, and recorded as an ordinary version.
 
@@ -14,8 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use futures::{StreamExt, TryStreamExt};
-use gantry_core::{
+use carrack_core::{
     Error,
     audit::{Actor, AuditRecord},
     auth::Action,
@@ -24,6 +23,7 @@ use gantry_core::{
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Credentials, Document, Fetched, Source},
 };
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -51,12 +51,12 @@ impl Handler<'_> {
     async fn upstream_packument(&self, name: &str, abbreviated: bool) -> Result<Option<Document>, Error> {
         let base = self.upstream_url().map_err(|err| Error::internal(err.message))?;
         let url = format!("{}/{}", base.as_str().trim_end_matches('/'), name.replace('/', "%2f"));
-        let credentials = self.gantry.upstream.credentials(self.registry)?;
+        let credentials = self.carrack.upstream.credentials(self.registry)?;
         let (key, accept) = match abbreviated {
             true => (format!("packuments/abbreviated/{name}"), ABBREVIATED),
             false => (format!("packuments/full/{name}"), "application/json"),
         };
-        upstream::document(self.gantry, self.registry, &key, move |http| {
+        upstream::document(self.carrack, self.registry, &key, move |http| {
             let request = http.get(&url).map_err(Error::upstream)?.header(header::ACCEPT, accept);
             Ok(match &credentials {
                 Some(credentials) => authorize(request, credentials),
@@ -66,7 +66,7 @@ impl Handler<'_> {
         .await
     }
 
-    /// The upstream's packument with tarballs pointing at Gantry. With the
+    /// The upstream's packument with tarballs pointing at Carrack. With the
     /// upstream down and nothing cached for the package, the versions
     /// cached so far are served as a packument of their own.
     pub(crate) async fn proxy_packument(&self, name: &str, abbreviated: bool) -> Result<Response> {
@@ -98,7 +98,7 @@ impl Handler<'_> {
     }
 
     /// One version of the upstream's packument, by number or dist-tag, with
-    /// its tarball pointing at Gantry.
+    /// its tarball pointing at Carrack.
     pub(crate) async fn proxy_version(&self, name: &str, spec: &str) -> Result<Response> {
         let document = match self.upstream_packument(name, false).await {
             Ok(Some(document)) => document,
@@ -128,8 +128,8 @@ impl Handler<'_> {
     /// the upstream's credentials. `path` is relative to the upstream's URL.
     fn ask_upstream(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
         let url = format!("{}/{path}", self.upstream_url()?.as_str().trim_end_matches('/'));
-        let request = self.gantry.upstream.http.request(method, &url).map_err(Error::upstream)?;
-        Ok(match self.gantry.upstream.credentials(self.registry)? {
+        let request = self.carrack.upstream.http.request(method, &url).map_err(Error::upstream)?;
+        Ok(match self.carrack.upstream.credentials(self.registry)? {
             Some(credentials) => authorize(request, &credentials),
             None => request,
         })
@@ -188,7 +188,7 @@ impl Handler<'_> {
     /// Fetches a tarball the cache does not have yet, finding it in whichever
     /// form of the packument is cached (npm 11 installs read the full one).
     pub(crate) async fn proxy_tarball(&self, name: &str, version: &str) -> Result<Response> {
-        let meta = &self.gantry.meta;
+        let meta = &self.carrack.meta;
         let abbreviated =
             meta.upstream_entry(&self.registry.id, &format!("packuments/abbreviated/{name}")).await?.is_some()
                 || meta.upstream_entry(&self.registry.id, &format!("packuments/full/{name}")).await?.is_none();
@@ -213,11 +213,11 @@ impl Handler<'_> {
         // the packument names.
         let base = self.upstream_url()?;
         let credentials = match tarball.origin() == base.origin() {
-            true => self.gantry.upstream.credentials(self.registry)?,
+            true => self.carrack.upstream.credentials(self.registry)?,
             false => None,
         };
 
-        let http = self.gantry.upstream.http.clone();
+        let http = self.carrack.upstream.http.clone();
         let (package, number) = (name.to_owned(), version.to_owned());
         let target = format!("{}/{}/{name}@{version}", self.org, self.registry.slug);
         let (hashing, checking) = (integrity.clone(), integrity);
@@ -246,7 +246,7 @@ impl Handler<'_> {
                 status => Err(Error::upstream(format!("{tarball} answered {status}"))),
             }
         };
-        let check = move |_: &gantry_core::Digest, _: u64| {
+        let check = move |_: &carrack_core::Digest, _: u64| {
             let integrity = checking.lock().expect("integrity poisoned").take();
             match integrity.map(Integrity::verify) {
                 Some(Ok(())) => Ok(()),
@@ -256,12 +256,12 @@ impl Handler<'_> {
                 None => Err(Error::internal("a tarball was checked twice")),
             }
         };
-        let (gantry, registry) = (self.gantry.clone(), self.registry.clone());
-        let record = move |digest: gantry_core::Digest, size: u64| async move {
+        let (carrack, registry) = (self.carrack.clone(), self.registry.clone());
+        let record = move |digest: carrack_core::Digest, size: u64| async move {
             let size = size as i64;
             let link =
                 BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };
-            gantry.link_blob(&registry, &package, &link).await?;
+            carrack.link_blob(&registry, &package, &link).await?;
             let audit = AuditRecord {
                 org_id: Some(registry.org_id.clone()),
                 actor: Actor::system(),
@@ -282,10 +282,10 @@ impl Handler<'_> {
                 tags: Vec::new(),
                 created_by: None,
             };
-            gantry.meta.publish(&publish, &audit).await.map(drop)
+            carrack.meta.publish(&publish, &audit).await.map(drop)
         };
         let key = format!("{}/tarball/{name}@{version}", self.registry.id);
-        let fetched = upstream::fetch_blob(self.gantry, key, Algorithm::Sha512, open, check, record).await?;
+        let fetched = upstream::fetch_blob(self.carrack, key, Algorithm::Sha512, open, check, record).await?;
         match fetched {
             Fetched::Streaming { size, body } => {
                 let mut response = Response::builder()

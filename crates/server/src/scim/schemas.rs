@@ -28,7 +28,7 @@ pub fn is_core(urn: &str) -> bool {
 pub fn service_provider_config(base: &str) -> Value {
     json!({
         "schemas": [SERVICE_PROVIDER_CONFIG],
-        "documentationUri": "https://github.com/willothy/gantry/blob/main/docs/scim.md",
+        "documentationUri": "https://github.com/willothy/carrack/blob/main/docs/scim.md",
         "patch": { "supported": true },
         "bulk": { "supported": false, "maxOperations": 0, "maxPayloadSize": 0 },
         "filter": { "supported": true, "maxResults": MAX_RESULTS },

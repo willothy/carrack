@@ -1,6 +1,6 @@
 [package]
-name = "gantry-server"
-description = "The Gantry registry server"
+name = "carrack-server"
+description = "The Carrack registry server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "gantry"
+name = "carrack"
 path = "src/main.rs"
 
 [dependencies]
@@ -20,16 +20,16 @@ bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
 futures.workspace = true
-gantry-cargo.workspace = true
-gantry-config.workspace = true
-gantry-core.workspace = true
-gantry-meta-postgres.workspace = true
-gantry-meta-turso.workspace = true
-gantry-npm.workspace = true
-gantry-oci.workspace = true
-gantry-oidc.workspace = true
-gantry-outbound.workspace = true
-gantry-saml.workspace = true
+carrack-cargo.workspace = true
+carrack-config.workspace = true
+carrack-core.workspace = true
+carrack-meta-postgres.workspace = true
+carrack-meta-turso.workspace = true
+carrack-npm.workspace = true
+carrack-oci.workspace = true
+carrack-oidc.workspace = true
+carrack-outbound.workspace = true
+carrack-saml.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
@@ -59,8 +59,8 @@ url.workspace = true
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["cookies"] }
-gantry-meta-tests.workspace = true
-gantry-saml = { workspace = true, features = ["testing"] }
+carrack-meta-tests.workspace = true
+carrack-saml = { workspace = true, features = ["testing"] }
 miniz_oxide.workspace = true
 rsa.workspace = true
 sha1.workspace = true

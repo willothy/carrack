@@ -1,6 +1,6 @@
 [package]
-name = "gantry-oidc"
-description = "OpenID Connect discovery, key caching, and token verification for Gantry"
+name = "carrack-oidc"
+description = "OpenID Connect discovery, key caching, and token verification for Carrack"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
-gantry-outbound.workspace = true
+carrack-outbound.workspace = true
 jsonwebtoken.workspace = true
 rand.workspace = true
 reqwest.workspace = true

@@ -5,7 +5,7 @@ CREATE TABLE instance_admins (
     granted_by TEXT
 );
 
--- How people must have signed in to Gantry Cloud to act in an org.
+-- How people must have signed in to Carrack Cloud to act in an org.
 -- `allowed_methods` is a JSON array, or null for every method.
 CREATE TABLE org_security (
     org_id TEXT PRIMARY KEY REFERENCES orgs (id) ON DELETE CASCADE,

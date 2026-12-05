@@ -2,8 +2,8 @@
 
 use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use carrack_core::{Result, auth::hash_secret};
 use chrono::Utc;
-use gantry_core::{Result, auth::hash_secret};
 use serde_json::Value;
 use sqlx::types::Json;
 use url::Url;
@@ -11,7 +11,7 @@ use url::Url;
 use crate::{Cloud, config::is_localhost, credentials, db::db_err};
 
 /// The dashboard's public client id.
-pub const DASHBOARD: &str = "gantry-dashboard";
+pub const DASHBOARD: &str = "carrack-dashboard";
 
 pub enum Client {
     /// The dashboard: public, PKCE only, may ask for the `cloud` scope.

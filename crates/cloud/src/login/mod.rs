@@ -19,9 +19,9 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use carrack_core::{Error, auth::hash_secret};
+use carrack_oidc::random_secret;
 use chrono::{Duration, Utc};
-use gantry_core::{Error, auth::hash_secret};
-use gantry_oidc::random_secret;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -109,11 +109,11 @@ pub struct LoginState {
 }
 
 /// The cookie that binds a sign-in to the browser that started it.
-const BINDING_COOKIE: &str = "gantry_login";
+const BINDING_COOKIE: &str = "carrack_login";
 
 /// Records a sign-in waiting for its upstream callback, bound to this
 /// browser; returns its state and the `Set-Cookie` value for the binding.
-pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<(String, HeaderValue)> {
+pub async fn begin(cloud: &Cloud, login: &LoginState) -> carrack_core::Result<(String, HeaderValue)> {
     let state = random_secret();
     let cookie = begin_with(cloud, &state, login).await?;
     Ok((state, cookie))
@@ -126,7 +126,7 @@ pub async fn begin(cloud: &Cloud, login: &LoginState) -> gantry_core::Result<(St
 /// browser finds nothing. SAML responses arrive as cross-site POSTs, so with
 /// secure cookies the binding is `SameSite=None`; otherwise `Lax`, which
 /// same-site POSTs in development still carry.
-pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<HeaderValue> {
+pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> carrack_core::Result<HeaderValue> {
     let binding = random_secret();
     store(cloud, &bound_id(state, &binding), login).await?;
     let attributes = if cloud.config.secure_cookies() { "SameSite=None; Secure" } else { "SameSite=Lax" };
@@ -137,7 +137,7 @@ pub async fn begin_with(cloud: &Cloud, state: &str, login: &LoginState) -> gantr
 
 /// Records a sign-in under `state` alone, for a test sign-in started from the
 /// API that signs nobody in.
-pub async fn begin_unbound(cloud: &Cloud, state: &str, login: &LoginState) -> gantry_core::Result<()> {
+pub async fn begin_unbound(cloud: &Cloud, state: &str, login: &LoginState) -> carrack_core::Result<()> {
     store(cloud, &hash_secret(state), login).await
 }
 
@@ -145,7 +145,7 @@ fn bound_id(state: &str, binding: &str) -> String {
     hash_secret(&format!("{state}.{binding}"))
 }
 
-async fn store(cloud: &Cloud, id: &str, login: &LoginState) -> gantry_core::Result<()> {
+async fn store(cloud: &Cloud, id: &str, login: &LoginState) -> carrack_core::Result<()> {
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("DELETE FROM login_states WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
     sqlx::query(
@@ -167,7 +167,7 @@ async fn store(cloud: &Cloud, id: &str, login: &LoginState) -> gantry_core::Resu
 
 /// Takes a pending sign-in started in this browser, so its state works
 /// once. Without the browser's binding cookie there is nothing to take.
-pub async fn take(cloud: &Cloud, state: &str, headers: &HeaderMap) -> gantry_core::Result<Option<LoginState>> {
+pub async fn take(cloud: &Cloud, state: &str, headers: &HeaderMap) -> carrack_core::Result<Option<LoginState>> {
     let binding = headers
         .get_all(header::COOKIE)
         .iter()
@@ -182,11 +182,11 @@ pub async fn take(cloud: &Cloud, state: &str, headers: &HeaderMap) -> gantry_cor
 }
 
 /// Takes a sign-in recorded with [`begin_unbound`].
-pub async fn take_unbound(cloud: &Cloud, state: &str) -> gantry_core::Result<Option<LoginState>> {
+pub async fn take_unbound(cloud: &Cloud, state: &str) -> carrack_core::Result<Option<LoginState>> {
     take_id(cloud, &hash_secret(state)).await
 }
 
-async fn take_id(cloud: &Cloud, id: &str) -> gantry_core::Result<Option<LoginState>> {
+async fn take_id(cloud: &Cloud, id: &str) -> carrack_core::Result<Option<LoginState>> {
     let row: Option<(String, Option<String>, String, String, String)> = sqlx::query_as(
         "DELETE FROM login_states WHERE id = $1 AND expires_at > now() \
          RETURNING method, company_id, nonce, verifier, return_to",
@@ -212,7 +212,7 @@ async fn take_id(cloud: &Cloud, id: &str) -> gantry_core::Result<Option<LoginSta
 pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_to: &str) -> Response {
     // Enforcement and accounts must see the address in the one form every
     // domain match uses.
-    let verified = match gantry_core::identity::normalize_email(&verified.email) {
+    let verified = match carrack_core::identity::normalize_email(&verified.email) {
         Ok(email) => Verified { email, ..verified },
         Err(reason) => return pages::error(StatusCode::BAD_REQUEST, &format!("This sign-in was refused: {reason}.")),
     };
@@ -240,7 +240,7 @@ pub async fn finish(cloud: &Cloud, origin: &Origin, verified: Verified, return_t
 
 /// The address that must sign in through its company's SSO, when this
 /// sign-in did not.
-async fn company_sso_required(cloud: &Cloud, verified: &Verified) -> gantry_core::Result<Option<String>> {
+async fn company_sso_required(cloud: &Cloud, verified: &Verified) -> carrack_core::Result<Option<String>> {
     let linked: Option<String> = sqlx::query_scalar(
         "SELECT u.email FROM identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2",
     )
@@ -403,8 +403,8 @@ async fn login_page(State(cloud): State<Arc<Cloud>>, Query(params): Query<LoginP
     pages::scripted(
         StatusCode::OK,
         "Sign in",
-        "Sign in to Gantry",
-        Some("One account for every Gantry registry"),
+        "Sign in to Carrack",
+        Some("One account for every Carrack registry"),
         &body,
         None,
         &any_idp,
@@ -430,7 +430,7 @@ async fn home(State(cloud): State<Arc<Cloud>>, headers: HeaderMap) -> Response {
 
 async fn logout(State(cloud): State<Arc<Cloud>>, origin: Origin, headers: HeaderMap) -> Response {
     if !accounts::same_site(&cloud, &headers) {
-        return pages::error(StatusCode::FORBIDDEN, "Sign out from the Gantry Cloud page.");
+        return pages::error(StatusCode::FORBIDDEN, "Sign out from the Carrack Cloud page.");
     }
     if let Ok(Some(session)) = accounts::pending_session(&cloud, &headers).await
         && let Err(err) = accounts::end_session(&cloud, &session, &origin).await

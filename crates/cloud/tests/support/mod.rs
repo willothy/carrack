@@ -1,6 +1,6 @@
 //! A cloud on a fresh Postgres schema, fake upstream identity providers
 //! (GitHub, and OIDC providers standing in for Google and a company's IdP),
-//! and a cookie-keeping browser. Tests skip without GANTRY_TEST_POSTGRES_URL.
+//! and a cookie-keeping browser. Tests skip without CARRACK_TEST_POSTGRES_URL.
 
 #![allow(dead_code)]
 
@@ -23,8 +23,8 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64},
 };
-use gantry_cloud::{Cloud, Config, Dns, GitHub, Google, Mail, Mailer, PrimaryServer};
-use gantry_meta_tests::fixtures::{POSTGRES_URL, Schema};
+use carrack_cloud::{Cloud, Config, Dns, GitHub, Google, Mail, Mailer, PrimaryServer};
+use carrack_meta_tests::fixtures::{POSTGRES_URL, Schema};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{Client, Method, redirect::Policy};
 use rsa::{pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
@@ -65,7 +65,7 @@ pub struct Options {
     /// Who may create an account; anyone by default.
     pub signup_allowlist: Vec<String>,
     /// Where client addresses come from; the peer by default.
-    pub client_ip: gantry_core::client_ip::ClientIp,
+    pub client_ip: carrack_core::client_ip::ClientIp,
     /// Serve at `http://localhost:<port>`, so the WebAuthn relying party
     /// (`localhost`) is on and passkeys work.
     pub localhost: bool,
@@ -94,15 +94,15 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         google: options.google,
         mailer: Mailer::Memory(outbox.clone()),
         dns: Dns::Static(dns.clone()),
-        outbound: gantry_outbound::Policy::new(outbound),
-        primary_host: Some("app.gantry.test".into()),
+        outbound: carrack_outbound::Policy::new(outbound),
+        primary_host: Some("app.carrack.test".into()),
         primary_server: Some(PrimaryServer {
             api_url: primary_api.parse().unwrap(),
             registry_url: primary_api.parse().unwrap(),
             client_id: PRIMARY_CLIENT.into(),
             client_secret: PRIMARY_SECRET.into(),
         }),
-        tenant_domain: Some("gantry.test".into()),
+        tenant_domain: Some("carrack.test".into()),
         dev: true,
         client_ip: options.client_ip,
         key_rotation: chrono::TimeDelta::days(30),
@@ -144,7 +144,7 @@ impl TestCloud {
         let (verifier, challenge) = pkce();
         let redirect = "http://localhost:3000/cloud/callback";
         let url = format!(
-            "{}/oauth/authorize?response_type=code&client_id=gantry-dashboard&redirect_uri={redirect}&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256",
+            "{}/oauth/authorize?response_type=code&client_id=carrack-dashboard&redirect_uri={redirect}&scope=cloud&state=s1&code_challenge={challenge}&code_challenge_method=S256",
             self.url
         );
         let landed = browser.follow(&url, redirect).await;
@@ -157,7 +157,7 @@ impl TestCloud {
                 ("grant_type", "authorization_code"),
                 ("code", &code),
                 ("redirect_uri", redirect),
-                ("client_id", "gantry-dashboard"),
+                ("client_id", "carrack-dashboard"),
                 ("code_verifier", &verifier),
             ])
             .send()
@@ -215,7 +215,7 @@ impl Browser {
         for value in response.headers().get_all("set-cookie") {
             let pair = value.to_str().unwrap().split(';').next().unwrap();
             match pair.split_once('=') {
-                Some(("gantry_cloud", value)) => self.cookie = (!value.is_empty()).then(|| value.to_owned()),
+                Some(("carrack_cloud", value)) => self.cookie = (!value.is_empty()).then(|| value.to_owned()),
                 Some((name, "")) => _ = self.jar.remove(name),
                 Some((name, value)) => _ = self.jar.insert(name.to_owned(), value.to_owned()),
                 None => {}
@@ -225,7 +225,7 @@ impl Browser {
 
     /// The `Cookie` header this browser sends.
     fn cookies(&self) -> Option<String> {
-        let session = self.cookie.iter().map(|value| format!("gantry_cloud={value}"));
+        let session = self.cookie.iter().map(|value| format!("carrack_cloud={value}"));
         let pairs: Vec<String> =
             session.chain(self.jar.iter().map(|(name, value)| format!("{name}={value}"))).collect();
         (!pairs.is_empty()).then(|| pairs.join("; "))

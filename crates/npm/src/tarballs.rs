@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use gantry_core::{
+use carrack_core::{
     auth::Action,
     upstream::{CACHE_HEADER, CacheStatus},
 };
@@ -36,10 +36,11 @@ impl Handler<'_> {
     pub(crate) async fn cached_tarball(&self, name: &str, file: &str) -> Result<Response> {
         let package = self.package(name).await?;
         let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
-        let version = self.gantry.meta.version(&package.id, version).await?.ok_or_else(|| NpmError::not_found(file))?;
+        let version =
+            self.carrack.meta.version(&package.id, version).await?.ok_or_else(|| NpmError::not_found(file))?;
         let digest = version.digest.ok_or_else(|| NpmError::not_found(file))?;
-        self.gantry.meta.package_blob(&package.id, &digest).await?.ok_or_else(|| NpmError::not_found(file))?;
-        if let Some(url) = self.gantry.blobs.download_url(&digest).await {
+        self.carrack.meta.package_blob(&package.id, &digest).await?.ok_or_else(|| NpmError::not_found(file))?;
+        if let Some(url) = self.carrack.blobs.download_url(&digest).await {
             return Ok(Response::builder()
                 .status(StatusCode::TEMPORARY_REDIRECT)
                 .header(header::LOCATION, url.as_str())
@@ -47,7 +48,7 @@ impl Handler<'_> {
                 .body(Body::empty())
                 .expect("valid response"));
         }
-        let read = self.gantry.blobs.get(&digest, None).await?;
+        let read = self.carrack.blobs.get(&digest, None).await?;
         Ok(Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")

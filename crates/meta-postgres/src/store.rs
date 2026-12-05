@@ -1,8 +1,7 @@
 use std::{collections::HashMap, str::FromStr, time::Duration};
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord, GENESIS_HASH, chain_hash},
     auth::{SessionKey, Token},
@@ -24,6 +23,7 @@ use gantry_core::{
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use sqlx::{
     PgConnection, PgPool, Postgres, QueryBuilder,
@@ -361,6 +361,8 @@ impl PostgresMeta {
 
     async fn migrate(&self) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // The lock name is historical (from before the rename to Carrack): keep it, so an old and a new binary
+        // contend for the same lock during a deploy.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext(current_schema() || '.gantry_migrations'))")
             .execute(&mut *tx)
             .await

@@ -2,6 +2,6 @@
 //! the log is restored onto an empty disk and must reproduce the database
 //! exactly, audit chains included.
 
-use gantry_meta_tests::fixtures;
+use carrack_meta_tests::fixtures;
 
-gantry_meta_tests::suite!(fixtures::turso_bucket, after = fixtures::restore_matches);
+carrack_meta_tests::suite!(fixtures::turso_bucket, after = fixtures::restore_matches);

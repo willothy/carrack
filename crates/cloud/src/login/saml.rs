@@ -1,7 +1,7 @@
-//! Company sign-in through a SAML IdP. Gantry Cloud is the service provider,
+//! Company sign-in through a SAML IdP. Carrack Cloud is the service provider,
 //! one per company: entity id `/login/saml/{company}/metadata`, Assertion
 //! Consumer Service `/login/saml/{company}/acs`. Responses are verified by
-//! `gantry_saml` against the company's certificates and the AuthnRequest
+//! `carrack_saml` against the company's certificates and the AuthnRequest
 //! this sign-in sent; each assertion ID is accepted once, across replicas,
 //! through Postgres. As with OIDC federation, only addresses at the
 //! company's verified domains are accepted.
@@ -14,10 +14,10 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
+use carrack_core::{Error, limits::cpu_bound};
+use carrack_oidc::random_secret;
+use carrack_saml::{Certificate, Expected, ServiceProvider, authn_request, decode_response, verify_response};
 use chrono::{DateTime, Utc};
-use gantry_core::{Error, limits::cpu_bound};
-use gantry_oidc::random_secret;
-use gantry_saml::{Certificate, Expected, ServiceProvider, authn_request, decode_response, verify_response};
 use serde::Deserialize;
 use sqlx::types::Json;
 
@@ -46,7 +46,7 @@ struct Idp {
     idp_initiated: bool,
 }
 
-async fn idp(cloud: &Cloud, company: &str) -> gantry_core::Result<Option<Idp>> {
+async fn idp(cloud: &Cloud, company: &str) -> carrack_core::Result<Option<Idp>> {
     type Row = (String, String, Json<Vec<String>>, Option<String>, Option<String>, bool);
     let row: Option<Row> = sqlx::query_as(
         "SELECT idp_entity_id, sso_url, certificates, email_attribute, name_attribute, idp_initiated \
@@ -67,7 +67,7 @@ async fn idp(cloud: &Cloud, company: &str) -> gantry_core::Result<Option<Idp>> {
 }
 
 /// Whether the company signs in with SAML.
-pub async fn is_saml(cloud: &Cloud, company: &str) -> gantry_core::Result<bool> {
+pub async fn is_saml(cloud: &Cloud, company: &str) -> carrack_core::Result<bool> {
     Ok(idp(cloud, company).await?.is_some())
 }
 
@@ -86,7 +86,7 @@ pub async fn start(cloud: &Cloud, company: String, return_to: String) -> Respons
 /// `return_to` with `sso_test=ok` and the `email`, `name`, and `name_id`
 /// it maps to, or `sso_test=error` and `error_description`. Nobody is
 /// signed in. `None` when the company has no SAML IdP.
-pub async fn test_url(cloud: &Cloud, company: String, return_to: String) -> gantry_core::Result<Option<String>> {
+pub async fn test_url(cloud: &Cloud, company: String, return_to: String) -> carrack_core::Result<Option<String>> {
     Ok(authn_url(cloud, company, return_to, TEST).await?.map(|(url, _)| url))
 }
 
@@ -101,7 +101,7 @@ async fn authn_url(
     company: String,
     return_to: String,
     method: &str,
-) -> gantry_core::Result<Option<(String, Option<HeaderValue>)>> {
+) -> carrack_core::Result<Option<(String, Option<HeaderValue>)>> {
     let Some(idp) = idp(cloud, &company).await? else { return Ok(None) };
     let relay_state = random_secret();
     let request = authn_request(&saml_sp(cloud, &company), &idp.sso_url, &relay_state).map_err(Error::invalid)?;
@@ -219,7 +219,7 @@ async fn ask_to_continue(cloud: &Cloud, company: &str, verified: Verified) -> Re
         Err(err) => return failure(err),
     };
     let body = format!(
-        r#"<div class="card"><p>Your company's identity provider is signing you in to Gantry Cloud as <strong>{email}</strong>. Continue only if you started this from your identity provider and this is you.</p>
+        r#"<div class="card"><p>Your company's identity provider is signing you in to Carrack Cloud as <strong>{email}</strong>. Continue only if you started this from your identity provider and this is you.</p>
 <form method="post" action="/login/saml/{company}/confirm">
 <input type="hidden" name="token" value="{token}">
 <button class="button primary" type="submit">Continue as {email}</button>
@@ -263,8 +263,8 @@ async fn verify(
     idp: &Idp,
     request_id: Option<&str>,
     response: &str,
-) -> gantry_core::Result<Verified> {
-    let refused = |e: gantry_saml::SamlError| Error::invalid(format!("the sign-in was refused: {e}"));
+) -> carrack_core::Result<Verified> {
+    let refused = |e: carrack_saml::SamlError| Error::invalid(format!("the sign-in was refused: {e}"));
     let certificates = idp
         .certificates
         .iter()
@@ -318,7 +318,7 @@ async fn verify(
 }
 
 /// Records an assertion ID until it expires; false when it was already used.
-async fn record_assertion(cloud: &Cloud, issuer: &str, id: &str, until: DateTime<Utc>) -> gantry_core::Result<bool> {
+async fn record_assertion(cloud: &Cloud, issuer: &str, id: &str, until: DateTime<Utc>) -> carrack_core::Result<bool> {
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("DELETE FROM saml_assertions WHERE expires_at <= now()").execute(&mut *tx).await.map_err(db_err)?;
     let inserted =

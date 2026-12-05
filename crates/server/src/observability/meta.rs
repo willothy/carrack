@@ -3,8 +3,7 @@
 use std::{sync::Arc, time::Instant};
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeDelta, Utc};
-use gantry_core::{
+use carrack_core::{
     Digest, Error, Result,
     audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord},
     auth::{SessionKey, Token},
@@ -25,11 +24,12 @@ use gantry_core::{
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
 };
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 use tracing::Instrument;
 
 /// A [`MetaStore`] that records each call's latency in
-/// `gantry_meta_query_duration_seconds`, labeled by method (`op`) and
+/// `carrack_meta_query_duration_seconds`, labeled by method (`op`) and
 /// outcome, inside a `meta` span. A new `MetaStore` method needs a line in
 /// the list below.
 pub struct InstrumentedMeta {
@@ -58,7 +58,7 @@ impl InstrumentedMeta {
             _ => "ok",
         };
         metrics::histogram!(
-            "gantry_meta_query_duration_seconds",
+            "carrack_meta_query_duration_seconds",
             "backend" => self.backend, "op" => op, "outcome" => outcome
         )
         .record(started.elapsed().as_secs_f64());

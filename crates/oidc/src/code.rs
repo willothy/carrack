@@ -22,7 +22,7 @@ pub struct AuthorizationRequest<'a> {
     pub scopes: &'a [String],
     pub state: &'a str,
     pub nonce: &'a str,
-    /// The PKCE verifier; only its challenge leaves Gantry.
+    /// The PKCE verifier; only its challenge leaves Carrack.
     pub verifier: &'a str,
 }
 
@@ -105,7 +105,7 @@ impl Oidc {
             }
         }
         let response =
-            request.form(&form).send().await.map_err(|e| OidcError::provider(issuer, gantry_outbound::describe(e)))?;
+            request.form(&form).send().await.map_err(|e| OidcError::provider(issuer, carrack_outbound::describe(e)))?;
         let status = response.status();
         let body = response.bytes().await.map_err(|e| OidcError::provider(issuer, e))?;
         if !status.is_success() {

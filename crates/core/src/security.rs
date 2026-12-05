@@ -26,8 +26,8 @@ pub enum AdminRevoke {
     Last,
 }
 
-/// How people must have signed in to Gantry Cloud to act in an org. Only
-/// sessions from Gantry Cloud are held to it: a self-hosted org's own SSO
+/// How people must have signed in to Carrack Cloud to act in an org. Only
+/// sessions from Carrack Cloud are held to it: a self-hosted org's own SSO
 /// owns these decisions, and API tokens are not sign-ins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrgSecurity {
@@ -54,7 +54,7 @@ pub enum SecurityBlock {
 }
 
 impl OrgSecurity {
-    /// What keeps out a Gantry Cloud session recorded as `sign_in` under these
+    /// What keeps out a Carrack Cloud session recorded as `sign_in` under these
     /// rules. A session with no record of how it signed in passes neither
     /// rule.
     pub fn blocks(&self, sign_in: Option<&SignIn>) -> Option<SecurityBlock> {
@@ -72,7 +72,7 @@ impl OrgSecurity {
     }
 }
 
-/// The Gantry Cloud a server is linked to, asked whether the cloud sessions
+/// The Carrack Cloud a server is linked to, asked whether the cloud sessions
 /// that opened sessions here are still signed in, so signing one out at the
 /// cloud ends what it signed in to.
 #[async_trait]

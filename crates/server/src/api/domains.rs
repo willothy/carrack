@@ -1,6 +1,6 @@
 //! Auto-join domains: people whose verified email is at one of the org's
 //! domains join it with the domain's role when they sign in. In cloud mode
-//! that is any sign-in through Gantry Cloud; with per-org SSO, a sign-in
+//! that is any sign-in through Carrack Cloud; with per-org SSO, a sign-in
 //! through this org's connection (the domain's role replaces the default).
 
 use axum::{
@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, State},
     routing::get,
 };
-use gantry_core::{Error, identity::AutoJoinDomain};
+use carrack_core::{Error, identity::AutoJoinDomain};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -29,7 +29,7 @@ async fn show(
     Path(org): Path<String>,
 ) -> Result<Json<Domains>, ApiError> {
     let org = member_org(&state, &ctx, &org, true).await?;
-    Ok(Json(Domains { domains: state.gantry.meta.org_domains(&org.id).await? }))
+    Ok(Json(Domains { domains: state.carrack.meta.org_domains(&org.id).await? }))
 }
 
 /// A DNS name of at least two labels of letters, digits, and inner hyphens.
@@ -66,6 +66,6 @@ async fn put(
     }
     domains.sort_by(|a, b| a.domain.cmp(&b.domain));
     let audit = ctx.audit(Some(&org.id), "domains.update", &org.slug, json!({ "domains": domains }));
-    state.gantry.meta.put_org_domains(&org.id, &domains, &audit).await?;
+    state.carrack.meta.put_org_domains(&org.id, &domains, &audit).await?;
     Ok(Json(Domains { domains }))
 }

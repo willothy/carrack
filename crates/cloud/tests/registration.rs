@@ -5,8 +5,8 @@
 mod support;
 
 use axum::{Json, Router, extract::Query, routing::get};
-use gantry_core::encryption::Keyring;
-use gantry_oidc::{Expected, Oidc};
+use carrack_core::encryption::Keyring;
+use carrack_oidc::{Expected, Oidc};
 use hmac::{Hmac, Mac};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -55,7 +55,7 @@ async fn servers_register_with_a_challenge() {
     let (status, created) = cloud.api(Method::POST, "/v1/tenants", &token, Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["tenant"]["state"], "pending");
-    assert_eq!(created["tenant"]["dashboard_url"], "https://acme.gantry.test");
+    assert_eq!(created["tenant"]["dashboard_url"], "https://acme.carrack.test");
     let registration = created["registration_token"].as_str().unwrap().to_owned();
     let (status, _) = cloud.api(Method::POST, "/v1/tenants", &token, Some(json!({ "slug": "acme" }))).await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -84,7 +84,7 @@ async fn servers_register_with_a_challenge() {
     let (status, registered) = register(&cloud, &registration, &format!("{server}/")).await;
     assert_eq!(status, StatusCode::OK, "{registered}");
     assert_eq!(registered["issuer"], cloud.url);
-    assert_eq!(registered["dashboard_origin"], "https://acme.gantry.test");
+    assert_eq!(registered["dashboard_origin"], "https://acme.carrack.test");
     assert_eq!(registered["tenant"]["api_url"], server);
     let client_id = registered["client_id"].as_str().unwrap().to_owned();
 
@@ -193,14 +193,14 @@ async fn cloud_tokens_are_listed_and_revoked() {
             .header("access-control-request-headers", "authorization")
             .send()
     };
-    let allowed = preflight("https://app.gantry.test").await.unwrap();
-    assert_eq!(allowed.headers()["access-control-allow-origin"], "https://app.gantry.test");
+    let allowed = preflight("https://app.carrack.test").await.unwrap();
+    assert_eq!(allowed.headers()["access-control-allow-origin"], "https://app.carrack.test");
     let refused = preflight("https://evil.test").await.unwrap();
     assert!(refused.headers().get("access-control-allow-origin").is_none());
 
     // A cookie alone cannot write cross-site.
     let mut request = cloud.http.post(format!("{}/v1/tenants", cloud.url)).json(&json!({ "slug": "forged" }));
-    request = request.header("cookie", format!("gantry_cloud={}", browser.cookie.as_ref().unwrap()));
+    request = request.header("cookie", format!("carrack_cloud={}", browser.cookie.as_ref().unwrap()));
     let forged = request.header("origin", "https://evil.test").send().await.unwrap();
     assert_eq!(forged.status(), StatusCode::FORBIDDEN);
 }
@@ -217,7 +217,7 @@ async fn signing_keys_rotate_without_breaking_issued_tokens() {
     assert_ne!(jsonwebtoken::decode_header(&before).unwrap().kid, jsonwebtoken::decode_header(&after).unwrap().kid);
     let jwks: Value = cloud.http.get(format!("{}/oauth/jwks", cloud.url)).send().await.unwrap().json().await.unwrap();
     assert_eq!(jwks["keys"].as_array().unwrap().len(), 2);
-    let oidc = Oidc::new(&gantry_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
+    let oidc = Oidc::new(&carrack_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
     for token in [&before, &after] {
         let expected = Expected { audience: support::PRIMARY_CLIENT, nonce: None };
         oidc.verify(&cloud.url, token, &expected).await.unwrap();
@@ -252,7 +252,7 @@ async fn keys_rotate_reseals_signing_keys_and_company_secrets() {
     let mut browser = Browser::new();
     cloud.sign_in_by_email(&mut browser, "ada@example.test").await;
     let token = id_token(&cloud, &mut browser).await;
-    let oidc = Oidc::new(&gantry_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
+    let oidc = Oidc::new(&carrack_outbound::Policy::new(vec!["127.0.0.0/8".parse().unwrap()]));
     oidc.verify(&cloud.url, &token, &Expected { audience: support::PRIMARY_CLIENT, nonce: None }).await.unwrap();
     assert!(cloud.cloud.verify_audit().await.unwrap() > 0);
 }

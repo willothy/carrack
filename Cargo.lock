@@ -1696,13 +1696,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-cargo"
+name = "carrack-cargo"
 version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
  "futures",
- "gantry-core",
+ "carrack-core",
  "semver",
  "serde",
  "serde_json",
@@ -1711,7 +1711,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-cloud"
+name = "carrack-cloud"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1720,13 +1720,13 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
- "gantry-config",
- "gantry-core",
- "gantry-meta-tests",
- "gantry-oidc",
- "gantry-outbound",
- "gantry-saml",
- "gantry-server",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-tests",
+ "carrack-oidc",
+ "carrack-outbound",
+ "carrack-saml",
+ "carrack-server",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",
@@ -1758,7 +1758,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-config"
+name = "carrack-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1766,7 +1766,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
- "gantry-core",
+ "carrack-core",
  "hex",
  "http",
  "object_store",
@@ -1783,7 +1783,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-core"
+name = "carrack-core"
 version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
@@ -1793,7 +1793,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "gantry-outbound",
+ "carrack-outbound",
  "hex",
  "hmac 0.12.1",
  "ipnet",
@@ -1814,12 +1814,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-meta-postgres"
+name = "carrack-meta-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "gantry-core",
+ "carrack-core",
  "ipnet",
  "serde_json",
  "sqlx",
@@ -1827,15 +1827,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-meta-tests"
+name = "carrack-meta-tests"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
  "futures",
- "gantry-core",
- "gantry-meta-postgres",
- "gantry-meta-turso",
+ "carrack-core",
+ "carrack-meta-postgres",
+ "carrack-meta-turso",
  "object_store",
  "serde_json",
  "sqlx",
@@ -1845,14 +1845,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-meta-turso"
+name = "carrack-meta-turso"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
  "chrono",
  "futures",
- "gantry-core",
+ "carrack-core",
  "ipnet",
  "object_store",
  "rustls",
@@ -1865,7 +1865,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-npm"
+name = "carrack-npm"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1873,7 +1873,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "gantry-core",
+ "carrack-core",
  "hex",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -1887,7 +1887,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-oci"
+name = "carrack-oci"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1896,7 +1896,7 @@ dependencies = [
  "der",
  "ed25519-dalek",
  "futures",
- "gantry-core",
+ "carrack-core",
  "hex",
  "p256",
  "p384",
@@ -1913,12 +1913,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-oidc"
+name = "carrack-oidc"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "gantry-outbound",
+ "carrack-outbound",
  "jsonwebtoken",
  "rand 0.9.5",
  "reqwest 0.12.28",
@@ -1932,7 +1932,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-outbound"
+name = "carrack-outbound"
 version = "0.1.0"
 dependencies = [
  "hickory-resolver",
@@ -1944,13 +1944,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-saml"
+name = "carrack-saml"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "gantry-outbound",
- "gantry-saml",
+ "carrack-outbound",
+ "carrack-saml",
  "getrandom 0.4.3",
  "hex",
  "miniz_oxide",
@@ -1967,7 +1967,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gantry-server"
+name = "carrack-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1978,17 +1978,17 @@ dependencies = [
  "chrono",
  "clap",
  "futures",
- "gantry-cargo",
- "gantry-config",
- "gantry-core",
- "gantry-meta-postgres",
- "gantry-meta-tests",
- "gantry-meta-turso",
- "gantry-npm",
- "gantry-oci",
- "gantry-oidc",
- "gantry-outbound",
- "gantry-saml",
+ "carrack-cargo",
+ "carrack-config",
+ "carrack-core",
+ "carrack-meta-postgres",
+ "carrack-meta-tests",
+ "carrack-meta-turso",
+ "carrack-npm",
+ "carrack-oci",
+ "carrack-oidc",
+ "carrack-outbound",
+ "carrack-saml",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.12.1",

@@ -12,7 +12,7 @@ use chrono::{TimeDelta, Utc};
 use serde_json::json;
 
 use crate::{
-    Gantry, Result,
+    Carrack, Result,
     audit::{Actor, AuditRecord},
     auth::{MAX_SESSION_TTL, SessionKey},
     model::new_id,
@@ -44,7 +44,7 @@ impl SessionKeyPolicy {
     }
 }
 
-impl Gantry {
+impl Carrack {
     /// Loads the session keyring from the metadata store, adding the first
     /// key when none signs.
     pub async fn load_session_keys(&self) -> Result<()> {

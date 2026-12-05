@@ -1,5 +1,5 @@
 use axum::{Json, extract::Query};
-use gantry_core::{auth::Action, search::PackageCursor};
+use carrack_core::{auth::Action, search::PackageCursor};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ pub async fn search(access: Access, Query(query): Query<SearchQuery>) -> Result<
     access.authorize(None, Action::Read)?;
     let needle = query.q.unwrap_or_default().trim().to_owned();
     let limit = query.per_page.unwrap_or(10).clamp(1, 100);
-    let meta = &access.gantry.meta;
+    let meta = &access.carrack.meta;
     let registries = [access.registry.id.clone()];
     let (mut total, mut found, mut after) = (0, Vec::new(), None::<PackageCursor>);
     loop {

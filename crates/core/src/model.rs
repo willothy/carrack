@@ -17,7 +17,7 @@ pub fn new_id() -> String {
 /// Org slugs the dashboard uses as its own top-level paths (`/orgs`,
 /// `/sign-in`, ...), so no org can take them.
 pub const RESERVED_ORG_SLUGS: &[&str] =
-    &["admin", "api", "auth", "cloud", "gantry", "new", "orgs", "self-host", "settings", "sign-in", "sso", "www"];
+    &["admin", "api", "auth", "cloud", "carrack", "new", "orgs", "self-host", "settings", "sign-in", "sso", "www"];
 
 /// Slugs name orgs and registries in URLs: lowercase alphanumerics and inner
 /// dashes. Orgs may not take a reserved slug.
@@ -134,7 +134,7 @@ pub struct Registry {
 pub struct Upstream {
     pub url: String,
     pub username: Option<String>,
-    /// The password or token, sealed with `GANTRY_ENCRYPTION_KEY` and bound
+    /// The password or token, sealed with `CARRACK_ENCRYPTION_KEY` and bound
     /// to the registry id. Responses only say whether one is set.
     #[serde(rename = "has_password", serialize_with = "is_set")]
     pub password: Option<Vec<u8>>,
@@ -316,9 +316,20 @@ mod tests {
 
     #[test]
     fn orgs_cannot_take_reserved_slugs() {
-        for slug in
-            ["orgs", "self-host", "sign-in", "sso", "cloud", "api", "auth", "admin", "settings", "new", "www", "gantry"]
-        {
+        for slug in [
+            "orgs",
+            "self-host",
+            "sign-in",
+            "sso",
+            "cloud",
+            "api",
+            "auth",
+            "admin",
+            "settings",
+            "new",
+            "www",
+            "carrack",
+        ] {
             assert!(validate_slug("org", slug).is_err(), "{slug}");
             assert!(validate_slug("registry", slug).is_ok(), "{slug} is only reserved for orgs");
         }

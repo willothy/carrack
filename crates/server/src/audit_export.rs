@@ -10,22 +10,22 @@
 //! or reordered; a crash between delivering and moving the cursor sends a
 //! batch to the HTTP endpoint again, and finds the bucket object it already
 //! wrote. Records keep `hash` and `prev_hash`, so a SIEM (or
-//! `gantry audit verify-export`) can verify each chain.
+//! `carrack audit verify-export`) can verify each chain.
 //!
 //! One replica exports at a time, under the `audit-export` lease.
 
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
-use chrono::{NaiveDate, TimeDelta, Utc};
-use futures::TryStreamExt;
-use gantry_config::Secret;
-use gantry_core::{
-    Gantry,
+use carrack_config::Secret;
+use carrack_core::{
+    Carrack,
     audit::{AuditEvent, AuditExportCursor, AuditQuery, GENESIS_HASH, verify_events},
     blob::Bucket,
     model::new_id,
 };
+use chrono::{NaiveDate, TimeDelta, Utc};
+use futures::TryStreamExt;
 use object_store::{ObjectStoreExt, PutMode, PutPayload};
 use serde::Serialize;
 use serde_json::json;
@@ -94,7 +94,7 @@ impl Sink {
 }
 
 pub struct Exporter {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     sinks: Vec<Sink>,
     holder: String,
 }
@@ -113,8 +113,8 @@ fn jsonl(events: &[AuditEvent]) -> String {
 }
 
 impl Exporter {
-    pub fn new(gantry: Arc<Gantry>, sinks: Vec<Sink>) -> Self {
-        Self { gantry, sinks, holder: new_id() }
+    pub fn new(carrack: Arc<Carrack>, sinks: Vec<Sink>) -> Self {
+        Self { carrack, sinks, holder: new_id() }
     }
 
     /// Exports every `interval` while holding the lease, until `draining` is
@@ -123,7 +123,7 @@ impl Exporter {
     /// releasing it holds exports up for at most its 30 seconds.
     pub async fn run(self, interval: Duration, draining: Draining) {
         while !draining.is_draining() {
-            match self.gantry.meta.acquire_lease(LEASE, &self.holder, TimeDelta::seconds(30)).await {
+            match self.carrack.meta.acquire_lease(LEASE, &self.holder, TimeDelta::seconds(30)).await {
                 Ok(true) => {
                     if let Err(err) = self.export().await {
                         tracing::warn!(error = %err, "exporting the audit log");
@@ -134,7 +134,7 @@ impl Exporter {
             }
             tokio::time::sleep(interval).await;
         }
-        if let Err(err) = self.gantry.meta.release_lease(LEASE, &self.holder).await {
+        if let Err(err) = self.carrack.meta.release_lease(LEASE, &self.holder).await {
             tracing::warn!(error = %err, "releasing the audit export lease");
         }
     }
@@ -144,12 +144,12 @@ impl Exporter {
     /// others go on.
     pub async fn export(&self) -> anyhow::Result<usize> {
         let mut chains = vec![String::new()];
-        chains.extend(self.gantry.meta.list_orgs().await?.into_iter().map(|org| org.id));
+        chains.extend(self.carrack.meta.list_orgs().await?.into_iter().map(|org| org.id));
         let mut exported = 0;
         let mut failed = None;
         for sink in &self.sinks {
             let cursors: BTreeMap<String, AuditExportCursor> = self
-                .gantry
+                .carrack
                 .meta
                 .audit_export_cursors(&sink.name())
                 .await?
@@ -185,7 +185,7 @@ impl Exporter {
         let mut exported = 0;
         loop {
             let events = self
-                .gantry
+                .carrack
                 .meta
                 .list_audit(&AuditQuery {
                     org_id: (!chain.is_empty()).then(|| chain.to_owned()),
@@ -218,11 +218,11 @@ impl Exporter {
             let (seq, hash, count) = delivered;
             let next =
                 AuditExportCursor { sink: sink.name(), chain: chain.to_owned(), seq, hash, updated_at: Utc::now() };
-            if !self.gantry.meta.advance_audit_export_cursor(cursor.as_ref().map(|c| c.seq), &next).await? {
+            if !self.carrack.meta.advance_audit_export_cursor(cursor.as_ref().map(|c| c.seq), &next).await? {
                 bail!("another exporter moved the {} cursor of chain {}", sink.name(), chain_key(chain));
             }
             exported += count;
-            metrics::counter!("gantry_audit_exported_events_total", "sink" => sink.kind()).increment(count as u64);
+            metrics::counter!("carrack_audit_exported_events_total", "sink" => sink.kind()).increment(count as u64);
             cursor = Some(next);
         }
     }
@@ -306,8 +306,8 @@ async fn send(sink: &HttpSink, events: &[AuditEvent]) -> anyhow::Result<()> {
                 .map(|e| {
                     json!({
                         "time": e.at.timestamp_millis() as f64 / 1000.0,
-                        "source": "gantry",
-                        "sourcetype": "gantry:audit",
+                        "source": "carrack",
+                        "sourcetype": "carrack:audit",
                         "event": e,
                     })
                     .to_string()
@@ -325,8 +325,8 @@ async fn send(sink: &HttpSink, events: &[AuditEvent]) -> anyhow::Result<()> {
                 .iter()
                 .map(|e| {
                     let mut log = json!(e);
-                    log["ddsource"] = json!("gantry");
-                    log["service"] = json!("gantry");
+                    log["ddsource"] = json!("carrack");
+                    log["service"] = json!("carrack");
                     log["message"] = json!(format!("{} {}", e.action, e.target));
                     log
                 })
@@ -347,7 +347,7 @@ async fn send(sink: &HttpSink, events: &[AuditEvent]) -> anyhow::Result<()> {
         Err(_) => "error",
     };
     metrics::histogram!(
-        "gantry_audit_export_request_duration_seconds",
+        "carrack_audit_export_request_duration_seconds",
         "format" => match sink.format {
             ExportFormat::Jsonl => "jsonl",
             ExportFormat::Splunk => "splunk",

@@ -1,11 +1,11 @@
-use chrono::Utc;
-use gantry_core::{
+use carrack_core::{
     Digest,
     audit::{Actor, AuditEvent, AuditQuery, AuditRecord},
     identity::{User, UserIdentity},
     meta::MetaStore,
     model::{Org, Publish, RefKind, Registry, RegistryFormat, VersionRef, Visibility, new_id},
 };
+use chrono::Utc;
 use serde_json::json;
 
 pub fn audit(org_id: Option<&str>, action: &str) -> AuditRecord {

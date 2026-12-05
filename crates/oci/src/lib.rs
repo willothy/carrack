@@ -1,10 +1,10 @@
-//! OCI Distribution v1.1 on Gantry's package model.
+//! OCI Distribution v1.1 on Carrack's package model.
 //!
 //! A repository `<org>/<registry>/<name>` maps to package `<name>` in an
 //! OCI registry; each manifest is a version keyed by its digest, tags are
 //! tags, and layers are blobs linked to the package. Pushes authenticate
 //! through the standard bearer-token handshake at `/v2/token` or with Basic
-//! credentials carrying a Gantry token.
+//! credentials carrying a Carrack token.
 
 mod auth;
 mod blobs;
@@ -27,8 +27,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get},
 };
-use gantry_core::{
-    Ctx, Gantry,
+use carrack_core::{
+    Carrack, Ctx,
     audit::AuditRecord,
     auth::Action,
     format::{Format, MatchedRoute},
@@ -63,44 +63,44 @@ impl Format for Oci {
         RegistryFormat::Oci
     }
 
-    fn router(&self, gantry: Arc<Gantry>) -> Router {
+    fn router(&self, carrack: Arc<Carrack>) -> Router {
         Router::new()
             .route("/v2/token", get(auth::token))
             .route("/v2/", any(auth::base))
             .route("/v2", any(auth::base))
             .route("/v2/{*path}", any(dispatch))
-            .with_state(OciState { gantry, signatures: self.signatures.clone() })
+            .with_state(OciState { carrack, signatures: self.signatures.clone() })
     }
 }
 
 #[derive(Clone)]
 struct OciState {
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     signatures: Arc<Signatures>,
 }
 
-impl FromRef<OciState> for Arc<Gantry> {
+impl FromRef<OciState> for Arc<Carrack> {
     fn from_ref(state: &OciState) -> Self {
-        state.gantry.clone()
+        state.carrack.clone()
     }
 }
 
 /// Adds the headers every `/v2` response carries, and the auth challenge on 401s.
-fn finish(gantry: &Gantry, scope: Option<&str>, result: Result<Response>) -> Response {
+fn finish(carrack: &Carrack, scope: Option<&str>, result: Result<Response>) -> Response {
     let mut response = result.unwrap_or_else(IntoResponse::into_response);
     response.headers_mut().insert("docker-distribution-api-version", HeaderValue::from_static("registry/2.0"));
     if response.status() == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(header::WWW_AUTHENTICATE, auth::challenge(gantry, scope));
+        response.headers_mut().insert(header::WWW_AUTHENTICATE, auth::challenge(carrack, scope));
     }
     response
 }
 
-async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, request: Request) -> Response {
+async fn dispatch(State(OciState { carrack, signatures }): State<OciState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path().strip_prefix("/v2/").unwrap_or_default();
     let route = match names::route(path) {
         Ok(route) => route,
-        Err(err) => return finish(&gantry, None, Err(err)),
+        Err(err) => return finish(&carrack, None, Err(err)),
     };
     let query: HashMap<String, String> =
         parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default();
@@ -108,13 +108,13 @@ async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, reque
     let pushing = !matches!(parts.method, Method::GET | Method::HEAD);
     let scope = format!("repository:{}:{}", route.name(), if pushing { "pull,push" } else { "pull" });
     let result = async {
-        let ctx = gantry.context(&parts.headers, &parts.extensions).await?;
+        let ctx = carrack.context(&parts.headers, &parts.extensions).await?;
         let action = match (&parts.method, &route) {
             (&Method::GET | &Method::HEAD, _) => Action::Read,
             (&Method::DELETE, Route::Manifest(..) | Route::Blob(..)) => Action::Delete,
             _ => Action::Write,
         };
-        let repo = auth::authorize(&gantry, &ctx, route.name(), action).await?;
+        let repo = auth::authorize(&carrack, &ctx, route.name(), action).await?;
         if let Some(upstream) = repo.registry.upstream.as_ref().filter(|_| action != Action::Read) {
             return Err(OciError::new(
                 StatusCode::FORBIDDEN,
@@ -127,12 +127,12 @@ async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, reque
         }
         let _slot = match (&parts.method, &route) {
             (&Method::POST, Route::StartUpload(_)) | (&Method::PATCH | &Method::PUT, Route::Upload(..)) => {
-                Some(gantry.uploads.try_acquire(RegistryFormat::Oci).ok_or_else(OciError::uploads_busy)?)
+                Some(carrack.uploads.try_acquire(RegistryFormat::Oci).ok_or_else(OciError::uploads_busy)?)
             }
             _ => None,
         };
         let h = Handler {
-            gantry: &gantry,
+            carrack: &carrack,
             signatures: &signatures,
             ctx: &ctx,
             repo: &repo,
@@ -158,7 +158,7 @@ async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, reque
         }
     }
     .await;
-    let mut response = finish(&gantry, Some(&scope), result);
+    let mut response = finish(&carrack, Some(&scope), result);
     response.extensions_mut().insert(MatchedRoute(template));
     response
 }
@@ -166,7 +166,7 @@ async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, reque
 /// An authorized request against one repository. Each route module adds its
 /// handlers to this type.
 struct Handler<'a> {
-    gantry: &'a Arc<Gantry>,
+    carrack: &'a Arc<Carrack>,
     signatures: &'a Signatures,
     ctx: &'a Ctx,
     repo: &'a Repo<'a>,
@@ -185,6 +185,6 @@ impl Handler<'_> {
     }
 
     async fn package(&self) -> Result<Option<Package>> {
-        Ok(self.gantry.meta.package(&self.repo.registry.id, self.repo.name.package).await?)
+        Ok(self.carrack.meta.package(&self.repo.registry.id, self.repo.name.package).await?)
     }
 }

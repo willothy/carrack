@@ -22,12 +22,12 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     audit::{ActorKind, AuditQuery},
     blob::{BlobStore, Bucket},
     outbound::Policy,
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode};
@@ -148,29 +148,29 @@ struct Server {
     base: String,
     admin: String,
     http: Client,
-    gantry: Arc<Gantry>,
+    carrack: Arc<Carrack>,
     _meta: Box<dyn std::any::Any + Send + Sync>,
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
     let key = B64.encode([9u8; 32]).parse().unwrap();
-    let gantry = Arc::new(
-        Gantry::new(meta, blobs, config)
+    let carrack = Arc::new(
+        Carrack::new(meta, blobs, config)
             .await
             .unwrap()
             .with_outbound(Policy::new(vec!["127.0.0.1/32".parse().unwrap()]))
             .with_encryption_key(key),
     );
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack.clone()).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let server = Server { base, admin, http: Client::new(), gantry, _meta: guard };
+    let server = Server { base, admin, http: Client::new(), carrack, _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
     server
 }
@@ -216,11 +216,11 @@ impl Server {
     /// has joined that fetch, so none can arrive after it finished. Returns
     /// each status and body. The timeout only turns a hang into a failure.
     async fn shared_fetch(&self, fake: &Fake, path: &str, token: &str, count: usize) -> Vec<(StatusCode, Bytes)> {
-        let joined = self.gantry.upstream.joined() + count as u64 - 1;
+        let joined = self.carrack.upstream.joined() + count as u64 - 1;
         fake.hold(true);
         let release = async {
             let all_joined = async {
-                while self.gantry.upstream.joined() < joined {
+                while self.carrack.upstream.joined() < joined {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             };
@@ -242,9 +242,9 @@ impl Server {
 
     /// Audit actions recorded by the system (the cache) in the org.
     async fn cached_versions(&self) -> Vec<String> {
-        let org = self.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+        let org = self.carrack.meta.org_by_slug("acme").await.unwrap().unwrap();
         let query = AuditQuery { org_id: Some(org.id), limit: 1000, ..Default::default() };
-        let events = self.gantry.meta.list_audit(&query).await.unwrap();
+        let events = self.carrack.meta.list_audit(&query).await.unwrap();
         events
             .into_iter()
             .filter(|e| e.action == "version.cache")
@@ -255,7 +255,7 @@ impl Server {
 }
 
 fn cache_status(response: &reqwest::Response) -> &str {
-    response.headers().get("x-gantry-cache").and_then(|v| v.to_str().ok()).unwrap_or("")
+    response.headers().get("x-carrack-cache").and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
@@ -287,7 +287,7 @@ fn image(fake: &Fake, repository: &str, layer: &[u8], arch: &str) -> (Bytes, Byt
 
 #[tokio::test]
 async fn oci_pull_through() {
-    let password = gantry_core::model::new_id();
+    let password = carrack_core::model::new_id();
     let fake = Fake::start(Some(("robot", &password))).await;
     let server = start().await;
     let upstream = json!({ "url": fake.base, "username": "robot", "password": password, "ttl": "1h" });
@@ -420,7 +420,7 @@ async fn npm_pull_through() {
     fake.put("/@types%2fnode", "application/json", scoped.to_string());
     let abbreviated = [("accept", "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8")];
 
-    // Packuments: fetched once within the TTL, tarballs rewritten to Gantry.
+    // Packuments: fetched once within the TTL, tarballs rewritten to Carrack.
     let response = server.get("/npm/acme/npmjs/left-pad", &token, &abbreviated).await;
     assert_eq!((response.status(), cache_status(&response)), (StatusCode::OK, "miss"));
     let body: Value = response.json().await.unwrap();
@@ -576,12 +576,12 @@ async fn cargo_pull_through() {
 /// it before it verifies, even when the upstream's body ends in an empty chunk.
 #[tokio::test]
 async fn unverified_content_never_arrives_whole() {
-    use futures::StreamExt;
-    use gantry_core::{
+    use carrack_core::{
         Error,
         digest::Algorithm,
         upstream::{Fetched, Source, fetch_blob},
     };
+    use futures::StreamExt;
 
     let server = start().await;
     for (key, verifies) in [("good", true), ("bad", false)] {
@@ -590,12 +590,12 @@ async fn unverified_content_never_arrives_whole() {
             let body = futures::stream::iter(chunks.map(Ok::<_, Error>)).boxed();
             Ok(Source { size: Some(10), body })
         };
-        let check = move |_: &gantry_core::Digest, _: u64| match verifies {
+        let check = move |_: &carrack_core::Digest, _: u64| match verifies {
             true => Ok(()),
             false => Err(Error::upstream("does not verify")),
         };
         let fetched =
-            fetch_blob(&server.gantry, key.to_owned(), Algorithm::Sha256, open, check, |_, _| async { Ok(()) }).await;
+            fetch_blob(&server.carrack, key.to_owned(), Algorithm::Sha256, open, check, |_, _| async { Ok(()) }).await;
         let Ok(Fetched::Streaming { body, .. }) = fetched else { panic!("{key}: the first request streams") };
         let received: Vec<Result<Bytes, Error>> = body.collect().await;
         let bytes: Vec<u8> = received.iter().filter_map(|c| c.as_ref().ok()).flat_map(|c| c.to_vec()).collect();

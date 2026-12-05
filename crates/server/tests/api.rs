@@ -3,10 +3,10 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use gantry_core::{
-    Gantry,
+use carrack_core::{
+    Carrack,
     blob::{BlobStore, Bucket},
-    service::GantryConfig,
+    service::CarrackConfig,
 };
 use object_store::memory::InMemory;
 use reqwest::{Client, Method, StatusCode, header};
@@ -30,15 +30,15 @@ fn digest(data: &[u8]) -> String {
 }
 
 async fn start() -> Server {
-    let (guard, meta) = gantry_meta_tests::fixtures::from_env().await;
+    let (guard, meta) = carrack_meta_tests::fixtures::from_env().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let config = GantryConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
+    let config = CarrackConfig { public_url: base.parse().unwrap(), trust_proxy_headers: false };
     let blobs = BlobStore::new(Bucket::new(Arc::new(InMemory::new()), ""));
-    let gantry = Arc::new(Gantry::new(meta, blobs, config).await.unwrap());
-    let admin = gantry_core::auth::generate_token().2;
-    gantry.ensure_bootstrap_token(&admin).await.unwrap();
-    let app = gantry_server::app(gantry).into_make_service_with_connect_info::<SocketAddr>();
+    let carrack = Arc::new(Carrack::new(meta, blobs, config).await.unwrap());
+    let admin = carrack_core::auth::generate_token().2;
+    carrack.ensure_bootstrap_token(&admin).await.unwrap();
+    let app = carrack_server::app(carrack).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let server = Server { base, admin, http: Client::new(), _meta: guard };
     server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
@@ -312,7 +312,7 @@ async fn audit_filters() {
 #[tokio::test]
 async fn reserved_org_slugs_are_refused() {
     let server = start().await;
-    for slug in ["orgs", "self-host", "sign-in", "sso", "cloud", "gantry"] {
+    for slug in ["orgs", "self-host", "sign-in", "sso", "cloud", "carrack"] {
         let (status, body) =
             server.request(Method::POST, "/api/v1/orgs", &server.admin, Some(json!({ "slug": slug }))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{slug}: {body}");
@@ -320,7 +320,7 @@ async fn reserved_org_slugs_are_refused() {
     }
 }
 
-/// Sign-in rules are for Gantry Cloud sign-ins: a self-hosted server shows
+/// Sign-in rules are for Carrack Cloud sign-ins: a self-hosted server shows
 /// none and refuses to save them, since the org's identity provider owns them.
 #[tokio::test]
 async fn self_hosted_orgs_have_no_sign_in_rules() {

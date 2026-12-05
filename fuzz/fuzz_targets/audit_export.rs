@@ -1,4 +1,4 @@
-//! `gantry audit verify-export`: exported audit objects (`<chain>/<date>/<first>-<last>.jsonl`) read from a
+//! `carrack audit verify-export`: exported audit objects (`<chain>/<date>/<first>-<last>.jsonl`) read from a
 //! directory someone copied out of a bucket, each object's name, date, sequence range, and every hash in it.
 //!
 //! Input: one mode byte. Mode 0: the rest is objects separated by `0xff`, each its relative path, a newline, and
@@ -8,7 +8,7 @@
 #![no_main]
 
 use chrono::{DateTime, Duration, Utc};
-use gantry_core::audit::{Actor, AuditEvent, AuditRecord, GENESIS_HASH, chain_hash};
+use carrack_core::audit::{Actor, AuditEvent, AuditRecord, GENESIS_HASH, chain_hash};
 use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
-    let _ = gantry_server::audit_export::verify_export(dir.path());
+    let _ = carrack_server::audit_export::verify_export(dir.path());
 });
 
 fn raw(data: &[u8]) -> Vec<(String, Vec<u8>)> {
