@@ -59,13 +59,14 @@ impl Handler<'_> {
     /// npm deletes the tarball after removing its version from the document,
     /// so this usually finds nothing left to do. Deleting a tarball whose
     /// version still exists unpublishes that version.
-    pub(crate) async fn delete_tarball(&self, name: &str, file: &str) -> Result<Response> {
+    pub(crate) async fn delete_tarball(&self, name: &str, file: &str, rev: Option<&str>) -> Result<Response> {
         self.require(name, Action::Delete)?;
-        let package = self.package(name).await?;
         let version = names::version_from_file(name, file).ok_or_else(|| NpmError::not_found(file))?;
-        if let Some(version) = self.gantry.meta.version(&package.id, version).await? {
-            self.unpublish_version(name, &package, &version).await?;
-        }
+        self.edit(name, rev, async |current| match current.versions.iter().find(|v| v.version == version) {
+            Some(found) => self.unpublish_version(name, &current.package, found).await,
+            None => Ok(()),
+        })
+        .await?;
         Ok(Json(json!({ "ok": true })).into_response())
     }
 }

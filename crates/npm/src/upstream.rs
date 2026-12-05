@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use axum::{
     body::Body,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use gantry_core::{
     Error,
     audit::{Actor, AuditRecord},
+    auth::Action,
     digest::Algorithm,
     model::{BlobLink, Publish, RefKind, VersionRef},
     outbound,
@@ -93,6 +95,86 @@ impl Handler<'_> {
         let body = Body::from(serde_json::to_vec(&packument).map_err(|err| Error::internal(err.to_string()))?);
         let response = ([(header::CONTENT_TYPE, content_type)], body).into_response();
         Ok(with_status(response, document.status))
+    }
+
+    /// One version of the upstream's packument, by number or dist-tag, with
+    /// its tarball pointing at Gantry.
+    pub(crate) async fn proxy_version(&self, name: &str, spec: &str) -> Result<Response> {
+        let document = match self.upstream_packument(name, false).await {
+            Ok(Some(document)) => document,
+            Ok(None) => return Err(NpmError::not_found(name)),
+            Err(Error::Upstream(message)) => {
+                tracing::warn!(package = name, error = %message, "upstream unavailable; serving the cached versions");
+                return self.get_version(name, spec).await.map(|response| with_status(response, CacheStatus::Stale));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let packument: Value = serde_json::from_slice(&document.body)
+            .map_err(|err| Error::upstream(format!("the packument of {name} is not JSON: {err}")))?;
+        let version =
+            packument.get("dist-tags").and_then(|tags| tags.get(spec)).and_then(Value::as_str).unwrap_or(spec);
+        let mut manifest = packument
+            .get("versions")
+            .and_then(|versions| versions.get(version))
+            .cloned()
+            .ok_or_else(|| NpmError::not_found(format!("{name}@{spec}")))?;
+        if let Some(dist) = manifest.get_mut("dist").and_then(Value::as_object_mut) {
+            dist.insert("tarball".into(), json!(self.tarball_url(name, version)));
+        }
+        Ok(with_status(axum::Json(manifest).into_response(), document.status))
+    }
+
+    /// Sends a request the upstream answers itself (search, audits), with
+    /// the upstream's credentials. `path` is relative to the upstream's URL.
+    fn ask_upstream(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        let url = format!("{}/{path}", self.upstream_url()?.as_str().trim_end_matches('/'));
+        let request = self.gantry.upstream.http.request(method, &url).map_err(Error::upstream)?;
+        Ok(match self.gantry.upstream.credentials(self.registry)? {
+            Some(credentials) => authorize(request, &credentials),
+            None => request,
+        })
+    }
+
+    /// `npm search` against the upstream, dropping results the caller's
+    /// grants do not let it read.
+    pub(crate) async fn proxy_search(&self) -> Result<Response> {
+        let query = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(self.query.iter()).finish();
+        let request = self.ask_upstream(Method::GET, &format!("-/v1/search?{query}"))?;
+        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        if !response.status().is_success() {
+            return Err(Error::upstream(format!("the upstream answered the search with {}", response.status())).into());
+        }
+        let mut results: Value = response.json().await.map_err(|err| {
+            Error::upstream(format!("the upstream's search results are not JSON: {}", outbound::describe(err)))
+        })?;
+        if let Some(objects) = results.get_mut("objects").and_then(Value::as_array_mut) {
+            objects.retain(|object| {
+                object["package"]["name"]
+                    .as_str()
+                    .is_some_and(|name| self.ctx.principal.can(self.registry, Some(name), Action::Read))
+            });
+        }
+        Ok(axum::Json(results).into_response())
+    }
+
+    /// Passes an audit request (gzipped, as npm sends it) to the upstream and
+    /// returns its answer as it came.
+    pub(crate) async fn proxy_audit(&self, path: &str, body: Bytes) -> Result<Response> {
+        let mut request = self.ask_upstream(Method::POST, path)?.body(body);
+        for name in [header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+            if let Some(value) = self.headers.get(&name) {
+                request = request.header(name, value.clone());
+            }
+        }
+        let response = request.send().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let mut answer = Response::builder().status(response.status());
+        for name in [header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+            if let Some(value) = response.headers().get(&name) {
+                answer = answer.header(name, value.clone());
+            }
+        }
+        let body = response.bytes().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        Ok(answer.body(Body::from(body)).expect("valid response"))
     }
 
     pub(crate) async fn proxy_dist_tags(&self, name: &str) -> Result<Response> {
