@@ -40,7 +40,7 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
-import { forgetCloudToken } from '@/lib/cloud'
+import { revokeCloudToken } from '@/lib/cloud'
 import { useOrg, useTarget } from '@/lib/context'
 import { credentialFor, removeCredential, useCredentials } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
@@ -234,7 +234,7 @@ function AccountMenu({ onSignOut }: { onSignOut: () => Promise<void> }) {
               onClick={async () => {
                 await onSignOut()
                 removeCredential(apiUrl, credential.token)
-                if (cloud) forgetCloudToken(cloud.url)
+                if (cloud) await revokeCloudToken(cloud.url)
                 navigate({ to: '/sign-in', search: mode === 'self-hosted' ? { org: org.slug } : {} })
               }}
             >

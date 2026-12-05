@@ -105,6 +105,13 @@ export function saveCloudToken(cloudUrl: string, token: CloudToken) {
   for (const listener of listeners) listener()
 }
 
+/** Sign-out: revokes the token at the cloud (`POST /oauth/revoke` always answers 200) and forgets it here. */
+export async function revokeCloudToken(cloudUrl: string) {
+  const token = cloudToken(cloudUrl)
+  forgetCloudToken(cloudUrl)
+  if (token) await call(cloudUrl, 'POST', '/oauth/revoke', { form: new URLSearchParams({ token: token.token }) }).catch(() => {})
+}
+
 export function forgetCloudToken(cloudUrl: string) {
   memory.set(cloudUrl, null)
   sessionStorage.removeItem(storageKey(cloudUrl))

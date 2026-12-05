@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import type { CloudTenant } from '@/lib/cloud'
 import { useCloud, useTarget } from '@/lib/context'
-import { slugify, slugPattern } from '@/lib/format'
+import { slugify, tenantSlugPattern } from '@/lib/format'
 
 export const Route = createFileRoute('/self-host/')({
   component: SelfHostPage,
@@ -84,7 +84,7 @@ function CreateServer() {
   const [slug, setSlug] = useState('')
   const [slugEdited, setSlugEdited] = useState(false)
   const effectiveSlug = slugEdited ? slug : slugify(name)
-  const slugValid = slugPattern.test(effectiveSlug)
+  const slugValid = tenantSlugPattern.test(effectiveSlug)
 
   const create = useMutation({
     mutationFn: () => client.createTenant({ slug: effectiveSlug, display_name: name.trim() }),
@@ -146,7 +146,7 @@ function CreateServer() {
               {cloud?.tenantDomain && <span className="border-l bg-muted/60 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">.{cloud.tenantDomain}</span>}
             </div>
             <FieldDescription>
-              {effectiveSlug && !slugValid ? 'Use lowercase letters, digits, and dashes, starting and ending with a letter or digit.' : 'Where your team opens this server’s dashboard.'}
+              {effectiveSlug && !slugValid ? 'Use 3 to 40 lowercase letters, digits, and dashes, starting and ending with a letter or digit.' : 'Where your team opens this server’s dashboard.'}
             </FieldDescription>
           </Field>
           <InlineError error={create.error} />

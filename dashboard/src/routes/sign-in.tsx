@@ -67,6 +67,14 @@ function CloudMethods({ org }: { org: string | null }) {
   const [token, setToken] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>(null)
+  // A linked server registers with the cloud in the background after it starts; until then it cannot sign anyone in.
+  const ready = useQuery({
+    queryKey: ['cloud-sign-in', apiUrl],
+    queryFn: () => createClient(apiUrl).cloudSignInEnabled(),
+    retry: false,
+    refetchInterval: (query) => (query.state.data?.enabled === false ? 3000 : false),
+  })
+  const connecting = ready.data?.enabled === false
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -85,9 +93,15 @@ function CloudMethods({ org }: { org: string | null }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {connecting && (
+        <p role="status" className="flex items-start gap-2 rounded-lg border bg-muted/50 px-3 py-2 text-sm text-muted-foreground">
+          <Spinner className="mt-0.5 shrink-0" />
+          This server is still connecting to Gantry Cloud. Sign-in opens as soon as it has registered.
+        </p>
+      )}
       <Button
         size="lg"
-        disabled={redirecting}
+        disabled={redirecting || connecting || ready.isPending}
         onClick={async () => {
           setRedirecting(true)
           window.location.assign(await beginSignIn(apiUrl, org))

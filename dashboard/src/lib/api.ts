@@ -375,6 +375,8 @@ export function createClient(apiUrl: string, options: Options = {}) {
 
     /** `provider` is `gantry-cloud` on a cloud-mode server, where every org signs in through Gantry Cloud. */
     ssoEnabled: (o: string) => call<{ enabled: boolean; provider?: string }>('GET', `/auth/${seg(o)}/sso`),
+    /** On a cloud-mode server, false until the server has registered with Gantry Cloud. */
+    cloudSignInEnabled: () => call<{ enabled: boolean; provider?: string }>('GET', '/auth/sso'),
     exchangeCode: (body: { code: string; code_verifier: string }) =>
       call<{ token: string; expires_at: string; user: User }>('POST', '/auth/token', body),
     logout: () => call<void>('POST', '/auth/logout'),

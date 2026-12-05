@@ -15,7 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { createClient } from '@/lib/api'
-import { forgetCloudToken } from '@/lib/cloud'
+import { revokeCloudToken } from '@/lib/cloud'
 import { useTarget } from '@/lib/context'
 import { credentials, removeCredential } from '@/lib/session'
 import { setTheme, type ThemePreference, useTheme } from '@/lib/theme'
@@ -118,7 +118,7 @@ export function useSignOut() {
       if (credential.kind === 'user') await createClient(target.apiUrl, { token: credential.token }).logout().catch(() => {})
       removeCredential(target.apiUrl, credential.token)
     }
-    if (target.cloud) forgetCloudToken(target.cloud.url)
+    if (target.cloud) await revokeCloudToken(target.cloud.url)
     queryClient.clear()
     await navigate({ to: '/sign-in', search: {} })
   }
