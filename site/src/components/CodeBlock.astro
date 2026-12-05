@@ -1,0 +1,41 @@
+---
+import { Code } from 'astro:components'
+import Icon from './Icon.astro'
+
+interface Props {
+  code: string
+  lang: 'sh' | 'toml' | 'ini'
+  title: string
+  prompt?: boolean
+  class?: string
+}
+const { code, lang, title, prompt = false, class: className } = Astro.props
+---
+
+<figure class:list={['code overflow-hidden rounded-xl bg-card text-card-foreground ring-1 ring-foreground/10', prompt && 'prompt', className]}>
+  <figcaption class="flex h-9 items-center justify-between border-b px-3 pr-1.5 text-xs text-muted-foreground">
+    <span class="font-mono">{title}</span>
+    <button
+      type="button"
+      class="copy relative grid size-7 place-items-center rounded-md text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-muted hover:text-foreground active:scale-[0.94]"
+      data-code={code}
+      aria-label={`Copy ${title}`}
+    >
+      <span class="copy-icon copy-icon-idle col-start-1 row-start-1"><Icon name="Copy" class="size-3.5" /></span>
+      <span class="copy-icon copy-icon-done col-start-1 row-start-1 text-success"><Icon name="Check" class="size-3.5" /></span>
+    </button>
+  </figcaption>
+  <Code code={code} lang={lang} themes={{ light: 'github-light-default', dark: 'github-dark-default' }} defaultColor={false} />
+</figure>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>('button.copy')) {
+    let timer: number | undefined
+    button.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(button.dataset.code ?? '')
+      button.dataset.copied = ''
+      clearTimeout(timer)
+      timer = window.setTimeout(() => delete button.dataset.copied, 1600)
+    })
+  }
+</script>

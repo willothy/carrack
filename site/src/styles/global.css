@@ -1,0 +1,123 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+@import './theme.css';
+
+@theme {
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scroll-padding-top: 5rem;
+    @apply font-sans;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  ::selection {
+    background: var(--primary-soft);
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+}
+
+/* Shiki emits both themes as variables; pick one per mode and let the card supply the background. */
+.code .shiki,
+.code .shiki span {
+  color: var(--shiki-light);
+  background-color: transparent !important;
+}
+
+.dark .code .shiki,
+.dark .code .shiki span {
+  color: var(--shiki-dark);
+}
+
+.code pre {
+  @apply font-mono;
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  padding: 0.875rem 1rem;
+  overflow-x: auto;
+  font-variant-ligatures: none;
+  tab-size: 2;
+}
+
+@media (min-width: 48rem) {
+  .code pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.code.prompt .line:not(:empty)::before {
+  content: '$ ';
+  color: var(--subtle);
+  user-select: none;
+}
+
+/* A hairline grid behind the hero that fades out toward the edges. */
+.hero-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in oklch, var(--foreground) 6%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklch, var(--foreground) 6%, transparent) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 30%, transparent 75%);
+}
+
+/* First-visit entrance only: short, staggered, ease-out, and opacity-only for reduced motion. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.rise {
+  animation: rise 640ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 70ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise {
+    animation-name: appear;
+    animation-duration: 200ms;
+  }
+}
+
+.copy-icon {
+  transition:
+    opacity 160ms ease,
+    filter 160ms ease,
+    transform 160ms var(--ease-out);
+}
+
+[data-copied] .copy-icon-idle,
+:not([data-copied]) > .copy-icon-done {
+  opacity: 0;
+  filter: blur(2px);
+  transform: scale(0.8);
+}

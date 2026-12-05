@@ -1,0 +1,528 @@
+---
+import CodeBlock from '../components/CodeBlock.astro'
+import Footer from '../components/Footer.astro'
+import GitHubMark from '../components/GitHubMark.astro'
+import Header from '../components/Header.astro'
+import Icon from '../components/Icon.astro'
+import { badgeVariants } from '../components/ui/badge'
+import { buttonVariants } from '../components/ui/button'
+import Base from '../layouts/Base.astro'
+import { consoleUrl, deployGuideUrl, docsUrl, registryHost, repoUrl } from '../lib/links'
+
+const card = 'rounded-xl bg-card text-card-foreground ring-1 ring-foreground/10'
+const h2 = 'text-3xl font-semibold tracking-[-0.025em] text-balance sm:text-4xl'
+const lede = 'mt-4 max-w-2xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg'
+const comingSoon = badgeVariants({ variant: 'secondary' })
+
+const heroSession = `docker push ${registryHost}/acme/containers/api:1.4.0
+npm publish --registry https://${registryHost}/npm/acme/js/
+cargo publish --registry acme`
+
+const formats = [
+  {
+    id: 'oci',
+    icon: 'Container',
+    name: 'Containers',
+    tagline: 'OCI distribution',
+    summary: 'Passes the OCI distribution-spec conformance suite: 850 passed, 0 failed. The password for docker login is a Gantry token.',
+    title: 'terminal',
+    lang: 'sh',
+    code: `docker login ${registryHost} -u ci
+docker push ${registryHost}/acme/containers/api:1.4.0`,
+    facts: ['Multi-platform indexes, with sizes and layers shown in the console', 'Optional cosign signature checks on pull'],
+  },
+  {
+    id: 'npm',
+    icon: 'Package',
+    name: 'npm',
+    tagline: 'npm registry API',
+    summary: 'There is no npm login step. Point npm at the registry and give it a token, for all packages or one scope.',
+    title: 'terminal',
+    lang: 'sh',
+    code: `npm config set registry https://${registryHost}/npm/acme/js/
+npm config set //${registryHost}/npm/acme/js/:_authToken "$GANTRY_TOKEN"`,
+    facts: ['publish, install, view, search, dist-tag, deprecate, and unpublish work', 'An unpublished version number cannot be reused'],
+  },
+  {
+    id: 'cargo',
+    icon: 'Boxes',
+    name: 'Cargo',
+    tagline: 'Sparse index',
+    summary: "Cargo reads the sparse index directly and authenticates with its built-in cargo:token provider.",
+    title: '~/.cargo/config.toml',
+    lang: 'toml',
+    code: `[registry]
+global-credential-providers = ["cargo:token"]
+
+[registries.acme]
+index = "sparse+https://${registryHost}/cargo/acme/crates/index/"`,
+    facts: ['cargo publish and cargo yank with --registry acme', 'Public registries can be read without a token'],
+  },
+] as const
+
+const security = [
+  {
+    icon: 'Fingerprint',
+    title: 'OpenID Connect SSO',
+    body: 'Each org connects its own IdP, with allowed email domains and a default role. Teams map to IdP groups and are resynced at every sign-in.',
+  },
+  {
+    icon: 'KeyRound',
+    title: 'Scoped tokens',
+    body: 'A grant lists registries, a package glob such as team-*, and actions. A token a person creates can never do more than they can.',
+  },
+  {
+    icon: 'Workflow',
+    title: 'Trusted publishing',
+    body: 'A CI job exchanges its OIDC token for a Gantry token that expires in 15 minutes. The trust policy pins claims like repository_id and ref.',
+  },
+  {
+    icon: 'FileSignature',
+    title: 'Signed images',
+    body: 'An OCI registry can refuse pulls of images without a cosign signature from a listed key or a trusted Sigstore identity. Audit mode logs what it would refuse.',
+  },
+  {
+    icon: 'Webhook',
+    title: 'Webhooks',
+    body: 'Each delivery is a POST signed with HMAC-SHA256 and retried with backoff for a day. The console lists deliveries and can resend one.',
+  },
+  {
+    icon: 'Globe',
+    title: 'SSRF guard',
+    body: 'Upstream and IdP URLs must resolve to public addresses. Gantry checks this when the URL is saved and again on every connection and redirect.',
+  },
+] as const
+
+const comingSoonFeatures = [
+  { title: 'SCIM', body: 'Provision and suspend users from your IdP.' },
+  { title: 'SAML', body: 'Sign in with IdPs that do not support OpenID Connect.' },
+]
+
+const cloudPoints = [
+  'Sign in with GitHub or an email link',
+  `Push to ${registryHost}`,
+  'Invite people by email with a role and teams',
+  'Publish from GitHub Actions without a stored secret',
+]
+
+const selfHostPoints = [
+  { text: 'SSO with your own OpenID Connect provider' },
+  { text: 'SCIM provisioning', comingSoon: true },
+  { text: 'SAML sign-in', comingSoon: true },
+  { text: 'Audit export to S3, Splunk HEC, or Datadog' },
+  { text: 'Secrets encrypted with AWS KMS or Vault transit' },
+  { text: 'Compose files, a Helm chart, and Fly.io configs' },
+]
+
+const npmrc = `@acme:registry=https://${registryHost}/npm/acme/js/
+//${registryHost}/npm/acme/js/:_authToken=${'${GANTRY_TOKEN}'}`
+
+const compose = `git clone https://github.com/willothy/gantry && cd gantry
+docker build -t gantry .
+cd deploy/compose && mkdir -p secrets
+openssl rand -base64 32 > secrets/encryption-key
+GANTRY_IMAGE=gantry docker compose up -d
+docker compose logs gantry | grep setup_token`
+
+const backends = [
+  { name: 'Embedded Turso', setting: 'default', replicas: 'One', disk: 'The volume is the database' },
+  { name: 'Bucket change log', setting: 'GANTRY_META_LOG=bucket', replicas: 'One writer; a second is fenced', disk: 'A cache; an empty one restores from the bucket' },
+  { name: 'Turso Cloud', setting: 'GANTRY_TURSO_DATABASE_URL', replicas: 'One', disk: 'A cache; an empty one restores from Turso Cloud' },
+  { name: 'Postgres', setting: 'GANTRY_DATABASE_URL', replicas: 'Any number, rolling updates', disk: 'None' },
+]
+
+const operations = [
+  {
+    icon: 'HardDriveDownload',
+    title: 'Presigned downloads',
+    body: 'With GANTRY_STORAGE_REDIRECTS=on, Gantry checks the token and answers a blob request with a 307 to a presigned URL. The bytes come from the bucket or your CDN.',
+  },
+  {
+    icon: 'Recycle',
+    title: 'Retention and GC',
+    body: 'Per-registry policies keep the newest N versions or drop versions past an age. You can preview what a policy would delete. Tags are never deleted.',
+  },
+  {
+    icon: 'Activity',
+    title: 'Metrics and traces',
+    body: 'Prometheus /metrics, /healthz, and /readyz on their own listener. Traces go out over OTLP.',
+  },
+  {
+    icon: 'Gauge',
+    title: 'Shutdown and limits',
+    body: 'On SIGTERM, /readyz fails first and in-flight requests drain. Over a limit, clients get 429 or 503 with Retry-After.',
+  },
+] as const
+---
+
+<Base
+  title="Gantry: OCI, npm, and cargo registries in one container"
+  description="A private registry server for container images, npm packages, and Rust crates. Blobs live in your object storage. Self-host it or use Gantry Cloud."
+>
+  <Header />
+  <main id="main">
+    <section class="relative overflow-hidden" aria-labelledby="hero-title">
+      <div class="hero-grid pointer-events-none absolute inset-0 -z-10" aria-hidden="true"></div>
+      <div class="mx-auto max-w-6xl px-5 pt-20 pb-20 text-center sm:px-6 sm:pt-28 sm:pb-24">
+        <h1
+          id="hero-title"
+          class="rise mx-auto max-w-3xl text-4xl font-semibold tracking-[-0.035em] text-balance sm:text-6xl sm:leading-[1.05]"
+          style="--i: 0"
+        >
+          OCI, npm, and cargo registries in one container
+        </h1>
+        <p class="rise mx-auto mt-5 max-w-xl text-base leading-relaxed text-pretty text-muted-foreground sm:text-lg" style="--i: 1">
+          Blobs live in object storage and metadata in Turso or Postgres. The stock docker, npm, and cargo CLIs work against it unchanged.
+        </p>
+        <div class="rise mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row" style="--i: 2">
+          <a href={consoleUrl} class={buttonVariants({ size: 'xl' }, 'w-full sm:w-auto')}>
+            Sign in
+            <Icon name="ArrowRight" class="size-4 transition-transform duration-150 ease-out group-hover/button:translate-x-0.5" />
+          </a>
+          <a href={deployGuideUrl} class={buttonVariants({ variant: 'outline', size: 'xl' }, 'w-full sm:w-auto')}>
+            <GitHubMark />
+            Self-host
+          </a>
+        </div>
+        <p class="rise mt-4 text-xs text-muted-foreground" style="--i: 3">
+          Gantry Cloud is in early access, and sign-in is limited to an allowlist. Self-hosting needs no account.
+        </p>
+        <div class="rise mx-auto mt-14 max-w-3xl text-left" style="--i: 4">
+          <CodeBlock title={registryHost} lang="sh" code={heroSession} prompt class="shadow-pop" />
+        </div>
+      </div>
+    </section>
+
+    <section id="registries" class="border-t bg-muted/40" aria-labelledby="registries-title">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-24">
+        <h2 id="registries-title" class={h2}>Registries</h2>
+        <p class={lede}>An org can have any number of registries, each in one format. All of them use the org's tokens and audit log.</p>
+        <div class="mt-12 grid gap-4">
+          {
+            formats.map((format) => (
+              <article id={format.id} class:list={[card, 'grid gap-6 p-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] md:items-center md:p-6']}>
+                <div>
+                  <div class="flex items-center gap-3">
+                    <span class="grid size-9 place-items-center rounded-lg bg-primary-soft text-primary-text">
+                      <Icon name={format.icon} />
+                    </span>
+                    <div>
+                      <h3 class="leading-tight font-medium">{format.name}</h3>
+                      <p class="text-xs text-muted-foreground">{format.tagline}</p>
+                    </div>
+                  </div>
+                  <p class="mt-4 text-sm leading-relaxed text-pretty text-muted-foreground">{format.summary}</p>
+                  <ul class="mt-4 space-y-2 text-sm">
+                    {format.facts.map((fact) => (
+                      <li class="flex gap-2">
+                        <Icon name="Check" class="mt-0.5 size-4 shrink-0 text-success" />
+                        <span>{fact}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <CodeBlock title={format.title} lang={format.lang} code={format.code} class="bg-background" />
+              </article>
+            ))
+          }
+        </div>
+        <article class:list={[card, 'mt-4 grid gap-6 p-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] md:items-center md:p-6']}>
+          <div>
+            <div class="flex items-center gap-3">
+              <span class="grid size-9 place-items-center rounded-lg bg-primary-soft text-primary-text">
+                <Icon name="CloudDownload" />
+              </span>
+              <h3 class="font-medium">Pull-through caches</h3>
+            </div>
+            <p class="mt-4 text-sm leading-relaxed text-pretty text-muted-foreground">
+              A registry can mirror Docker Hub (or GHCR, ECR, Quay), npmjs, or crates.io. On the first request, Gantry fetches the content
+              and checks it against its digest, integrity, or cksum. It keeps serving what it cached while the upstream is down.
+            </p>
+          </div>
+          <CodeBlock
+            title="terminal"
+            lang="sh"
+            code={`docker pull ${registryHost}/acme/hub/alpine:3.20\nnpm config set registry https://${registryHost}/npm/acme/npmjs/`}
+            class="bg-background"
+          />
+        </article>
+      </div>
+    </section>
+
+    <section id="security" class="border-t" aria-labelledby="security-title">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-24">
+        <h2 id="security-title" class={h2}>Access control and audit</h2>
+        <p class={lede}>
+          Every write records an audit event in the same database transaction as the change. Permissions come from org roles, teams,
+          and token grants.
+        </p>
+
+        <article class:list={[card, 'mt-12 grid gap-8 overflow-hidden p-5 md:grid-cols-2 md:p-8']}>
+          <div class="flex flex-col">
+            <div class="flex items-center gap-3">
+              <span class="grid size-9 place-items-center rounded-lg bg-primary-soft text-primary-text">
+                <Icon name="ScrollText" />
+              </span>
+              <h3 class="font-medium">Hash-chained audit log</h3>
+            </div>
+            <p class="mt-4 text-sm leading-relaxed text-pretty text-muted-foreground">
+              Each event's hash covers the previous event's hash, so editing or deleting an event breaks the chain.
+              GET /api/v1/orgs/&#123;org&#125;/audit/verify recomputes it.
+            </p>
+            <p class="mt-3 text-sm leading-relaxed text-pretty text-muted-foreground">
+              Export streams the chain as JSON lines to your bucket, Splunk HEC, or Datadog. gantry audit verify-export checks a copy offline.
+            </p>
+            <CodeBlock
+              title="terminal"
+              lang="sh"
+              code="aws s3 sync s3://acme-gantry/registry/audit ./audit && gantry audit verify-export ./audit"
+              class="mt-5 bg-background"
+            />
+          </div>
+          <ol class="relative flex flex-col justify-center gap-3 font-mono text-xs" aria-label="How events chain together">
+            {
+              [
+                { action: 'token.create', target: 'acme/ci', seq: 'n', prev: 'h(n-1)', hash: 'h(n)' },
+                { action: 'version.publish', target: 'acme/containers/api', seq: 'n+1', prev: 'h(n)', hash: 'h(n+1)' },
+                { action: 'retention.update', target: 'acme/containers', seq: 'n+2', prev: 'h(n+1)', hash: 'h(n+2)' },
+              ].map((event, index) => (
+                <li class="relative">
+                  {index > 0 && <span class="absolute -top-3 left-6 h-3 w-px bg-border" aria-hidden="true" />}
+                  <div class="rounded-lg bg-background p-3 ring-1 ring-foreground/10">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-foreground">{event.action}</span>
+                      <span class="text-muted-foreground">seq {event.seq}</span>
+                    </div>
+                    <div class="mt-1.5 truncate text-muted-foreground">target {event.target}</div>
+                    <div class="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                      <span>
+                        prev_hash <span class="text-primary-text">{event.prev}</span>
+                      </span>
+                      <span>
+                        hash <span class="text-primary-text">{event.hash}</span>
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              ))
+            }
+          </ol>
+        </article>
+
+        <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {
+            security.map((item) => (
+              <article class:list={[card, 'p-5']}>
+                <span class="grid size-9 place-items-center rounded-lg bg-muted text-foreground">
+                  <Icon name={item.icon} />
+                </span>
+                <h3 class="mt-4 font-medium">{item.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-pretty text-muted-foreground">{item.body}</p>
+              </article>
+            ))
+          }
+        </div>
+
+        <div class="mt-4 grid gap-4 sm:grid-cols-2">
+          {
+            comingSoonFeatures.map((item) => (
+              <article class="rounded-xl border border-dashed p-5">
+                <div class="flex items-center justify-between gap-3">
+                  <h3 class="font-medium">{item.title}</h3>
+                  <span class={comingSoon}>Coming soon</span>
+                </div>
+                <p class="mt-2 text-sm leading-relaxed text-pretty text-muted-foreground">{item.body}</p>
+              </article>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section id="deploy" class="border-t bg-muted/40" aria-labelledby="deploy-title">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-24">
+        <h2 id="deploy-title" class={h2}>Hosted or self-hosted</h2>
+        <p class={lede}>
+          Both run the same server. A self-hosted server can sign people in through Gantry Cloud, so one account works on both.
+        </p>
+        <div class="mt-12 grid gap-4 lg:grid-cols-2">
+          <article class:list={[card, 'flex flex-col p-6 md:p-8']}>
+            <p class="text-sm text-muted-foreground">For individuals and startups</p>
+            <h3 class="mt-2 text-2xl font-semibold tracking-tight">Gantry Cloud</h3>
+            <p class="mt-3 text-sm leading-relaxed text-pretty text-muted-foreground">
+              We run the registry. During early access, sign-in is limited to an allowlist.
+            </p>
+            <ul class="mt-6 space-y-2.5 text-sm">
+              {
+                cloudPoints.map((point) => (
+                  <li class="flex gap-2">
+                    <Icon name="Check" class="mt-0.5 size-4 shrink-0 text-success" />
+                    <span>{point}</span>
+                  </li>
+                ))
+              }
+            </ul>
+            <CodeBlock title="~/.npmrc" lang="ini" code={npmrc} class="mt-6 bg-background" />
+            <div class="mt-auto pt-8">
+              <a href={consoleUrl} class={buttonVariants({ size: 'xl' })}>
+                Sign in
+                <Icon name="ArrowRight" class="size-4 transition-transform duration-150 ease-out group-hover/button:translate-x-0.5" />
+              </a>
+            </div>
+          </article>
+          <article class:list={[card, 'flex flex-col p-6 md:p-8']}>
+            <p class="text-sm text-muted-foreground">For enterprises</p>
+            <h3 class="mt-2 text-2xl font-semibold tracking-tight">Self-hosted</h3>
+            <p class="mt-3 text-sm leading-relaxed text-pretty text-muted-foreground">
+              Run the server in your own cloud, with your own bucket and IdP. There is no tagged release yet, so build the image from
+              source.
+            </p>
+            <ul class="mt-6 space-y-2.5 text-sm">
+              {
+                selfHostPoints.map((point) => (
+                  <li class="flex items-start gap-2">
+                    <Icon name="Check" class="mt-0.5 size-4 shrink-0 text-success" />
+                    <span>{point.text}</span>
+                    {point.comingSoon && <span class={badgeVariants({ variant: 'secondary' }, 'ml-auto')}>Coming soon</span>}
+                  </li>
+                ))
+              }
+            </ul>
+            <CodeBlock title="terminal" lang="sh" code={compose} class="mt-6 bg-background" />
+            <div class="mt-auto flex flex-wrap gap-2 pt-8">
+              <a href={deployGuideUrl} class={buttonVariants({ variant: 'outline', size: 'xl' })}>
+                <GitHubMark />
+                Deploy guide
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="border-t" aria-labelledby="architecture-title">
+      <div class="mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-24">
+        <h2 id="architecture-title" class={h2}>How it works</h2>
+        <p class={lede}>
+          One Rust process serves the registry protocols, the management API, and sign-in. Blobs go to object storage. Everything else
+          goes to the metadata backend you choose.
+        </p>
+
+        <figure class:list={[card, 'mt-12 p-5 md:p-8']}>
+          <figcaption class="sr-only">Clients talk to one Gantry container, which keeps blobs in object storage and metadata in the backend you choose.</figcaption>
+          <ul class="flex flex-wrap justify-center gap-2 font-mono text-xs" aria-label="Clients">
+            {
+              ['docker', 'npm', 'cargo', 'console', 'CI with OIDC'].map((client) => (
+                <li class="rounded-md bg-muted px-2.5 py-1.5 text-foreground">{client}</li>
+              ))
+            }
+          </ul>
+          <div class="mx-auto h-10 w-px bg-border" aria-hidden="true"></div>
+          <div class="mx-auto max-w-xl rounded-xl bg-primary-soft p-4 text-center ring-1 ring-primary/25">
+            <p class="font-medium text-primary-text">gantry</p>
+            <p class="mt-1 font-mono text-xs text-muted-foreground">OCI · npm · cargo · /api/v1 · /auth · /metrics</p>
+          </div>
+          <div class="mx-auto h-5 w-px bg-border sm:hidden" aria-hidden="true"></div>
+          <div class="mx-auto hidden h-10 max-w-md grid-cols-2 sm:grid" aria-hidden="true">
+            <div class="mt-5 rounded-tl-lg border-t border-l"></div>
+            <div class="mt-5 rounded-tr-lg border-t border-r"></div>
+          </div>
+          <div class="mx-auto grid max-w-3xl gap-3 sm:grid-cols-2">
+            <div class="rounded-xl bg-background p-4 ring-1 ring-foreground/10">
+              <div class="flex items-center gap-2 font-medium"><Icon name="HardDrive" class="size-4 text-muted-foreground" />Object storage</div>
+              <p class="mt-1 text-xs text-muted-foreground">Layers, tarballs, .crate files, and optionally the metadata log and audit export</p>
+              <p class="mt-3 font-mono text-xs text-muted-foreground">S3 · R2 · MinIO · Tigris · GCS · Azure · disk</p>
+            </div>
+            <div class="rounded-xl bg-background p-4 ring-1 ring-foreground/10">
+              <div class="flex items-center gap-2 font-medium"><Icon name="Database" class="size-4 text-muted-foreground" />Metadata</div>
+              <p class="mt-1 text-xs text-muted-foreground">Registries, versions, tokens, members, and the audit chain</p>
+              <p class="mt-3 font-mono text-xs text-muted-foreground">Turso · Turso Cloud · Postgres · bucket log</p>
+            </div>
+          </div>
+        </figure>
+
+        <div class:list={[card, 'mt-4']}>
+          <table class="hidden w-full text-left text-sm md:table">
+            <caption class="px-5 pt-5 text-left font-medium">Metadata backends</caption>
+            <thead class="text-xs text-muted-foreground">
+              <tr class="border-b">
+                <th scope="col" class="px-5 py-3 font-medium">Backend</th>
+                <th scope="col" class="px-5 py-3 font-medium">Setting</th>
+                <th scope="col" class="px-5 py-3 font-medium">Replicas</th>
+                <th scope="col" class="px-5 py-3 font-medium">Local disk</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                backends.map((backend) => (
+                  <tr class="border-b last:border-0">
+                    <th scope="row" class="px-5 py-3 font-medium">{backend.name}</th>
+                    <td class="px-5 py-3 font-mono text-xs text-muted-foreground">{backend.setting}</td>
+                    <td class="px-5 py-3">{backend.replicas}</td>
+                    <td class="px-5 py-3 text-muted-foreground">{backend.disk}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+          <div class="md:hidden">
+            <h3 class="px-5 pt-5 font-medium">Metadata backends</h3>
+            <ul class="mt-2">
+              {
+                backends.map((backend) => (
+                  <li class="border-t px-5 py-4 first:border-0">
+                    <p class="font-medium">{backend.name}</p>
+                    <p class="mt-1 font-mono text-xs break-all text-muted-foreground">{backend.setting}</p>
+                    <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+                      <dt class="text-muted-foreground">Replicas</dt>
+                      <dd>{backend.replicas}</dd>
+                      <dt class="text-muted-foreground">Local disk</dt>
+                      <dd>{backend.disk}</dd>
+                    </dl>
+                  </li>
+                ))
+              }
+            </ul>
+          </div>
+        </div>
+
+        <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {
+            operations.map((item) => (
+              <article class:list={[card, 'p-5']}>
+                <span class="grid size-9 place-items-center rounded-lg bg-muted text-foreground">
+                  <Icon name={item.icon} />
+                </span>
+                <h3 class="mt-4 font-medium">{item.title}</h3>
+                <p class="mt-2 text-sm leading-relaxed text-pretty text-muted-foreground">{item.body}</p>
+              </article>
+            ))
+          }
+        </div>
+        <p class="mt-6 text-sm text-muted-foreground">
+          The full design is in <a class="text-primary-text underline underline-offset-4" href={docsUrl('architecture.md')}>docs/architecture.md</a>.
+        </p>
+      </div>
+    </section>
+
+    <section class="border-t bg-muted/40" aria-labelledby="cta-title">
+      <div class="mx-auto flex max-w-6xl flex-col items-start gap-6 px-5 py-16 sm:px-6 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h2 id="cta-title" class="text-2xl font-semibold tracking-tight text-balance">Get started</h2>
+          <p class="mt-2 text-sm text-muted-foreground">Sign in to Gantry Cloud if you are on the allowlist, or clone the repository and run it.</p>
+        </div>
+        <div class="flex flex-wrap gap-3">
+          <a href={consoleUrl} class={buttonVariants({ size: 'xl' })}>
+            Sign in
+            <Icon name="ArrowRight" class="size-4 transition-transform duration-150 ease-out group-hover/button:translate-x-0.5" />
+          </a>
+          <a href={repoUrl} class={buttonVariants({ variant: 'outline', size: 'xl' })}>
+            <GitHubMark />
+            GitHub
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Base>
