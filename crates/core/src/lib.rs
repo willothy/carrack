@@ -21,6 +21,7 @@ pub mod meta;
 pub mod model;
 pub mod scim;
 pub mod search;
+pub mod security;
 pub mod service;
 pub mod session_keys;
 pub mod signing;

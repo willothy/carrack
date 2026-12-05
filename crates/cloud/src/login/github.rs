@@ -13,7 +13,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{LoginState, begin, failure, finish, safe_return, take};
-use crate::{Cloud, Origin, accounts::Verified, pages};
+use crate::{
+    Cloud, Origin,
+    accounts::{self, Verified},
+    pages,
+};
 
 #[derive(Deserialize)]
 pub struct StartParams {
@@ -25,24 +29,24 @@ fn callback_url(cloud: &Cloud) -> String {
 }
 
 pub async fn start(State(cloud): State<Arc<Cloud>>, Query(params): Query<StartParams>) -> Response {
+    redirect(&cloud, "github".into(), safe_return(params.return_to.as_deref())).await
+}
+
+/// Sends the browser to GitHub. `method` is `github`, or `github-link:<user
+/// id>` to link GitHub to that signed-in user from the account settings.
+pub async fn redirect(cloud: &Cloud, method: String, return_to: String) -> Response {
     let Some(github) = &cloud.config.github else {
         return pages::error(StatusCode::NOT_FOUND, "Sign-in with GitHub is not available here.");
     };
-    let login = LoginState {
-        method: "github".into(),
-        company_id: None,
-        nonce: String::new(),
-        verifier: String::new(),
-        return_to: safe_return(params.return_to.as_deref()),
-    };
-    let (state, cookie) = match begin(&cloud, &login).await {
+    let login = LoginState { method, company_id: None, nonce: String::new(), verifier: String::new(), return_to };
+    let (state, cookie) = match begin(cloud, &login).await {
         Ok(started) => started,
         Err(err) => return failure(err),
     };
     let mut url = github.url.join("login/oauth/authorize").expect("a valid GitHub URL");
     url.query_pairs_mut()
         .append_pair("client_id", &github.client_id)
-        .append_pair("redirect_uri", &callback_url(&cloud))
+        .append_pair("redirect_uri", &callback_url(cloud))
         .append_pair("scope", "read:user user:email")
         .append_pair("state", &state);
     ([(header::SET_COOKIE, cookie)], Redirect::to(url.as_str())).into_response()
@@ -66,7 +70,7 @@ pub async fn callback(
         None => Ok(None),
     };
     let login = match login {
-        Ok(Some(login)) if login.method == "github" => login,
+        Ok(Some(login)) if login.method == "github" || login.method.starts_with("github-link:") => login,
         Ok(_) => return pages::error(StatusCode::BAD_REQUEST, super::UNKNOWN_SIGN_IN),
         Err(err) => return failure(err),
     };
@@ -76,8 +80,24 @@ pub async fn callback(
     let Some(code) = params.code else {
         return pages::error(StatusCode::BAD_REQUEST, "GitHub returned no code.");
     };
-    match verify(&cloud, &code).await {
-        Ok(verified) => finish(&cloud, &origin, verified, &login.return_to).await,
+    let verified = match verify(&cloud, &code).await {
+        Ok(verified) => verified,
+        Err(err) => return failure(err),
+    };
+    let Some(user_id) = login.method.strip_prefix("github-link:") else {
+        return finish(&cloud, &origin, verified, &login.return_to).await;
+    };
+    // Linking: the browser that started it must still be that user's.
+    match accounts::session(&cloud, &headers).await {
+        Ok(Some(session)) if session.user.id == user_id => {
+            match accounts::link(&cloud, &origin, &session, &verified).await {
+                Ok(()) => Redirect::to(&login.return_to).into_response(),
+                Err(err) => failure(err),
+            }
+        }
+        Ok(_) => {
+            pages::error(StatusCode::FORBIDDEN, "Sign in to the account you are linking GitHub to, then try again.")
+        }
         Err(err) => failure(err),
     }
 }

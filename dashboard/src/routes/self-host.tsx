@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Outlet, useLocation } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
-import { AccountShell, useSignOut } from '@/components/account'
+import { AppShell, HomeNav } from '@/components/shell'
 import { ErrorState } from '@/components/states'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -38,7 +38,6 @@ function SelfHostLayout() {
 function Connected({ cloudUrl }: { cloudUrl: string }) {
   const token = useCloudToken(cloudUrl)
   const href = useLocation({ select: (location) => location.href })
-  const signOut = useSignOut()
   const [stalled, setStalled] = useState(false)
 
   const connect = async () => {
@@ -73,7 +72,7 @@ function Connected({ cloudUrl }: { cloudUrl: string }) {
     )
   }
   return (
-    <AccountShell account={scope ? { name: scope.me.user.name || scope.me.user.email, detail: scope.me.user.email } : null} onSignOut={signOut}>
+    <AppShell nav={<HomeNav />}>
       {me.isError ? (
         <ErrorState error={me.error} retry={() => me.refetch()} />
       ) : scope ? (
@@ -85,6 +84,6 @@ function Connected({ cloudUrl }: { cloudUrl: string }) {
           <Spinner className="text-muted-foreground" />
         </div>
       )}
-    </AccountShell>
+    </AppShell>
   )
 }

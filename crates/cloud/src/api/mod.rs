@@ -6,6 +6,7 @@ pub mod companies;
 mod company_saml;
 mod me;
 mod register;
+mod security;
 mod tenants;
 mod tokens;
 
@@ -13,7 +14,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 
 use crate::Cloud;
@@ -36,6 +37,16 @@ pub fn router() -> Router<Arc<Cloud>> {
         .route("/v1/companies/{id}/sso/test", post(company_saml::test))
         .route("/v1/companies/{id}/domains/{domain}", put(companies::add_domain).delete(companies::remove_domain))
         .route("/v1/companies/{id}/domains/{domain}/verify", post(companies::verify_domain))
+        .route("/v1/me/security", get(security::show))
+        .route("/v1/me/two-factor/totp", post(security::begin_totp).delete(security::remove_totp))
+        .route("/v1/me/two-factor/step-up", post(security::confirm_step_up))
+        .route("/v1/me/two-factor/totp/confirm", post(security::confirm_totp))
+        .route("/v1/me/two-factor/passkeys/{id}", delete(security::remove_passkey))
+        .route("/v1/me/two-factor/recovery-codes", post(security::regenerate))
+        .route("/v1/me/identities/{provider}", post(security::link_email).delete(security::unlink))
+        .route("/v1/me/sessions", get(security::sessions))
+        .route("/v1/me/sessions/revoke-others", post(security::revoke_others))
+        .route("/v1/me/sessions/{id}", delete(security::revoke))
         .route("/v1/tokens", get(tokens::list))
         .route("/v1/tokens/{id}", axum::routing::delete(tokens::revoke))
 }

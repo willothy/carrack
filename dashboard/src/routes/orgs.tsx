@@ -3,8 +3,8 @@ import { createFileRoute, Link, Navigate, useNavigate } from '@tanstack/react-ro
 import { BuildingIcon, ChevronRightIcon, MailIcon, PlusIcon } from 'lucide-react'
 import { type FormEvent, useId, useState } from 'react'
 import { toast } from 'sonner'
-import { AccountShell, useSignOut } from '@/components/account'
-import { OrgTile } from '@/components/shell'
+import { AppShell, HomeNav, OrgTile } from '@/components/shell'
+import { afterSignInKey } from './$org'
 import { EmptyState, ErrorState, InlineError, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
 import { Badge } from '@/components/ui/badge'
@@ -19,12 +19,16 @@ import { slugify, slugPattern } from '@/lib/format'
 import { type Credential, refreshCredential, useCredentials } from '@/lib/session'
 
 /**
- * Where a Gantry Cloud sign-in lands: the orgs this person belongs to on the server, invitations waiting for them,
- * and on the hosted dashboard, a way to create an org. Self-hosted dashboards keep their org-first sign-in.
+ * Every org the tab's credentials reach, in the same shell as the orgs themselves: where a Gantry Cloud sign-in
+ * lands, with the invitations waiting for the person and, on the hosted dashboard, a way to create an org. A server
+ * with a single org skips it (see the index route) unless someone asks for it from the org switcher.
  */
 export const Route = createFileRoute('/orgs')({
   ssr: false,
-  validateSearch: (search: Record<string, unknown>): { create?: boolean } => ({ create: search.create === true || search.create === '1' ? true : undefined }),
+  validateSearch: (search: Record<string, unknown>): { create?: boolean; all?: boolean } => ({
+    create: search.create === true || search.create === '1' ? true : undefined,
+    all: search.all === true || search.all === 1 || search.all === '1' ? true : undefined,
+  }),
   head: () => ({ meta: [{ title: 'Organizations · Gantry' }] }),
   component: OrgsPage,
 })
@@ -32,14 +36,24 @@ export const Route = createFileRoute('/orgs')({
 function OrgsPage() {
   const target = useTarget()
   const credentials = useCredentials(target.apiUrl)
-  const signOut = useSignOut()
-  if (target.mode === 'self-hosted') return <Navigate to="/" replace />
+  const search = Route.useSearch()
   const credential = credentials.find((c) => c.kind === 'user') ?? credentials[0]
   if (!credential) return <Navigate to="/sign-in" search={{}} replace />
+  const after = sessionStorage.getItem(afterSignInKey)
+  if (after) {
+    sessionStorage.removeItem(afterSignInKey)
+    if (credentials.some((c) => c.actsIn.includes(after))) return <Navigate to="/$org" params={{ org: after }} replace />
+  }
+  // A self-hosted server with one org has nothing to choose between, unless someone asked for the list.
+  const slugs = new Set(credentials.flatMap((c) => c.memberships.map((m) => m.org.slug)))
+  const only = slugs.size === 1 ? [...slugs][0] : undefined
+  if (target.mode === 'self-hosted' && only && !search.all && credentials.some((c) => c.actsIn.includes(only))) {
+    return <Navigate to="/$org" params={{ org: only }} replace />
+  }
   return (
-    <AccountShell account={{ name: credential.name, detail: credential.kind === 'user' ? 'Signed in with Gantry Cloud' : 'API token' }} onSignOut={signOut}>
+    <AppShell nav={<HomeNav />}>
       <Picker credential={credential} />
-    </AccountShell>
+    </AppShell>
   )
 }
 
@@ -56,7 +70,7 @@ function Picker({ credential }: { credential: Credential }) {
   // Memberships change outside this tab (an admin adds you, another tab creates an org), so reread them here.
   useQuery({
     queryKey: ['memberships', target.apiUrl, credential.token],
-    queryFn: () => refreshCredential(target.apiUrl, credential, true),
+    queryFn: () => refreshCredential(target.apiUrl, credential, target.mode !== 'self-hosted'),
     staleTime: 0,
     retry: false,
   })
@@ -139,7 +153,7 @@ function InvitationRow({ credential, invitation }: { credential: Credential; inv
   const accept = useMutation({
     mutationFn: async () => {
       await createClient(target.apiUrl, { token: credential.token }).acceptInvitation(invitation.id)
-      await refreshCredential(target.apiUrl, credential, true)
+      await refreshCredential(target.apiUrl, credential, target.mode !== 'self-hosted')
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['my-invitations'] })

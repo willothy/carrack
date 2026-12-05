@@ -157,3 +157,170 @@ async fn the_bootstrap_token_can_expire() {
     assert_eq!(server.me(&later).await, StatusCode::OK);
     assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn the_first_person_to_sign_in_claims_the_instance() {
+    let server = start().await;
+    let token = server.setup_token(TimeDelta::hours(1)).await;
+    let (status, created) = server.redeem(&token).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let admin = created["token"].as_str().unwrap().to_owned();
+    let claim = created["admin_claim"].as_str().unwrap().to_owned();
+    assert_eq!(server.me(&claim).await, StatusCode::UNAUTHORIZED, "a claim is not a credential");
+    let api = |method: reqwest::Method, path: &str, credential: &str, body: Option<Value>| {
+        let mut request = server.http.request(method, format!("{}{path}", server.base)).bearer_auth(credential);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            (status, response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (status, _) = api(reqwest::Method::POST, "/api/v1/orgs", &admin, Some(json!({ "slug": "acme" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let org = server.gantry.meta.org_by_slug("acme").await.unwrap().unwrap();
+
+    // Ada signs in through acme's SSO (a session as the SSO callback mints one).
+    let now = Utc::now();
+    let user = gantry_core::identity::User {
+        id: gantry_core::model::new_id(),
+        email: "ada@acme.dev".into(),
+        name: Some("Ada".into()),
+        created_at: now,
+        last_login_at: Some(now),
+        suspended_at: None,
+    };
+    let identity = gantry_core::identity::UserIdentity {
+        issuer: "https://idp.acme.dev".into(),
+        subject: "ada".into(),
+        user_id: user.id.clone(),
+        created_at: now,
+    };
+    let record = |action: &str| AuditRecord {
+        org_id: Some(org.id.clone()),
+        actor: Actor::system(),
+        action: action.into(),
+        target: String::new(),
+        details: json!({}),
+        ip: None,
+        user_agent: None,
+    };
+    server.gantry.meta.create_user(&user, &identity, &record("user.create")).await.unwrap();
+    server
+        .gantry
+        .meta
+        .set_membership(&org.id, &user.id, gantry_core::identity::Role::Member, &record("member.add"))
+        .await
+        .unwrap();
+    let session = |user_id: &str, kind: TokenKind| NewToken {
+        kind,
+        org_id: Some(org.id.clone()),
+        user_id: Some(user_id.to_owned()),
+        name: "session".into(),
+        description: None,
+        grants: vec![],
+        instance_admin: false,
+        allowed_cidrs: vec![],
+        expires_at: Some(Utc::now() + TimeDelta::hours(12)),
+    };
+    let ada = server
+        .gantry
+        .mint_token(session(&user.id, TokenKind::Session), Some(user.id.clone()), record("auth.login"))
+        .await
+        .unwrap()
+        .1;
+    let (status, _) = api(reqwest::Method::POST, "/api/v1/gc?dry_run=true", &ada, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, claimed) =
+        api(reqwest::Method::POST, "/api/v1/instance/claim", &ada, Some(json!({ "claim": claim }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{claimed}");
+    assert_eq!((claimed["user"]["email"].as_str(), claimed["granted_by"].as_str()), (Some("ada@acme.dev"), None));
+    let (status, _) = api(reqwest::Method::POST, "/api/v1/instance/claim", &ada, Some(json!({ "claim": claim }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "single use");
+
+    // Her session now acts as an instance administrator, and she administers acme.
+    let (_, me) = api(reqwest::Method::GET, "/api/v1/me", &ada, None).await;
+    assert_eq!(me["instance_admin"], true);
+    assert_eq!(me["memberships"][0]["role"], "admin");
+    let (status, run) = api(reqwest::Method::POST, "/api/v1/gc?dry_run=true", &ada, None).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (status, _) = api(reqwest::Method::POST, "/api/v1/orgs", &ada, Some(json!({ "slug": "globex" }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // Her API tokens keep their own grants.
+    let (status, minted) = api(
+        reqwest::Method::POST,
+        "/api/v1/orgs/acme/tokens",
+        &ada,
+        Some(json!({ "name": "laptop", "grants": [{ "registries": "*", "actions": ["read"] }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{minted}");
+    let (status, _) =
+        api(reqwest::Method::POST, "/api/v1/gc?dry_run=true", minted["secret"].as_str().unwrap(), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The last person holding the role keeps it; granting is audited, and revoking takes effect at once.
+    let (status, _) = api(reqwest::Method::DELETE, &format!("/api/v1/instance/admins/{}", user.id), &admin, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let bob = gantry_core::identity::User {
+        id: gantry_core::model::new_id(),
+        email: "bob@acme.dev".into(),
+        name: None,
+        ..user.clone()
+    };
+    let bob_identity =
+        gantry_core::identity::UserIdentity { subject: "bob".into(), user_id: bob.id.clone(), ..identity };
+    server.gantry.meta.create_user(&bob, &bob_identity, &record("user.create")).await.unwrap();
+    let (status, _) = api(reqwest::Method::PUT, &format!("/api/v1/instance/admins/{}", bob.id), &ada, None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = api(reqwest::Method::PUT, &format!("/api/v1/instance/admins/{}", bob.id), &ada, None).await;
+    assert_eq!(status, StatusCode::OK, "granting again changes nothing");
+    let (_, admins) = api(reqwest::Method::GET, "/api/v1/instance/admins", &admin, None).await;
+    let emails: Vec<&str> = admins.as_array().unwrap().iter().map(|a| a["user"]["email"].as_str().unwrap()).collect();
+    assert_eq!(emails, ["ada@acme.dev", "bob@acme.dev"]);
+    assert_eq!(admins[1]["granted_by"], json!(user.id));
+    let (status, _) = api(reqwest::Method::DELETE, &format!("/api/v1/instance/admins/{}", user.id), &admin, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = api(reqwest::Method::POST, "/api/v1/gc?dry_run=true", &ada, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api(reqwest::Method::GET, "/api/v1/instance/admins", &ada, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (_, events) = api(reqwest::Method::GET, "/api/v1/audit?limit=100", &admin, None).await;
+    let actions: Vec<&str> = events.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
+    for action in ["setup.claim", "instance_admin.grant", "instance_admin.revoke"] {
+        assert!(actions.contains(&action), "{action} in {actions:?}");
+    }
+    assert_eq!(actions.iter().filter(|a| **a == "instance_admin.grant").count(), 2);
+}
+
+/// GANT-31 F5: the first-administrator claim is meant only for
+/// `POST /api/v1/instance/claim` by a signed-in person, but it is a
+/// setup-kind token and `/setup` accepts any setup-kind token, so whoever
+/// holds the claim mints a fresh instance-administrator API token with it
+/// (and a fresh claim) without signing in.
+#[tokio::test]
+async fn the_first_admin_claim_is_not_a_setup_token() {
+    let server = start().await;
+    let setup = server.setup_token(TimeDelta::hours(1)).await;
+    let (status, created) = server.redeem(&setup).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let claim = created["admin_claim"].as_str().unwrap().to_owned();
+
+    let (status, minted) = server.redeem(&claim).await;
+    if let Some(token) = minted["token"].as_str() {
+        let admins = server
+            .http
+            .get(format!("{}/api/v1/instance/admins", server.base))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_ne!(admins, StatusCode::OK, "the claim minted an instance administrator token");
+    }
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{minted}");
+}

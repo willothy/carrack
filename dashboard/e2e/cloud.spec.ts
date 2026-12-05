@@ -74,10 +74,11 @@ test.describe('hosted', () => {
 
     const requests: string[] = []
     page.on('request', (r) => r.isNavigationRequest() && requests.push(r.url()))
-    await page.getByRole('button', { name: /Acme Inc\./ }).click()
+    await page.getByRole('button', { name: 'Switch organization' }).click()
     await page.getByRole('menuitem', { name: /Globex/ }).click()
     await expect(page).toHaveURL(`${hosted}/globex`)
-    await expect(page.getByRole('button', { name: /Globex/ })).toContainText('Member')
+    await expect(page.getByRole('button', { name: 'Switch organization' })).toContainText('Globex')
+    await expect(page.getByRole('button', { name: 'Switch organization' })).toContainText('Member')
     expect(requests.filter((url) => !url.startsWith(hosted))).toEqual([])
   })
 
@@ -95,7 +96,8 @@ test.describe('hosted', () => {
     await expect(page.getByLabel('Short name')).toHaveValue(`org-${slug}`)
     await page.getByRole('button', { name: 'Create organization' }).click()
     await expect(page).toHaveURL(`${hosted}/org-${slug}`)
-    await expect(page.getByRole('button', { name: new RegExp(`Org ${slug}`) })).toContainText('Administrator')
+    await expect(page.getByRole('button', { name: 'Switch organization' })).toContainText(`Org ${slug}`)
+    await expect(page.getByRole('button', { name: 'Switch organization' })).toContainText('Administrator')
   })
 
   test('org admins invite people, revoke invitations, and set auto-join domains', async ({ page, browser }) => {
@@ -128,7 +130,8 @@ test.describe('hosted', () => {
     await cloudSignIn(invitedPage, hosted, email)
     await invitedPage.getByRole('button', { name: 'Accept the invitation to Acme Inc.' }).click()
     await expect(invitedPage).toHaveURL(`${hosted}/acme`)
-    await expect(invitedPage.getByRole('button', { name: /Acme Inc\./ })).toContainText('Administrator')
+    await expect(invitedPage.getByRole('button', { name: 'Switch organization' })).toContainText('Acme Inc.')
+    await expect(invitedPage.getByRole('button', { name: 'Switch organization' })).toContainText('Administrator')
     await invitee.close()
 
     const domain = `${unique('d')}.example`

@@ -86,14 +86,65 @@ input {
 .or { display: flex; align-items: center; gap: 0.75rem; color: var(--muted-foreground); font-size: 0.75rem; }
 .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .alert { border: 1px solid var(--destructive); color: var(--destructive); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin: 0; }
+.codes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem 1rem; margin: 0; padding: 0.75rem; list-style: none; font: 13px/1.6 'Geist Mono Variable', ui-monospace, monospace; background: var(--muted); border-radius: var(--radius); }
+[hidden] { display: none !important; }
 .note { border: 1px solid var(--border); background: var(--card); border-radius: var(--radius); padding: 0.5rem 0.75rem; margin: 0; text-align: center; color: var(--muted-foreground); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 "#;
 
+/// What the WebAuthn pages share: base64url conversion of the options
+/// webauthn-rs sends and the credentials it takes, and JSON posts to the
+/// cloud that throw its error message.
+const WEBAUTHN_JS: &str = r#"
+const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function postJson(url, body) {
+  const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' });
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((json.error && json.error.message) || 'Something went wrong. Try again.');
+  return json;
+}
+function showError(message) {
+  const alert = document.getElementById('webauthn-error');
+  alert.textContent = message;
+  alert.hidden = false;
+}
+"#;
+
 const MARK: &str = r#"<svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M6 18V8.5L12 5l6 3.5V18M9 18v-6h6v6" fill="none" stroke="var(--background)" stroke-width="1.8" stroke-linejoin="round"/></svg>"#;
 
-/// A whole page: `heading` over `body` (trusted HTML).
+/// A whole page: `heading` over `body` (trusted HTML), whose forms post
+/// only to the cloud itself.
 pub fn page(status: StatusCode, title: &str, heading: &str, subtitle: Option<&str>, body: &str) -> Response {
+    scripted(status, title, heading, subtitle, body, None, &[])
+}
+
+/// `value` as a JavaScript string literal that is safe inside a `<script>`
+/// element: JSON, with `<`, `>`, `&`, U+2028 and U+2029 escaped so that no
+/// value can close the element or start markup.
+pub fn script_string(value: &str) -> String {
+    serde_json::to_string(value)
+        .expect("a string")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// A page that runs `script` (trusted), which may call the cloud itself
+/// (WebAuthn ceremonies). Its forms may post to the cloud and, through the
+/// cloud's redirects, land on `form_targets` (origins such as the OAuth
+/// client a sign-in returns to).
+pub fn scripted(
+    status: StatusCode,
+    title: &str,
+    heading: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    script: Option<&str>,
+    form_targets: &[String],
+) -> Response {
     let nonce = random_secret();
     let subtitle = subtitle.map(|s| format!(r#"<p class="sub">{}</p>"#, escape(s))).unwrap_or_default();
     let html = format!(
@@ -111,13 +162,18 @@ pub fn page(status: StatusCode, title: &str, heading: &str, subtitle: Option<&st
 <header>{MARK}<div><h1>{heading}</h1>{subtitle}</div></header>
 {body}
 </main>
+{script}
 </body>
 </html>"#,
         title = escape(title),
         heading = escape(heading),
+        script = script.map(|js| format!(r#"<script nonce="{nonce}">{WEBAUTHN_JS}{js}</script>"#)).unwrap_or_default(),
     );
+    let scripts =
+        if script.is_some() { format!("script-src 'nonce-{nonce}'; connect-src 'self'; ") } else { String::new() };
+    let targets: String = form_targets.iter().map(|origin| format!(" {origin}")).collect();
     let csp = format!(
-        "default-src 'none'; style-src 'nonce-{nonce}'; img-src 'self' data:; form-action 'self' https: http:; \
+        "default-src 'none'; {scripts}style-src 'nonce-{nonce}'; img-src 'self' data:; form-action 'self'{targets}; \
          frame-ancestors 'none'; base-uri 'none'"
     );
     let mut response = (status, Html(html)).into_response();

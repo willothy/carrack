@@ -13,6 +13,7 @@ export const queries = {
   members: ({ org, client }: OrgScope) =>
     queryOptions({ queryKey: [org.slug, 'members'], queryFn: () => client.members(org.slug), retry: false }),
   teams: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'teams'], queryFn: () => client.teams(org.slug), retry: false }),
+  orgSecurity: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'security'], queryFn: () => client.orgSecurity(org.slug), retry: false }),
   scim: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'scim'], queryFn: () => client.scim(org.slug), retry: false }),
   sso: ({ org, client }: OrgScope) => queryOptions({ queryKey: [org.slug, 'sso'], queryFn: () => client.sso(org.slug), retry: false }),
   ssoDomains: ({ org, client }: OrgScope) =>

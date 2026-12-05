@@ -287,6 +287,7 @@ rotate each kind.
 | `mail_from` | `GANTRY_CLOUD_MAIL_FROM` | `Gantry <no-reply@gantry.dev>` |  |
 | `dns_server` | `GANTRY_CLOUD_DNS_SERVER` |  | A DNS server (address:port) for the TXT lookups that verify company domains, instead of the system's resolver. |
 | `signup_allowlist` | `GANTRY_CLOUD_SIGNUP_ALLOWLIST` |  | Limit new accounts to these comma-separated emails (ada@example.com) and domains (@example.com). Existing users always sign in, and sign-in links go only to allowed addresses and existing users. Unset, anyone may sign up. |
+| `webauthn_rp_id` | `GANTRY_CLOUD_WEBAUTHN_RP_ID` |  | The WebAuthn relying party id passkeys and security keys are bound to: the public URL's host (the default) or a domain it is under (auth.gantry.dev). Changing it orphans every registered key. |
 
 ### `[primary]`
 

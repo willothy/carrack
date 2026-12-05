@@ -641,7 +641,9 @@ export function OrgEnforcementCard() {
           When on, people whose email is at a verified domain can reach {scope.org.slug} only through {how}. Their sessions from any other sign-in
           {cloud ? ' (an email link, GitHub, or Google)' : ''} stop working here at once and they are asked to sign in again. Their personal API
           tokens stop too until they authorize them on the Tokens page while signed in through SSO; tokens owned by the org and trusted publishing
-          keep working. People at other domains are not affected. Every change is recorded in the audit log.
+          keep working. They sign in through your company's single sign-on, so your identity provider's MFA applies to
+          them instead of their own Gantry two-factor authentication: your company controls those mailboxes. People at other domains are not
+          affected. Every change is recorded in the audit log.
         </>
       }
       confirmDescription={`People at ${data?.domains.join(', ')} will be signed out of ${scope.org.slug} unless they signed in through ${how}. You must have signed in that way yourself.`}

@@ -44,6 +44,32 @@ export type CompanySsoBody =
       idp_initiated: boolean
       domains: string[]
     }
+/** A way to sign in: `github`, `google`, `email`, or `company:<id>`. */
+export type CloudIdentity = { provider: string; subject: string; email: string; created_at: string }
+export type CloudPasskey = { id: string; name: string; created_at: string; last_used_at: string | null }
+export type CloudSecurity = {
+  user: CloudUser
+  identities: CloudIdentity[]
+  /** Email links sign in unless the person unlinked email. */
+  email_sign_in: boolean
+  available: { github: boolean; google: boolean; passkeys: boolean }
+  two_factor: { enabled: boolean; totp: string | null; passkeys: CloudPasskey[]; recovery_codes_remaining: number }
+  /** Until when this browser may change the account without another second factor, after confirming one. */
+  step_up_until?: string | null
+}
+export type TotpSetup = { secret: string; uri: string; qr_svg: string }
+export type CloudSession = {
+  id: string
+  method: string | null
+  company_id: string | null
+  second_factor: string | null
+  ip: string | null
+  user_agent: string | null
+  created_at: string
+  last_seen_at: string | null
+  expires_at: string
+  current: boolean
+}
 
 async function call<T>(cloudUrl: string, method: string, path: string, init: { token?: string; json?: unknown; form?: URLSearchParams } = {}): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' }
@@ -122,6 +148,17 @@ export function createCloudClient(cloudUrl: string, token: string) {
     verifyCompanyDomain: (id: string, domain: string) => authed<Company>('POST', `/v1/companies/${seg(id)}/domains/${seg(domain)}/verify`),
     removeCompanyDomain: (id: string, domain: string) => authed<Company>('DELETE', `/v1/companies/${seg(id)}/domains/${seg(domain)}`),
     setCompanyEnforcement: (id: string, enforced: boolean) => authed<Company>('PUT', `/v1/companies/${seg(id)}/enforcement`, { enforced }),
+    security: () => authed<CloudSecurity>('GET', '/v1/me/security'),
+    beginTotp: (code?: string) => authed<TotpSetup>('POST', '/v1/me/two-factor/totp', { code }),
+    confirmTotp: (code: string) => authed<{ recovery_codes: string[] | null }>('POST', '/v1/me/two-factor/totp/confirm', { code }),
+    removeTotp: (code: string) => authed<void>('DELETE', '/v1/me/two-factor/totp', { code }),
+    removePasskey: (id: string, code: string) => authed<void>('DELETE', `/v1/me/two-factor/passkeys/${seg(id)}`, { code }),
+    regenerateRecoveryCodes: (code: string) => authed<{ recovery_codes: string[] }>('POST', '/v1/me/two-factor/recovery-codes', { code }),
+    linkEmail: (code?: string) => authed<void>('POST', '/v1/me/identities/email', { code }),
+    unlink: (provider: string, code?: string) => authed<void>('DELETE', `/v1/me/identities/${seg(provider)}`, { code }),
+    sessions: () => authed<CloudSession[]>('GET', '/v1/me/sessions'),
+    revokeSession: (id: string) => authed<void>('DELETE', `/v1/me/sessions/${seg(id)}`),
+    revokeOtherSessions: () => authed<{ revoked: number }>('POST', '/v1/me/sessions/revoke-others'),
   }
 }
 

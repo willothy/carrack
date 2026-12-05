@@ -1,4 +1,6 @@
-import { defineConfig, devices } from '@playwright/test'
+import { defineConfig, devices, type PlaywrightTestConfig } from '@playwright/test'
+
+type WebServer = Extract<NonNullable<PlaywrightTestConfig['webServer']>, unknown[]>[number]
 
 /**
  * Two dashboards under test:
@@ -6,7 +8,8 @@ import { defineConfig, devices } from '@playwright/test'
  * - Gantry Cloud against scripts/dev-cloud.sh (gantry-cloud, a hosted server, and a linked one), on
  *   DASHBOARD_CLOUD_PORT, reached as localhost (the primary host) and <slug>.gantry.localhost (linked servers).
  * Servers already listening are reused, except dev-cloud.sh, which starts fresh so every run sees the same seed.
- * Set PLAYWRIGHT_BASE_URL to test an already running self-hosted dashboard.
+ * Set PLAYWRIGHT_BASE_URL to test an already running self-hosted dashboard, and GANTRY_E2E=self-hosted or
+ * GANTRY_E2E=cloud to start only that side's servers (with --project to match).
  */
 const port = process.env.DASHBOARD_PORT ?? '3480'
 const cloudPort = process.env.DASHBOARD_CLOUD_PORT ?? '3481'
@@ -15,6 +18,7 @@ const cloudApiPort = process.env.GANTRY_DEV_CLOUD_PORT ?? '5581'
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${port}`
 const adaState = `${process.env.GANTRY_DEV_CLOUD_DIR ?? new URL('.gantry-cloud', import.meta.url).pathname}/ada-browser.json`
 const chrome = devices['Desktop Chrome']
+const side = process.env.GANTRY_E2E
 
 export default defineConfig({
   testDir: 'e2e',
@@ -28,10 +32,10 @@ export default defineConfig({
     { name: 'cloud-setup', testMatch: /cloud\.setup\.ts/, use: chrome },
     // The cloud screenshots need the seed untouched, so they run before the cloud tests change it.
     { name: 'cloud-screenshots', testMatch: /cloud-screenshots\.spec\.ts/, dependencies: ['cloud-setup'], use: { ...chrome, storageState: adaState } },
-    { name: 'cloud', testMatch: /cloud\.spec\.ts/, dependencies: ['cloud-screenshots'], use: { ...chrome, storageState: adaState } },
+    { name: 'cloud', testMatch: /cloud(-security)?\.spec\.ts/, dependencies: ['cloud-screenshots'], use: { ...chrome, storageState: adaState } },
   ],
   webServer: [
-    ...(process.env.PLAYWRIGHT_BASE_URL
+    ...(process.env.PLAYWRIGHT_BASE_URL || side === 'cloud'
       ? []
       : [
           { command: 'scripts/dev-gantry.sh', url: `http://localhost:${gantryPort}/healthz`, reuseExistingServer: true, timeout: 120_000 },
@@ -43,13 +47,19 @@ export default defineConfig({
             timeout: 120_000,
           },
         ]),
+    ...(side === 'self-hosted' ? [] : cloudServers()),
+  ],
+})
+
+function cloudServers(): WebServer[] {
+  return [
     {
       command: 'scripts/dev-cloud.sh',
       url: `http://localhost:${cloudApiPort}/healthz`,
       reuseExistingServer: false,
       timeout: 120_000,
       // SIGTERM lets the script stop its servers and remove its Postgres container.
-      gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
+      gracefulShutdown: { signal: 'SIGTERM' as const, timeout: 10_000 },
     },
     {
       // Vite allows one dev server per project unless told otherwise.
@@ -64,5 +74,5 @@ export default defineConfig({
       reuseExistingServer: true,
       timeout: 120_000,
     },
-  ],
-})
+  ]
+}

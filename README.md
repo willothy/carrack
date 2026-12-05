@@ -33,7 +33,12 @@ docker run -p 8080:8080 -v gantry-data:/data \
 
 On its first start an empty server logs a setup URL and a one-time setup token, valid for an hour. Open
 `https://registry.example.com/setup`, enter the token, and keep the instance administrator token it shows
-(`export GANTRY_TOKEN=gty_…`, as the examples below use it). For automation, set
+(`export GANTRY_TOKEN=gty_…`, as the examples below use it). The dashboard's `/setup` does the same and goes on to
+create the first org and connect its single sign-on; the first person to sign in through it within the hour becomes
+an instance administrator. Instance administrator is a role people hold: they grant and revoke it to each other under
+Instance → Administrators (`GET /api/v1/instance/admins`, `PUT`/`DELETE /api/v1/instance/admins/{user}`, audited), and
+it applies to their dashboard sessions. API tokens, the setup one included, are for the CLI and automation; the
+dashboard never signs in with one. For automation, set
 `GANTRY_BOOTSTRAP_TOKEN` to a token from `gantry token generate` instead (and `GANTRY_BOOTSTRAP_TOKEN_EXPIRES=24h`),
 then revoke it once setup is done. On AWS, GCP, Azure, or Fly, leave out the access keys and use the platform's
 workload identity ([docs/secrets.md](docs/secrets.md#keyless-bucket-access)).
@@ -266,6 +271,26 @@ it, existing accounts keep signing in, and sign-in links go only to listed addre
 answers `/healthz` (liveness) and `/readyz` (its database answers). The hosted platform Gantry runs is described in
 [docs/operations/cloud-production.md](docs/operations/cloud-production.md).
 
+#### Two-factor authentication and sessions
+
+Gantry Cloud accounts can turn on two-factor authentication in the dashboard under Account → Sign-in & security: an
+authenticator app (TOTP; each 30-second code works once), passkeys and security keys (WebAuthn), and ten single-use
+recovery codes, shown once when the first factor is added. After that, signing in with GitHub, Google, or an email link
+asks for a code or a passkey, and passing it replaces the browser's session with a new one. Adding a factor or
+a way to sign in, removing one, or regenerating codes needs a current code, or a passkey on the cloud's
+`/account/verify` page, which lets that browser change the account for five minutes. Over HTTPS the session cookie is
+`__Host-gantry_cloud`. Wrong codes are limited to 5 per 15 minutes
+and 20 per day per account. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second
+factor: the company's identity provider decides that, and the ID token's `amr` says how the person signed in. Passkeys
+are bound to `GANTRY_CLOUD_WEBAUTHN_RP_ID` (default: the cloud's public host; `auth.gantry.willothy.dev` in
+production), so changing it orphans every passkey.
+
+Account → Sessions lists the browsers signed in to Gantry Cloud and the sessions on the registry server
+(`GET /v1/me/sessions` on the cloud, `GET /api/v1/me/sessions` on the server). Signing one out also revokes the tokens
+it issued, and "Sign out others" ends every session but the current one. An org's Security page gathers its single
+sign-on and SCIM provisioning; on self-hosted servers everyone signs in through the org's identity provider, so second
+factors are configured there.
+
 ### Provisioning (SCIM) and suspending people
 
 Point Okta, Entra ID, or any SCIM 2.0 client at the org's endpoint with its bearer token. Users become members and
@@ -299,6 +324,16 @@ transaction, so their next `docker pull`, `npm install`, or `cargo fetch` fails;
 everywhere and blocks sign-in. Reactivating restores the membership but not the revoked tokens. Org-owned tokens
 they created and trusted publishing keep working. Every step is audited and reaches webhooks as `member.*` and
 `token.*` events.
+
+### Deleting a registry
+
+An org administrator deletes a registry from its Settings tab in the dashboard (typing its name to confirm) or with
+`DELETE /api/v1/orgs/acme/registries/containers`. Every package, version, tag, pull-through cache entry, and registry
+policy goes with it. Grants that name exactly that registry are cleaned up so that a new registry with the same name
+starts with no access: tokens holding one are revoked, teams lose the grant, trust policies naming it are deleted, and
+webhooks filtered to it are disabled (`disabled_reason: "registry_deleted"`). Wildcard grants (`"registries": "*"`)
+are left alone, by design. Blobs are not deleted on the spot: the next garbage collection frees the ones no other
+registry references, and blobs another registry still uses stay.
 
 ### Retention and garbage collection
 
@@ -519,8 +554,8 @@ with a strict nonce-based Content Security Policy whose `connect-src` allows onl
 
 The dashboard runs in one of three shapes (see [docs/architecture.md](docs/architecture.md#dashboard)):
 
-- **Full self-hosted** (`GANTRY_API_URL`): one Gantry server. People sign in with an API token or, when their org
-  has it configured, the org's single sign-on.
+- **Full self-hosted** (`GANTRY_API_URL`): one Gantry server. People sign in through their org's single sign-on; a new
+  server is set up at `/setup`.
 - **Gantry Cloud, hosted** (the host is `GANTRY_CLOUD_PRIMARY_HOST`): the Gantry-run server from Gantry Cloud.
   People sign in (or create their account) at Gantry Cloud with the methods it has configured, before the registry is
   involved, then pick an org, accept invitations, create orgs, and register self-hosted servers in the Self-host area.
@@ -552,8 +587,10 @@ the build detects Vercel and emits its output format (`pnpm build:vercel` reprod
 
 To develop, `scripts/dev-gantry.sh` runs a Gantry on port 5480 and seeds it once with OCI, npm, and cargo packages
 published by the real clients, plus a Dex identity provider on port 5591 for single sign-on (it needs a built gantry,
-docker, node, cargo, jq, and openssl). Sign in to org `acme` with the token it writes to `dashboard/.gantry/admin-token`,
-or with single sign-on as `ada@example.com` or `grace@example.com`, password `password`:
+docker, node, cargo, jq, and openssl). Sign in to org `acme` with single sign-on as
+`ada@example.com` (an acme administrator; the tests also make her an instance administrator), `grace@example.com`,
+or `lin@example.com` (whom only the sessions test uses), password `password`. The tokens it writes to
+`dashboard/.gantry/` are for the CLI and the tests:
 
 ```sh
 cargo build -p gantry-server
@@ -561,13 +598,16 @@ cd dashboard
 scripts/dev-gantry.sh &                                  # state in dashboard/.gantry; delete it to reseed
 GANTRY_API_URL=http://localhost:5480 pnpm dev            # http://localhost:3480
 pnpm test                                                # Playwright tests; starts what is not running
-SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts e2e/cloud-screenshots.spec.ts  # light and dark
+SCREENSHOTS_DIR=/tmp/shots pnpm test e2e/screenshots.spec.ts e2e/shell-screenshots.spec.ts e2e/cloud-screenshots.spec.ts e2e/cloud-security.spec.ts  # light and dark
 pnpm exec playwright test -c playwright.saml.config.ts   # SAML setup and sign-in against Keycloak (5248, 5249, 8481)
 ```
 
 The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_PORT`, `GANTRY_DEV_DEX_PORT`,
 `GANTRY_DEV_DEX_CONTAINER`, and `GANTRY_DEV_DASHBOARDS`; point the tests at a running dashboard with
-`PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly).
+`PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly). `e2e/setup.spec.ts` starts its
+own empty Gantry and dashboard on `GANTRY_DEV_SETUP_PORT` and `GANTRY_DEV_SETUP_DASHBOARD_PORT` (default 5586 and 5587)
+and walks `/setup` to a garbage collection run. `GANTRY_E2E=self-hosted` or `GANTRY_E2E=cloud` starts only that side's
+servers.
 
 The `cloud` Playwright project tests the hosted and linked shapes against the real Gantry Cloud:
 `scripts/dev-cloud.sh` starts gantry-cloud on Postgres in dev mode (sign-in links go to its log), a hosted server, and

@@ -64,7 +64,17 @@ pub fn user_claims(user: &User, companies: &[String]) -> Value {
     })
 }
 
-type CodeRow = (String, String, String, String, Option<String>, Option<String>, SqlJson<Vec<String>>);
+type CodeRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    SqlJson<Vec<String>>,
+    Option<SqlJson<Vec<String>>>,
+    Option<String>,
+);
 
 pub async fn token(
     State(cloud): State<Arc<Cloud>>,
@@ -115,14 +125,14 @@ pub async fn token(
     };
     let row: Option<CodeRow> = sqlx::query_as(
         "DELETE FROM auth_codes WHERE id = $1 AND expires_at > now() \
-         RETURNING client_id, user_id, redirect_uri, scope, nonce, code_challenge, companies",
+         RETURNING client_id, user_id, redirect_uri, scope, nonce, code_challenge, companies, amr, session_id",
     )
     .bind(hash_secret(&code))
     .fetch_optional(&cloud.db)
     .await
     .map_err(db_err)?;
     let invalid_grant = |why: &str| Ok(oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", why));
-    let Some((code_client, user_id, redirect_uri, scope, nonce, challenge, companies)) = row else {
+    let Some((code_client, user_id, redirect_uri, scope, nonce, challenge, companies, amr, session_id)) = row else {
         return invalid_grant("the code is invalid, expired, or already used");
     };
     if code_client != client.id() || form.redirect_uri.as_deref() != Some(redirect_uri.as_str()) {
@@ -143,8 +153,29 @@ pub async fn token(
     let ttl = if scopes.contains(&"cloud") { CLOUD_TOKEN_TTL } else { USERINFO_TOKEN_TTL };
 
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    // The session that signed in must still be live. `FOR SHARE` holds off a
+    // concurrent revoke until this token exists, so the revoke sees it and
+    // revokes it too.
+    if let Some(session) = &session_id {
+        let live: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now() FOR SHARE",
+        )
+        .bind(session)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if live.is_none() {
+            return invalid_grant("the session the code was issued to has ended");
+        }
+    }
     let (token_id, access_token) =
         accounts::issue_token(&mut tx, &user.id, Some(client.id()), &scope, &companies.0, ttl).await?;
+    sqlx::query("UPDATE api_tokens SET session_id = $2 WHERE id = $1")
+        .bind(&token_id)
+        .bind(&session_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
     let details = json!({ "client_id": client.id(), "scope": scope, "token_id": token_id });
     audit::append(&mut tx, &audit::record(user.actor(Some(&token_id)), &origin, "oauth.token", client.id(), details))
         .await?;
@@ -160,6 +191,9 @@ pub async fn token(
         let now = Utc::now().timestamp();
         let mut claims = user_claims(&user, &companies.0);
         claims["sso_domains"] = json!(crate::sso::sso_domains(&cloud, &user.email, &companies.0).await?);
+        if let Some(SqlJson(amr)) = &amr {
+            claims["amr"] = json!(amr);
+        }
         let extra = json!({
             "iss": cloud.issuer,
             "aud": client.id(),

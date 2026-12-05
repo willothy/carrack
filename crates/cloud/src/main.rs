@@ -167,6 +167,11 @@ struct CloudArgs {
     /// may sign up.
     #[arg(help_heading = "Sign-in", long, env = "GANTRY_CLOUD_SIGNUP_ALLOWLIST", value_delimiter = ',')]
     signup_allowlist: Vec<String>,
+    /// The WebAuthn relying party id passkeys and security keys are bound
+    /// to: the public URL's host (the default) or a domain it is under
+    /// (auth.gantry.dev). Changing it orphans every registered key.
+    #[arg(help_heading = "Sign-in", long, env = "GANTRY_CLOUD_WEBAUTHN_RP_ID")]
+    webauthn_rp_id: Option<String>,
 
     /// The hosted dashboard's host (app.gantry.dev).
     #[arg(help_heading = "Hosted server", long, env = "GANTRY_CLOUD_PRIMARY_HOST")]
@@ -251,6 +256,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
     let client_ip = ClientIp::configured(args.client_ip_header, args.trust_proxy_headers);
     let key_rotation = args.key_rotation.0;
     let dns = args.dns_server.map_or(Dns::System, Dns::Server);
+    let webauthn_rp_id = args.webauthn_rp_id;
     let config = move |encryption_key| Config {
         public_url,
         encryption_key,
@@ -266,6 +272,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
         client_ip,
         key_rotation,
         signup_allowlist,
+        webauthn_rp_id,
     };
     Ok(Settings {
         config: Box::new(config),

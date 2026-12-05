@@ -2,20 +2,23 @@ import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { CornerDownLeftIcon, PackageSearchIcon, SearchIcon } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 import { useDebounced } from '@/hooks/use-debounced'
-import type { PackageSummary } from '@/lib/api'
-import { useOrg } from '@/lib/context'
+import { useOptionalOrg } from '@/lib/context'
 import { formatRelative } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { FormatBadge } from './registry'
+import { OrgTile, useKnownOrgs } from './shell'
 import { Spinner } from './ui/spinner'
 
 /**
- * Org-wide package search in the header: a field-shaped trigger, and a palette that searches every registry the
- * credential can read. Opens with ⌘K, Ctrl+K, or `/`. It is used many times a day, so it opens without motion.
+ * Search in the header of every page: a field-shaped trigger, and a palette that finds organizations and, inside an
+ * org, packages in every registry the credential can read. Opens with ⌘K, Ctrl+K, or `/`. It is used many times a
+ * day, so it opens without motion.
  */
-export function PackageSearch() {
+export function Search() {
+  const scope = useOptionalOrg()
+  const label = scope ? 'Search packages' : 'Search organizations'
   const [open, setOpen] = useState(false)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -32,16 +35,16 @@ export function PackageSearch() {
     <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
       <DialogPrimitive.Trigger
         className="group flex h-8 w-full max-w-72 items-center gap-2 rounded-lg border border-input bg-card px-2.5 text-sm text-muted-foreground transition-colors duration-150 hover:border-ring/40 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/30 focus-visible:outline-none"
-        aria-label="Search packages"
+        aria-label={label}
       >
         <SearchIcon className="size-3.5" />
-        <span className="flex-1 text-left">Search packages</span>
+        <span className="flex-1 text-left">{label}</span>
         <kbd className="hidden rounded border bg-muted px-1.5 font-sans text-[11px] text-muted-foreground sm:inline">⌘K</kbd>
       </DialogPrimitive.Trigger>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/20 dark:bg-black/50" />
         <DialogPrimitive.Popup className="fixed top-[12vh] left-1/2 z-50 w-[min(640px,calc(100%-2rem))] -translate-x-1/2 overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-pop ring-1 ring-foreground/10 outline-none">
-          <DialogPrimitive.Title className="sr-only">Search packages</DialogPrimitive.Title>
+          <DialogPrimitive.Title className="sr-only">{label}</DialogPrimitive.Title>
           <Palette onDone={() => setOpen(false)} />
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>
@@ -49,26 +52,56 @@ export function PackageSearch() {
   )
 }
 
+type Result = { key: string; title: string; detail: string; badge?: ReactNode; go: () => void }
+
 function Palette({ onDone }: { onDone: () => void }) {
-  const { org, client } = useOrg()
+  const scope = useOptionalOrg()
   const navigate = useNavigate()
+  const orgs = useKnownOrgs()
   const listId = useId()
   const [text, setText] = useState('')
   const [active, setActive] = useState(0)
   const query = useDebounced(text.trim(), 120)
   const results = useQuery({
-    queryKey: [org.slug, 'search', query],
-    queryFn: () => client.searchPackages(org.slug, query, { limit: 20 }),
-    enabled: query !== '',
+    queryKey: [scope?.org.slug, 'search', query],
+    queryFn: () => scope!.client.searchPackages(scope!.org.slug, query, { limit: 20 }),
+    enabled: scope !== null && query !== '',
     placeholderData: keepPreviousData,
     staleTime: 10_000,
   })
-  const packages = query && results.data ? results.data.packages : []
-  const open = (p: PackageSummary) => {
+  const needle = text.trim().toLowerCase()
+  const items: Result[] = []
+  if (!scope || needle) {
+    for (const { org } of orgs) {
+      if (needle && !`${org.name} ${org.slug}`.toLowerCase().includes(needle)) continue
+      if (scope && org.slug === scope.org.slug) continue
+      items.push({
+        key: `org:${org.slug}`,
+        title: org.name || org.slug,
+        detail: scope ? `Switch to ${org.slug}` : org.slug,
+        badge: <OrgTile name={org.name || org.slug} small />,
+        go: () => navigate({ to: '/$org', params: { org: org.slug } }),
+      })
+    }
+  }
+  if (scope && query && results.data) {
+    for (const p of results.data.packages) {
+      const version = p.latest_version && (p.format === 'oci' ? p.latest_version.slice(0, 19) : p.latest_version)
+      items.push({
+        key: p.id,
+        title: p.name,
+        detail: [p.registry, version, p.latest_published_at && formatRelative(p.latest_published_at)].filter(Boolean).join(' · '),
+        badge: <FormatBadge format={p.format} />,
+        go: () => navigate({ to: '/$org/registries/$registry/packages/$', params: { org: scope.org.slug, registry: p.registry, _splat: p.name } }),
+      })
+    }
+  }
+  const choose = (item: Result) => {
     onDone()
-    navigate({ to: '/$org/registries/$registry/packages/$', params: { org: org.slug, registry: p.registry, _splat: p.name } })
+    item.go()
   }
   const optionId = (i: number) => `${listId}-${i}`
+  const placeholder = scope ? 'Search packages in every registry, or organizations' : 'Search organizations'
 
   return (
     <div className="flex flex-col">
@@ -77,11 +110,11 @@ function Palette({ onDone }: { onDone: () => void }) {
         <input
           autoFocus
           role="combobox"
-          aria-expanded={packages.length > 0}
+          aria-expanded={items.length > 0}
           aria-controls={listId}
-          aria-activedescendant={packages.length > 0 ? optionId(active) : undefined}
-          aria-label="Search packages"
-          placeholder="Search packages in every registry"
+          aria-activedescendant={items.length > 0 ? optionId(active) : undefined}
+          aria-label={placeholder}
+          placeholder={placeholder}
           value={text}
           onChange={(e) => {
             setText(e.target.value)
@@ -90,10 +123,10 @@ function Palette({ onDone }: { onDone: () => void }) {
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
-              if (packages.length) setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : packages.length - 1)) % packages.length)
-            } else if (e.key === 'Enter' && packages[active]) {
+              if (items.length) setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length)
+            } else if (e.key === 'Enter' && items[active]) {
               e.preventDefault()
-              open(packages[active])
+              choose(items[active])
             }
           }}
           className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground"
@@ -101,41 +134,36 @@ function Palette({ onDone }: { onDone: () => void }) {
         {results.isFetching && <Spinner className="size-3.5 text-muted-foreground" />}
       </div>
       <div className="max-h-[min(420px,60vh)] overflow-y-auto p-1.5">
-        {!query ? (
-          <Hint>Names match anywhere, ignoring case and treating - and _ alike.</Hint>
-        ) : results.isError ? (
-          <Hint>{results.error.message}</Hint>
-        ) : results.data && packages.length === 0 ? (
-          <Hint>
-            <PackageSearchIcon className="mx-auto mb-2 size-5 text-subtle" />
-            No packages match “{query}”.
-          </Hint>
+        {items.length === 0 ? (
+          !needle ? (
+            <Hint>Names match anywhere, ignoring case and treating - and _ alike.</Hint>
+          ) : results.isError ? (
+            <Hint>{results.error.message}</Hint>
+          ) : scope && (results.isPending || results.isFetching) ? (
+            <Hint>Searching…</Hint>
+          ) : (
+            <Hint>
+              <PackageSearchIcon className="mx-auto mb-2 size-5 text-subtle" />
+              {scope ? `No packages match “${text.trim()}”.` : `No organizations match “${text.trim()}”.`}
+            </Hint>
+          )
         ) : (
-          <ul id={listId} role="listbox" aria-label="Packages">
-            {packages.map((p, i) => (
+          <ul id={listId} role="listbox" aria-label="Results">
+            {items.map((item, i) => (
               <li
-                key={p.id}
+                key={item.key}
                 id={optionId(i)}
                 role="option"
                 aria-selected={i === active}
                 onMouseMove={() => setActive(i)}
-                onClick={() => open(p)}
+                onClick={() => choose(item)}
                 className={cn('flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2', i === active && 'bg-accent')}
               >
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate font-mono text-[13px] font-medium">{p.name}</span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {p.registry}
-                    {p.latest_version && (
-                      <>
-                        {' · '}
-                        <span className="font-mono">{p.format === 'oci' ? p.latest_version.slice(0, 19) : p.latest_version}</span>
-                        {p.latest_published_at && ` · ${formatRelative(p.latest_published_at)}`}
-                      </>
-                    )}
-                  </span>
+                  <span className="truncate font-mono text-[13px] font-medium">{item.title}</span>
+                  <span className="truncate text-xs text-muted-foreground">{item.detail}</span>
                 </div>
-                <FormatBadge format={p.format} />
+                {item.badge}
                 <CornerDownLeftIcon className={cn('size-3.5 text-muted-foreground', i !== active && 'invisible')} />
               </li>
             ))}
