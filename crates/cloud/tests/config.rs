@@ -41,3 +41,20 @@ fn the_database_url_comes_from_a_file() {
     assert!(output.status.success(), "{}{stdout}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("# config file"), "{stdout}");
 }
+
+#[test]
+fn the_signup_allowlist_takes_emails_and_domains() {
+    let url = [("GANTRY_CLOUD_DATABASE_URL", "postgres://cloud@db.internal/cloud")];
+    let allow = |list: &'static str| {
+        let mut env = url.to_vec();
+        env.push(("GANTRY_CLOUD_SIGNUP_ALLOWLIST", list));
+        config_check(&env, &[])
+    };
+    let output = allow("Will@Example.com, @corp.example");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    for bad in ["example.com", "@localhost", "a@b@c.com"] {
+        let output = allow(bad);
+        assert!(!output.status.success(), "{bad} was accepted");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not an email or an @domain"), "{bad}");
+    }
+}

@@ -3,8 +3,9 @@
 //! follow links do not use them up.
 //!
 //! Links are rate-limited per address and per client address, so the cloud
-//! cannot be used to flood an inbox. A refused request gets the same page as
-//! a sent one.
+//! cannot be used to flood an inbox. While sign-ups are limited to an
+//! allowlist, links go only to allowed addresses and existing users. A
+//! refused request gets the same page as a sent one.
 
 use std::sync::Arc;
 
@@ -50,9 +51,25 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
     if !plausible || email.len() > 254 {
         return pages::error(StatusCode::BAD_REQUEST, "Enter a valid email address.");
     }
+    let allowed = cloud.config.may_sign_up(&email)
+        || match sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)")
+            .bind(&email)
+            .fetch_one(&cloud.db)
+            .await
+        {
+            Ok(exists) => exists,
+            Err(err) => return failure(db_err(err)),
+        };
     let token = random_secret();
     let return_to = safe_return(form.return_to.as_deref());
-    match store(&cloud, &email, origin.ip.as_deref(), &token, &return_to).await {
+    let stored = match allowed {
+        true => store(&cloud, &email, origin.ip.as_deref(), &token, &return_to).await,
+        false => {
+            tracing::info!("refused a sign-in link to an address that may not sign up");
+            Ok(false)
+        }
+    };
+    match stored {
         Ok(true) => {
             let link = format!("{}/login/email/verify?token={token}", cloud.issuer);
             let mail = Mail {
@@ -66,7 +83,8 @@ pub async fn send(State(cloud): State<Arc<Cloud>>, origin: Origin, Form(form): F
                 return failure(err);
             }
         }
-        Ok(false) => tracing::warn!(ip = origin.ip, "refused a sign-in link over the rate limit"),
+        Ok(false) if allowed => tracing::warn!(ip = origin.ip, "refused a sign-in link over the rate limit"),
+        Ok(false) => {}
         Err(err) => return failure(db_err(err)),
     }
     pages::notice(

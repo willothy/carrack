@@ -60,6 +60,8 @@ pub struct Options {
     pub outbound: Option<Vec<ipnet::IpNet>>,
     /// The hosted server's URL; `PRIMARY_API` by default.
     pub primary_api: Option<String>,
+    /// Who may create an account; anyone by default.
+    pub signup_allowlist: Vec<String>,
 }
 
 pub async fn cloud(options: Options) -> Option<TestCloud> {
@@ -94,6 +96,7 @@ pub async fn cloud(options: Options) -> Option<TestCloud> {
         dev: true,
         trust_proxy_headers: false,
         key_rotation: chrono::TimeDelta::days(30),
+        signup_allowlist: options.signup_allowlist,
     };
     let cloud = Cloud::connect(&schema.url(), 4, config).await.unwrap();
     let app = cloud.router().into_make_service_with_connect_info::<SocketAddr>();

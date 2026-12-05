@@ -276,6 +276,7 @@ rotate each kind.
 | `google_issuer` | `GANTRY_CLOUD_GOOGLE_ISSUER` | `https://accounts.google.com` |  |
 | `smtp_url` | `GANTRY_CLOUD_SMTP_URL` |  | SMTP server for sign-in links: smtps://user:pass@host or smtp://host:port. Unset, links are only logged, which needs GANTRY_CLOUD_DEV. Read at startup. Secret: takes `file:` and `env:` references, or `GANTRY_CLOUD_SMTP_URL_FILE`. |
 | `mail_from` | `GANTRY_CLOUD_MAIL_FROM` | `Gantry <no-reply@gantry.dev>` |  |
+| `signup_allowlist` | `GANTRY_CLOUD_SIGNUP_ALLOWLIST` |  | Limit new accounts to these comma-separated emails (ada@example.com) and domains (@example.com). Existing users always sign in, and sign-in links go only to allowed addresses and existing users. Unset, anyone may sign up. |
 
 ### `[primary]`
 

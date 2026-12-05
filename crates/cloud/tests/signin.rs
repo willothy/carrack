@@ -352,3 +352,83 @@ async fn magic_links_are_rate_limited() {
     let response = browser.post_form(&format!("{}/login/email/verify", cloud.url), &[("token", &token)]).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }
+
+/// With an allowlist, only listed emails and domains create accounts, by
+/// every method, checked against each provider's verified email; sign-in
+/// links go to no one else; users from before the allowlist still sign in.
+#[tokio::test]
+async fn sign_ups_are_limited_to_the_allowlist() {
+    let (github, base) = FakeGitHub::start().await;
+    let github_config = GitHub {
+        client_id: "gh-client".into(),
+        client_secret: "gh-secret".into(),
+        url: base.parse().unwrap(),
+        api_url: format!("{base}/api/").parse().unwrap(),
+    };
+    let google = Idp::start("google-client", "google-secret").await;
+    let google_config =
+        Google { client_id: "google-client".into(), client_secret: "google-secret".into(), issuer: google.issuer() };
+    let options = Options {
+        github: Some(github_config),
+        google: Some(google_config),
+        signup_allowlist: vec!["ada@example.test".to_owned(), "@corp.test".to_owned()],
+        ..Default::default()
+    };
+    let Some(cloud) = support::cloud(options).await else { return };
+    let signed_in = |email: &str| format!("Signed in as <strong>{email}</strong>");
+
+    // Listed: by email link, GitHub, and Google.
+    cloud.sign_in_by_email(&mut Browser::new(), "Ada@Example.test").await;
+    github.set(7, "bob", json!([{ "email": "bob@corp.test", "primary": true, "verified": true }]));
+    let page = Browser::new().follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("bob@corp.test")));
+    google.set_user("g-1", "carol@corp.test", true);
+    let page = Browser::new().follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("carol@corp.test")));
+
+    // Unlisted: the same page, but no link is mailed.
+    for email in ["eve@example.test", "eve@sub.corp.test"] {
+        let response =
+            cloud.http.post(format!("{}/login/email", cloud.url)).form(&[("email", email)]).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.text().await.unwrap().contains(&format!("If {email} can receive mail")));
+        assert!(cloud.outbox.lock().unwrap().iter().all(|m| m.to != email), "no link to {email}");
+    }
+    // Unlisted by GitHub or Google: refused, even when an unverified listed
+    // address is also on the account.
+    github.set(
+        9,
+        "eve",
+        json!([
+            { "email": "eve@example.test", "primary": true, "verified": true },
+            { "email": "ada2@corp.test", "primary": false, "verified": false },
+        ]),
+    );
+    let mut eve = Browser::new();
+    let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(page.text().await.unwrap().contains("Sign-ups are closed"));
+    google.set_user("g-2", "mallory@example.test", true);
+    let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(page.text().await.unwrap().contains("Sign-ups are closed"));
+    google.set_user("g-3", "dave@corp.test", false);
+    let page = eve.follow_to_page(&format!("{}/login/google", cloud.url)).await;
+    assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+    assert!(eve.cookie.is_none());
+
+    let mut db = <sqlx::PgConnection as sqlx::Connection>::connect(&cloud.db_url()).await.unwrap();
+    let users: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM users ORDER BY email").fetch_all(&mut db).await.unwrap();
+    assert_eq!(users, ["ada@example.test", "bob@corp.test", "carol@corp.test"]);
+
+    // A user from before the allowlist signs in by any method.
+    sqlx::query("INSERT INTO users (id, email, created_at) VALUES ('early', 'eve@example.test', now())")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    let page = eve.follow_to_page(&format!("{}/login/github", cloud.url)).await;
+    assert!(page.text().await.unwrap().contains(&signed_in("eve@example.test")));
+    cloud.sign_in_by_email(&mut Browser::new(), "eve@example.test").await;
+    cloud.cloud.verify_audit().await.unwrap();
+}

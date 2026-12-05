@@ -147,6 +147,12 @@ struct CloudArgs {
         default_value = "Gantry <no-reply@gantry.dev>"
     )]
     mail_from: String,
+    /// Limit new accounts to these comma-separated emails (ada@example.com)
+    /// and domains (@example.com). Existing users always sign in, and sign-in
+    /// links go only to allowed addresses and existing users. Unset, anyone
+    /// may sign up.
+    #[arg(help_heading = "Sign-in", long, env = "GANTRY_CLOUD_SIGNUP_ALLOWLIST", value_delimiter = ',')]
+    signup_allowlist: Vec<String>,
 
     /// The hosted dashboard's host (app.gantry.dev).
     #[arg(help_heading = "Hosted server", long, env = "GANTRY_CLOUD_PRIMARY_HOST")]
@@ -211,6 +217,16 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
         (None, None, None) => None,
         _ => bail!("the hosted server needs GANTRY_CLOUD_PRIMARY_API_URL, _CLIENT_ID, and _CLIENT_SECRET"),
     };
+    let signup_allowlist = args
+        .signup_allowlist
+        .iter()
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| match entry.split_once('@') {
+            Some((_, domain)) if domain.contains('.') && !domain.contains('@') => Ok(entry),
+            _ => Err(anyhow::anyhow!("GANTRY_CLOUD_SIGNUP_ALLOWLIST: {entry} is not an email or an @domain")),
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let keyring = args.keyring.load()?;
     if keyring.is_empty() {
         bail!("set an encryption key: GANTRY_ENCRYPTION_KEYS, GANTRY_KMS_KEY, or GANTRY_ENCRYPTION_KEY");
@@ -233,6 +249,7 @@ fn settings(args: CloudArgs) -> anyhow::Result<Settings> {
         dev,
         trust_proxy_headers,
         key_rotation,
+        signup_allowlist,
     };
     Ok(Settings {
         config: Box::new(config),
