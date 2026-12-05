@@ -1,0 +1,46 @@
+# One Gantry whose metadata is logged to the storage bucket: the bucket is the only state, and the data volume
+# is a cache that a fresh container restores from the log. Exactly one Gantry may run (a second is fenced and
+# exits), so never scale this service; on an orchestrator, replace it with a Recreate rollout.
+#
+#   export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm ghcr.io/willothy/gantry token generate)
+#   docker compose -f deploy/compose/bucket-log.yml up -d
+
+name: gantry-bucket-log
+
+include: [minio.yml]
+
+services:
+  gantry:
+    image: ${GANTRY_IMAGE:-ghcr.io/willothy/gantry}:${GANTRY_TAG:-latest}
+    restart: unless-stopped
+    ports: ["${GANTRY_PORT:-8080}:8080"]
+    depends_on:
+      minio-bucket: { condition: service_completed_successfully }
+    volumes: [gantry-cache:/data]
+    environment:
+      GANTRY_PUBLIC_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
+      # Required: without it nothing can create orgs or tokens. Keep it in the shell or a .env file here.
+      GANTRY_BOOTSTRAP_TOKEN:
+      # Passed through from the shell or .env only when set.
+      GANTRY_ENCRYPTION_KEY:
+      GANTRY_DEFAULT_ORG:
+      GANTRY_DASHBOARD_ORIGINS: ${GANTRY_DASHBOARD_URL:-http://localhost:3000}
+      GANTRY_META_LOG: bucket
+      GANTRY_STORAGE_URL: s3://gantry
+      AWS_ENDPOINT: http://minio:9000
+      AWS_ALLOW_HTTP: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-gantry}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-gantrygantry}
+
+  # Off unless asked for: docker compose --profile dashboard up -d
+  dashboard:
+    profiles: [dashboard]
+    image: ${GANTRY_DASHBOARD_IMAGE:-ghcr.io/willothy/gantry-dashboard}:${GANTRY_TAG:-latest}
+    restart: unless-stopped
+    ports: ["${GANTRY_DASHBOARD_PORT:-3000}:3000"]
+    environment:
+      GANTRY_API_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
+
+volumes:
+  gantry-cache:

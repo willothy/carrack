@@ -1,0 +1,30 @@
+# MinIO and its bucket, included by postgres-minio.yml and bucket-log.yml. Swap it for S3, R2, GCS, or Azure by
+# pointing GANTRY_STORAGE_URL and the AWS_* (or GOOGLE_*, AZURE_*) variables at your bucket.
+
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: [server, /data]
+    volumes: [minio-data:/data]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-gantry}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-gantrygantry}
+
+  # Creates the bucket once MinIO answers; a bucket that already exists is fine.
+  minio-bucket:
+    image: curlimages/curl:latest
+    depends_on: [minio]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-gantry}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-gantrygantry}
+    entrypoint: [sh, -c]
+    command:
+      - |
+        for _ in $$(seq 60); do curl -sf http://minio:9000/minio/health/live && break; sleep 1; done
+        code=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+          --user "$$MINIO_ROOT_USER:$$MINIO_ROOT_PASSWORD" -X PUT http://minio:9000/gantry)
+        [ "$$code" = 200 ] || [ "$$code" = 409 ]
+
+volumes:
+  minio-data:
