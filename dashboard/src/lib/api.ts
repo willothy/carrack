@@ -172,16 +172,41 @@ export type AuditFilters = {
 export type ChainVerification = { events: number; head: string; broken_at: number | null }
 
 export type Role = 'admin' | 'member'
-export type User = { id: string; email: string; name: string | null; created_at?: string; last_login_at?: string | null }
-export type Membership = { org: Org; role: Role }
+export type User = {
+  id: string
+  email: string
+  name: string | null
+  created_at?: string
+  last_login_at?: string | null
+  /** Set while an instance administrator has suspended the account everywhere. */
+  suspended_at?: string | null
+}
+export type Membership = { org: Org; role: Role; suspended_at?: string | null }
 
 /** `GET /api/v1/me` per the auth contract; older servers return the bare token. */
 export type Me =
   | { kind: 'token'; token: Token; user: User | null; memberships: Membership[] }
   | { kind: 'user'; user: User; memberships: Membership[]; session?: { org: Org | string | null; expires_at: string } }
 
-export type Member = { user: User; role: Role; created_at?: string }
-export type TeamMember = User & { source?: 'manual' | 'idp' }
+export type Member = {
+  user: User
+  role: Role
+  created_at?: string
+  /** Set while the member is suspended in this org. */
+  suspended_at?: string | null
+  /** Provisioned by SCIM and not signed in yet. */
+  pending?: boolean
+  scim?: { user_name: string; external_id: string | null } | null
+}
+export type TeamMember = User & { source?: 'manual' | 'idp' | 'scim' }
+
+/** `GET /orgs/{org}/scim`: where the IdP sends provisioning requests, and what it did last. */
+export type ScimSettings = {
+  endpoint_url: string
+  served_by: 'server' | 'gantry-cloud'
+  token: { id: string; created_at: string; created_by: string | null; last_used_at: string | null } | null
+  last_activity: { at: string; action: string; target: string; details: Record<string, unknown> } | null
+}
 export type Team = { slug: string; name: string; idp_group: string | null; grants: Grant[]; members?: TeamMember[] }
 export type NewTeam = { slug: string; name: string; idp_group?: string | null; grants: Grant[] }
 
@@ -379,6 +404,17 @@ export function createClient(apiUrl: string, options: Options = {}) {
     members: (o: string) => call<unknown[]>('GET', `${org(o)}/members`).then((rows) => rows.map(normalizeMember)),
     setMemberRole: (o: string, userId: string, role: Role) => call<unknown>('PUT', `${org(o)}/members/${seg(userId)}`, { role }),
     removeMember: (o: string, userId: string) => call<void>('DELETE', `${org(o)}/members/${seg(userId)}`),
+    suspendMember: (o: string, userId: string) => call<unknown>('POST', `${org(o)}/members/${seg(userId)}/suspend`),
+    reactivateMember: (o: string, userId: string) => call<unknown>('POST', `${org(o)}/members/${seg(userId)}/reactivate`),
+    /** Instance administrators: suspend, reactivate, or delete an account on the whole server. */
+    suspendUser: (userId: string) => call<unknown>('POST', `${v1}/users/${seg(userId)}/suspend`),
+    reactivateUser: (userId: string) => call<unknown>('POST', `${v1}/users/${seg(userId)}/reactivate`),
+    deleteUser: (userId: string) => call<void>('DELETE', `${v1}/users/${seg(userId)}`),
+
+    scim: (o: string) => call<ScimSettings>('GET', `${org(o)}/scim`),
+    /** Creates a SCIM token, revoking the previous one; `secret` is shown once. */
+    rotateScimToken: (o: string) => call<ScimSettings & { secret: string }>('POST', `${org(o)}/scim/token`),
+    disableScim: (o: string) => call<void>('DELETE', `${org(o)}/scim/token`),
     teams: (o: string) => call<Team[]>('GET', `${org(o)}/teams`),
     team: (o: string, t: string) => call<Team>('GET', `${org(o)}/teams/${seg(t)}`),
     createTeam: (o: string, body: NewTeam) => call<Team>('POST', `${org(o)}/teams`, body),
@@ -451,6 +487,9 @@ function normalizeMember(row: unknown): Member {
     user: m.user ?? { id: m.user_id ?? m.id ?? '', email: m.email ?? '', name: m.name ?? null },
     role: m.role === 'admin' ? 'admin' : 'member',
     created_at: m.created_at,
+    suspended_at: m.suspended_at ?? null,
+    pending: m.pending ?? false,
+    scim: m.scim ?? null,
   }
 }
 
