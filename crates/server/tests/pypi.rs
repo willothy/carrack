@@ -390,3 +390,33 @@ async fn package_grants_and_other_formats() {
     let npm = server.get("js/simple/", Some(&server.admin), None).await;
     assert_eq!(npm.status(), StatusCode::NOT_FOUND, "npm registries are not PyPI registries");
 }
+
+/// Later files of a release name its first file as their subject, so
+/// `keep_latest` counts releases and deletes a release whole.
+#[tokio::test]
+async fn retention_keeps_and_deletes_whole_releases() {
+    let server = start().await;
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "py", "format": "pypi" })).await;
+    let writer = server.token(json!(["read", "write"])).await;
+    for version in ["1.0", "2.0"] {
+        let fields = [("name", "demo"), ("version", version)];
+        let sdist = format!("demo-{version}.tar.gz");
+        let (status, _) = server.upload("py", Some(&writer), &fields, &sdist, version.as_bytes().to_vec()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (wheel, file, _) = wheel("demo", version, None);
+        let (status, _) = server.upload("py", Some(&writer), &fields, &wheel, file).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let policy = json!({ "keep_latest": 1 });
+    server.api(Method::PUT, "/api/v1/orgs/acme/registries/py/retention", policy).await;
+    let report = server.api(Method::POST, "/api/v1/orgs/acme/registries/py/retention/run", Value::Null).await;
+    assert_eq!(report["run"]["stats"]["versions_deleted"], 2, "{report}");
+    let page = server.page("demo", &writer).await;
+    let files: Vec<&str> = page["files"].as_array().unwrap().iter().map(|f| f["filename"].as_str().unwrap()).collect();
+    assert_eq!(files, ["demo-2.0.tar.gz", "demo-2.0-py3-none-any.whl"]);
+    let (status, body) = server
+        .upload("py", Some(&writer), &[("name", "demo"), ("version", "1.0")], "demo-1.0.tar.gz", b"1.0".to_vec())
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "retention leaves tombstones: {body}");
+}
