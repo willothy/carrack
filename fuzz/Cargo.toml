@@ -22,6 +22,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 clap = { version = "4", features = ["derive", "env", "string"] }
 carrack-config = { path = "../crates/config" }
 carrack-core = { path = "../crates/core" }
+carrack-go = { path = "../crates/go" }
 carrack-meta-turso = { path = "../crates/meta-turso" }
 carrack-server = { path = "../crates/server" }
 ipnet = { version = "2", features = ["serde"] }
@@ -96,6 +97,13 @@ bench = false
 [[bin]]
 name = "webhook_signature"
 path = "fuzz_targets/webhook_signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "go_module"
+path = "fuzz_targets/go_module.rs"
 test = false
 doc = false
 bench = false
