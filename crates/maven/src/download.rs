@@ -38,7 +38,11 @@ pub async fn get(access: &Access, target: Target, checksum: Option<Checksum>) ->
             let not_found = || MavenError::not_found(format!("{}/{dir}/{file}", coordinates.dir()));
             let name = FileName::parse(&coordinates.artifact, &dir, &file).map_err(|_| not_found())?;
             if let Some(stored) = find(access, &coordinates, &dir, &file, &name).await? {
-                return serve(access, &stored, &file, checksum).await;
+                let response = serve(access, &stored, &file, checksum).await?;
+                return Ok(match access.registry.upstream {
+                    Some(_) => cached(response, CacheStatus::Hit),
+                    None => response,
+                });
             }
             if access.registry.upstream.is_some() {
                 return upstream::file(access, &coordinates, &dir, &file, &name, checksum).await;

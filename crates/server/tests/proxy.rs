@@ -604,7 +604,9 @@ async fn maven_pull_through() {
     for (status, body) in server.shared_fetch(&fake, &path, &token, 6).await {
         assert_eq!((status, body.as_ref()), (StatusCode::OK, jar));
     }
-    assert_eq!(server.get(&path, &token, &[]).await.bytes().await.unwrap(), jar);
+    let response = server.get(&path, &token, &[]).await;
+    assert_eq!(cache_status(&response), "hit");
+    assert_eq!(response.bytes().await.unwrap(), jar);
     assert_eq!(fake.hits("GET /maven2/org/example/lib/1.0/lib-1.0.jar"), 1);
     let response = server.get(&format!("{path}.sha256"), &token, &[]).await;
     assert_eq!(response.text().await.unwrap(), &sha256(jar)[7..], "cached files have every checksum");
