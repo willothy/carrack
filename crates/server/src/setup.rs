@@ -160,7 +160,13 @@ async fn create_claim(gantry: &Gantry) -> Result<String, Error> {
 async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(String, String), Error> {
     let (id, secret) = parse_token(body.token.trim()).ok_or(Error::Unauthenticated)?;
     let (token, hash) = gantry.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
-    if token.kind != TokenKind::Setup || !secret_matches(secret, &hash) || !token.is_usable(Utc::now(), None) {
+    // The first-administrator claim is a setup-kind token too, but it only
+    // makes the person who signs in with it an administrator.
+    if token.kind != TokenKind::Setup
+        || token.name == FIRST_ADMIN_CLAIM
+        || !secret_matches(secret, &hash)
+        || !token.is_usable(Utc::now(), None)
+    {
         return Err(Error::Unauthenticated);
     }
     let spend = ctx.audit(None, "setup.complete", id, json!({}));
