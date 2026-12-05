@@ -5,6 +5,7 @@ import { Fragment, useId, useState } from 'react'
 import { CodeBlock, CopyButton, Mono } from '@/components/copy'
 import { ManifestContents } from '@/components/manifest'
 import { FormatBadge } from '@/components/registry'
+import { SignatureBadge } from '@/components/signatures'
 import { ErrorState, PageHeader, SkeletonRows } from '@/components/states'
 import { RelativeTime } from '@/components/time'
 import { Badge } from '@/components/ui/badge'
@@ -239,6 +240,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                 </TableCell>
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1.5">
+                    <SignatureBadge signature={v.signature} />
                     {v.yanked && <Badge variant="destructive">Yanked</Badge>}
                     {deprecated && (
                       <Tooltip>
@@ -246,7 +248,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                         <TooltipContent>{deprecated}</TooltipContent>
                       </Tooltip>
                     )}
-                    {!v.yanked && !deprecated && <span className="text-subtle">—</span>}
+                    {!v.yanked && !deprecated && !(v.signature && v.signature.status !== 'exempt') && <span className="text-subtle">—</span>}
                   </div>
                   {deprecated && <p className="mt-1 max-w-xs truncate text-right text-xs text-muted-foreground">{deprecated}</p>}
                 </TableCell>

@@ -13,6 +13,7 @@ mod error;
 mod manifests;
 mod names;
 mod referrers;
+mod signatures;
 mod tags;
 mod uploads;
 mod upstream;
@@ -21,7 +22,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{FromRef, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{any, get},
@@ -37,6 +38,7 @@ use serde_json::Value;
 
 pub use error::OciError;
 use names::{Reference, Route};
+pub use signatures::Signatures;
 
 use crate::auth::Repo;
 
@@ -44,7 +46,17 @@ const INDEX_MEDIA_TYPE: &str = "application/vnd.oci.image.index.v1+json";
 
 type Result<T, E = OciError> = std::result::Result<T, E>;
 
-pub struct Oci;
+#[derive(Default)]
+pub struct Oci {
+    signatures: Arc<Signatures>,
+}
+
+impl Oci {
+    /// The OCI format, checking signature policies with `signatures`.
+    pub fn new(signatures: Arc<Signatures>) -> Self {
+        Self { signatures }
+    }
+}
 
 impl Format for Oci {
     fn format(&self) -> RegistryFormat {
@@ -57,7 +69,19 @@ impl Format for Oci {
             .route("/v2/", any(auth::base))
             .route("/v2", any(auth::base))
             .route("/v2/{*path}", any(dispatch))
-            .with_state(gantry)
+            .with_state(OciState { gantry, signatures: self.signatures.clone() })
+    }
+}
+
+#[derive(Clone)]
+struct OciState {
+    gantry: Arc<Gantry>,
+    signatures: Arc<Signatures>,
+}
+
+impl FromRef<OciState> for Arc<Gantry> {
+    fn from_ref(state: &OciState) -> Self {
+        state.gantry.clone()
     }
 }
 
@@ -71,7 +95,7 @@ fn finish(gantry: &Gantry, scope: Option<&str>, result: Result<Response>) -> Res
     response
 }
 
-async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Response {
+async fn dispatch(State(OciState { gantry, signatures }): State<OciState>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path().strip_prefix("/v2/").unwrap_or_default();
     let route = match names::route(path) {
@@ -107,7 +131,14 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
             }
             _ => None,
         };
-        let h = Handler { gantry: &gantry, ctx: &ctx, repo: &repo, headers: &parts.headers, query: &query };
+        let h = Handler {
+            gantry: &gantry,
+            signatures: &signatures,
+            ctx: &ctx,
+            repo: &repo,
+            headers: &parts.headers,
+            query: &query,
+        };
         match (&parts.method, route) {
             (&Method::GET, Route::Manifest(_, reference)) => h.get_manifest(reference, false).await,
             (&Method::HEAD, Route::Manifest(_, reference)) => h.get_manifest(reference, true).await,
@@ -136,6 +167,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
 /// handlers to this type.
 struct Handler<'a> {
     gantry: &'a Arc<Gantry>,
+    signatures: &'a Signatures,
     ctx: &'a Ctx,
     repo: &'a Repo<'a>,
     headers: &'a HeaderMap,

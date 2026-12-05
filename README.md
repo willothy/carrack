@@ -7,7 +7,8 @@ Status: OCI is implemented and passes the OCI distribution-spec conformance suit
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
 from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io. Gantry
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
+registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Gantry
 Cloud (`gantry-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
 [docs/architecture.md](docs/architecture.md) for the design.
@@ -132,6 +133,37 @@ refused.
 Upstreams (and SSO and trust policy issuers) must be public addresses: Gantry refuses loopback, private, link-local
 (cloud metadata), and other special ranges when the URL is saved and again on every connection and redirect. To
 proxy an internal registry, allow its range with `GANTRY_OUTBOUND_ALLOW_CIDRS=10.20.0.0/16`.
+
+### Signed images
+
+An OCI registry can require cosign signatures on pull. Start in audit mode, see what would be refused, then enforce:
+
+```sh
+curl -X PUT https://registry.example.com/api/v1/orgs/acme/registries/containers/signature-policy \
+  -H "Authorization: Bearer $GANTRY_TOKEN" -H 'content-type: application/json' -d "$(jq -n --rawfile pem cosign.pub '{
+    mode: "audit",                       # or "enforce"
+    repositories: "prod/*",              # optional; default every repository
+    keys: [{name: "ci-2026", pem: $pem}],
+    identities: [{issuer: "https://token.actions.githubusercontent.com",
+                  subject_regex: "https://github\\.com/acme/.*/\\.github/workflows/release\\.yml@refs/tags/.*"}]
+  }')"
+curl https://registry.example.com/api/v1/orgs/acme/registries/containers/signature-policy/violations \
+  -H "Authorization: Bearer $GANTRY_TOKEN"
+
+cosign sign --key cosign.key registry.example.com/acme/containers/prod/api@sha256:…   # by digest; or keyless in CI
+```
+
+Both cosign layouts count: v3 bundles stored as OCI 1.1 referrers and legacy `sha256-<digest>.sig` tags, signed with
+a key the policy lists or keyless by a Fulcio identity it trusts (logged in Rekor, checked through the signed entry
+timestamp or inclusion proof, and timestamped). Verification is offline, against Sigstore's public-good trust root
+built into Gantry or `GANTRY_SIGNATURE_TRUSTED_ROOT` (a private or air-gapped Sigstore), and its verdict is cached
+per manifest and policy revision, so a pull costs two metadata reads. An unsigned pull gets `DENIED` naming the
+policy and an audit event (`signature.deny`, or `signature.violation` in audit mode); signatures and attestations
+of images in the repository stay pullable so clients can verify. Accounts that can push may fetch an unsigned image
+by digest in order to sign it (so sign with `cosign sign <image>@<digest>`), audited as `signature.bypass`; by tag
+they are refused like anyone. Pull-through caches fetch the upstream's signatures and apply their own policy. The dashboard
+edits the policy under the registry's settings and badges each image version. Details in
+[docs/architecture.md](docs/architecture.md#signed-images).
 
 ### SSO, teams, and trusted publishing
 
@@ -354,6 +386,7 @@ cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, nod
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
 cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, node, cargo, jq; ports 5211, 5212, 5215
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
+cargo build -p gantry-server && scripts/signing-e2e.sh       # docker, cosign v3, jq, the internet (cgr.dev); port 5265
 ```
 
 Releases are cut by pushing a `v*` tag; [docs/releasing.md](docs/releasing.md) covers the version, the changelog
@@ -388,7 +421,7 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
-invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, retention
+invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, signature policies with signed/unsigned badges on image versions, retention
 policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
 build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
 calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's

@@ -183,6 +183,12 @@ rotate each kind.
 | --- | --- | --- | --- |
 | `allow_cidrs` | `GANTRY_OUTBOUND_ALLOW_CIDRS` |  | Comma-separated CIDRs that requests to user-configured URLs (upstreams, OIDC issuers) may reach besides public addresses, such as an internal Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none. |
 
+### `[signatures]`
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `trusted_root` | `GANTRY_SIGNATURE_TRUSTED_ROOT` |  | A Sigstore trusted_root.json to verify keyless signatures against, replacing the public-good root built into Gantry: a private Sigstore deployment's (`cosign trusted-root create`), or a newer public-good root from Sigstore's TUF repository. Read at startup; verification never makes network calls. A registry's signature policy may carry its own. |
+
 ### `[webhooks]`
 
 | Key | Environment | Default | Description |
