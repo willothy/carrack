@@ -216,6 +216,9 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
 | `GANTRY_META_LOG` | | `bucket`: log every metadata write under `meta/` in the storage bucket, and restore an empty data directory from it; or a storage URL for the log; one replica only |
 | `GANTRY_META_LOG_SNAPSHOT_EVERY` | `1000` | Snapshot the metadata log after this many writes, deleting what the snapshot covers |
 | `GANTRY_STORAGE_URL` | `file://<data-dir>/objects` | `s3://`, `gs://`, `az://`, `file://`, or `memory://` |
+| `GANTRY_STORAGE_REDIRECTS` | `off` | `on`: answer blob, tarball, and `.crate` downloads with a 307 to a presigned bucket URL, so clients fetch the bytes from the bucket; needs `s3://`, `gs://`, or `az://` |
+| `GANTRY_STORAGE_REDIRECT_TTL` | `5m` | How long a presigned download URL stays valid (1s to 7d) |
+| `GANTRY_STORAGE_PUBLIC_BASE_URL` | | A CDN in front of the bucket: presigned URLs get its scheme, host, port, and path prefix |
 | `GANTRY_BOOTSTRAP_TOKEN` | | Instance administrator token from `gantry token generate` |
 | `GANTRY_DEFAULT_ORG` | | Org created at startup if missing |
 | `GANTRY_DASHBOARD_ORIGINS` | | Comma-separated dashboard origins allowed by CORS on `/api` and `/auth` and as SSO redirect URIs |
@@ -229,6 +232,17 @@ curl "https://registry.example.com/api/v1/orgs/acme/audit?action_prefix=token.&a
 | `GANTRY_GC_TEST_MODE` | `false` | Allow a grace period or upload TTL under an hour (tests only) |
 
 Cloud credentials come from the standard `AWS_*`, `GOOGLE_*`, and `AZURE_*` variables.
+
+### Serving downloads from the bucket
+
+By default every blob, tarball, and `.crate` streams through Gantry. With `GANTRY_STORAGE_REDIRECTS=on`, Gantry
+checks the request as usual and then answers with a 307 to a presigned URL for that one object, valid for
+`GANTRY_STORAGE_REDIRECT_TTL`; docker, npm, and cargo follow it and fetch the bytes from the bucket. HEAD requests,
+ranged requests, manifests, packuments, and index files are still served by Gantry, and a pull-through cache streams
+an object until it has cached and verified it. Put a CDN in front with `GANTRY_STORAGE_PUBLIC_BASE_URL`: it must
+forward the path and query to the bucket with the bucket's `Host`. The bucket endpoint needs a host name of its
+own (not Gantry's), or clients send their registry token along with the signature and the bucket refuses both. See
+[Redirect downloads](docs/architecture.md#redirect-downloads).
 
 ### Where metadata lives
 
@@ -282,6 +296,8 @@ export AWS_ENDPOINT=http://127.0.0.1:9121 AWS_ALLOW_HTTP=true AWS_REGION=us-east
 GANTRY_TEST_S3_URL=s3://gantry-test cargo test -p gantry-meta-tests --test turso_s3 --test bucket_log
 GANTRY_TEST_BUCKET_LOG=1 cargo test -p gantry-server     # HTTP tests on a bucket-logged store
 GANTRY_STORAGE_URL=s3://gantry-test/e2e scripts/meta-log-e2e.sh
+GANTRY_STORAGE_URL=s3://gantry-test/redirects scripts/redirect-e2e.sh   # ports 5141-5143
+GANTRY_STORAGE_URL=s3://gantry-test/conformance GANTRY_STORAGE_REDIRECTS=on scripts/oci-conformance.sh
 
 GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/oci-conformance.sh
 ```
