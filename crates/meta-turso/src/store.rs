@@ -26,6 +26,7 @@ use gantry_core::{
         VersionTombstone, new_id,
     },
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
+    signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
@@ -53,6 +54,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (7, include_str!("../migrations/0007_tombstones.sql")),
     (8, include_str!("../migrations/0008_keys.sql")),
     (9, include_str!("../migrations/0009_webhooks.sql")),
+    (10, include_str!("../migrations/0010_signatures.sql")),
 ];
 const READERS: usize = 4;
 
@@ -1885,6 +1887,159 @@ impl MetaStore for TursoMeta {
         .await
         .map_err(db_err)?;
         tx.commit().await
+    }
+
+    async fn signature_policy(&self, registry_id: &str) -> Result<Option<SignaturePolicy>> {
+        self.read_one(
+            "SELECT policy, revision, updated_at FROM signature_policies WHERE registry_id = ?",
+            params![registry_id],
+            rows::signature_policy,
+        )
+        .await
+    }
+
+    async fn put_signature_policy(
+        &self,
+        registry_id: &str,
+        policy: &SignaturePolicy,
+        audit: &AuditRecord,
+    ) -> Result<()> {
+        let tx = self.begin().await?;
+        let updated_at = policy.updated_at.unwrap_or_else(Utc::now).timestamp_millis();
+        tx.execute(
+            "INSERT INTO signature_policies (registry_id, policy, revision, updated_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (registry_id) DO UPDATE SET policy = excluded.policy, revision = excluded.revision, \
+             updated_at = excluded.updated_at",
+            params![registry_id, serde_json::json!(policy).to_string(), policy.revision.clone(), updated_at],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.execute("DELETE FROM signature_verdicts WHERE registry_id = ?", params![registry_id])
+            .await
+            .map_err(db_err)?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn delete_signature_policy(&self, registry_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        let deleted = tx
+            .execute("DELETE FROM signature_policies WHERE registry_id = ?", params![registry_id])
+            .await
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM signature_verdicts WHERE registry_id = ?", params![registry_id])
+            .await
+            .map_err(db_err)?;
+        if deleted > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await?;
+        Ok(deleted > 0)
+    }
+
+    async fn signature_verdict(&self, package_id: &str, digest: &Digest) -> Result<Option<SignatureVerdict>> {
+        self.read_one(
+            &format!("SELECT {} FROM signature_verdicts s WHERE s.package_id = ? AND s.digest = ?", rows::VERDICT_COLS),
+            params![package_id, digest.to_string()],
+            rows::signature_verdict,
+        )
+        .await
+    }
+
+    async fn signature_verdicts(&self, package_id: &str) -> Result<Vec<SignatureVerdict>> {
+        self.read_all(
+            &format!("SELECT {} FROM signature_verdicts s WHERE s.package_id = ?", rows::VERDICT_COLS),
+            params![package_id],
+            rows::signature_verdict,
+        )
+        .await
+    }
+
+    async fn put_signature_verdict(&self, verdict: &SignatureVerdict) -> Result<()> {
+        let tx = self.begin().await?;
+        tx.execute(
+            "INSERT INTO signature_verdicts (package_id, digest, registry_id, version_id, revision, status, details, \
+             checked_at) SELECT ?, ?, ?, id, ?, ?, ?, ? FROM versions WHERE id = ? AND package_id = ? \
+             ON CONFLICT (package_id, digest) DO UPDATE SET version_id = excluded.version_id, \
+             revision = excluded.revision, status = excluded.status, details = excluded.details, \
+             checked_at = excluded.checked_at",
+            params![
+                verdict.package_id.clone(),
+                verdict.digest.to_string(),
+                verdict.registry_id.clone(),
+                verdict.revision.clone(),
+                verdict.status.as_str(),
+                verdict.details.to_string(),
+                verdict.checked_at.timestamp_millis(),
+                verdict.version_id.clone(),
+                verdict.package_id.clone(),
+            ],
+        )
+        .await
+        .map_err(db_err)?;
+        tx.commit().await
+    }
+
+    async fn delete_signature_verdicts(&self, package_id: &str, digests: Option<&[Digest]>) -> Result<()> {
+        let tx = self.begin().await?;
+        match digests {
+            None => {
+                tx.execute("DELETE FROM signature_verdicts WHERE package_id = ?", params![package_id])
+                    .await
+                    .map_err(db_err)?;
+            }
+            Some(digests) => {
+                for digest in digests {
+                    tx.execute(
+                        "DELETE FROM signature_verdicts WHERE package_id = ? AND digest = ?",
+                        params![package_id, digest.to_string()],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+            }
+        }
+        tx.commit().await
+    }
+
+    async fn signature_violations(
+        &self,
+        registry_id: &str,
+        revision: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, SignatureVerdict)>> {
+        let conn = self.reader().await;
+        let rows = query(
+            &conn,
+            &format!(
+                "SELECT {}, p.name FROM signature_verdicts s JOIN packages p ON p.id = s.package_id \
+                 WHERE s.registry_id = ? AND s.revision = ? AND s.status IN (?, ?) \
+                 ORDER BY s.checked_at DESC, s.package_id, s.digest LIMIT ?",
+                rows::VERDICT_COLS
+            ),
+            params![
+                registry_id,
+                revision,
+                VerdictStatus::Unsigned.as_str(),
+                VerdictStatus::Invalid.as_str(),
+                limit as i64
+            ],
+        )
+        .await?;
+        rows.iter().map(|row| Ok((rows::text(row, 8)?, rows::signature_verdict(row)?))).collect()
+    }
+
+    async fn manifest_parents(&self, package_id: &str, digest: &Digest) -> Result<Vec<Version>> {
+        self.read_all(
+            &format!(
+                "SELECT {} FROM versions v JOIN version_refs r ON r.version_id = v.id \
+                 WHERE v.package_id = ? AND r.kind = 'manifest' AND r.digest = ? ORDER BY v.created_at, v.id",
+                rows::VERSION_COLS
+            ),
+            params![package_id, digest.to_string()],
+            rows::version,
+        )
+        .await
     }
 
     async fn create_invitation(&self, invitation: &Invitation, audit: &AuditRecord) -> Result<()> {

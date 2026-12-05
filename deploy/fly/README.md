@@ -9,6 +9,10 @@ built on Fly. Change `app`, `primary_region`, and the URLs in each file before t
 | [gantry-cloud.toml](gantry-cloud.toml) | Gantry Cloud | Postgres | any number |
 | [dashboard.toml](dashboard.toml) | the dashboard (optional) | none | any number; stops when idle |
 
+[production/](production) holds the configs of the hosted Gantry Cloud platform (`gantry-cloud` and
+`gantry-registry` in cloud mode on Managed Postgres and Tigris), as deployed; see
+[docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
+
 ## The registry
 
 `gantry.toml` keeps blobs in a [Tigris](https://fly.io/docs/tigris/) bucket and logs every metadata write to the
@@ -123,5 +127,5 @@ It can also run on Vercel ([../vercel](../vercel/README.md)).
 The three files pass the validation `fly config validate --strict` runs (flyctl v0.5.5's own validator, run
 locally), and the images were run with exactly the `[env]` each file sets and the `[[files]]` written to their
 paths, against MinIO standing in for Tigris (with the variables `fly storage create` sets) and a local Postgres.
-Nothing has been deployed to Fly, so how Fly writes `[[files]]` (owner and mode) is unverified: the images run as
-UID 65532 and need the files readable.
+On Fly, `[[files]]` are written owned by the image's user (the machines log `chowning file, /run/secrets/…, to
+65532:65532`), so the distroless images read them; this was confirmed by the production deploy.

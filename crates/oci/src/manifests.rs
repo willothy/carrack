@@ -10,7 +10,7 @@ use gantry_core::{
 };
 use serde_json::{Value, json};
 
-use crate::{Handler, INDEX_MEDIA_TYPE, OciError, Reference, Result, names};
+use crate::{Handler, INDEX_MEDIA_TYPE, OciError, Reference, Result, names, signatures::artifact_tag_subject};
 
 /// The largest manifest read from an upstream; pushes are limited by
 /// `GANTRY_MANIFEST_BODY_LIMIT`.
@@ -75,6 +75,7 @@ impl Handler<'_> {
             return self.proxy_manifest(reference, head).await;
         }
         let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
+        let by_digest = matches!(reference, Reference::Digest(_));
         let version = match reference {
             Reference::Digest(digest) => self.gantry.meta.version(&package.id, digest.as_str()).await?,
             Reference::Tag(tag) => match self.gantry.meta.tag(&package.id, tag).await? {
@@ -83,6 +84,9 @@ impl Handler<'_> {
             },
         };
         let version = version.ok_or_else(OciError::manifest_unknown)?;
+        if !head {
+            self.check_signature(&package, &version, by_digest).await?;
+        }
         self.manifest_response(&version, head).await
     }
 
@@ -184,10 +188,14 @@ impl Handler<'_> {
             size,
             metadata,
             refs,
-            tags: tag.into_iter().collect(),
+            tags: tag.clone().into_iter().collect(),
             created_by: self.ctx.actor_id(),
         };
-        self.gantry.meta.publish(&publish, &audit).await?;
+        let published = self.gantry.meta.publish(&publish, &audit).await?;
+        let signed = subject.as_deref().and_then(|s| s.parse::<Digest>().ok());
+        if let Some(signed) = signed.or_else(|| tag.as_deref().and_then(artifact_tag_subject)) {
+            self.signatures_changed(&published.package, Some(&signed)).await;
+        }
 
         let mut response = Response::builder()
             .status(StatusCode::CREATED)
@@ -216,6 +224,7 @@ impl Handler<'_> {
                 }
             }
         }
+        self.signatures_changed(&package, None).await;
         Ok(StatusCode::ACCEPTED.into_response())
     }
 }

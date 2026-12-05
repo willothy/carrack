@@ -31,6 +31,10 @@ pub struct AuthorizeParams {
     nonce: Option<String>,
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
+    /// A sign-in method to go straight to without a session (`github`,
+    /// `google`, `email`, `sso`), so a dashboard's own method buttons skip
+    /// the sign-in page.
+    login_method: Option<String>,
 }
 
 fn valid_challenge(challenge: &str) -> bool {
@@ -91,7 +95,13 @@ pub async fn authorize(
         Ok(None) => {
             let back = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/oauth/authorize");
             let back: String = url::form_urlencoded::byte_serialize(back.as_bytes()).collect();
-            return Redirect::to(&format!("/login?return_to={back}")).into_response();
+            let method = params
+                .login_method
+                .as_deref()
+                .filter(|m| matches!(*m, "github" | "google" | "email" | "sso"))
+                .map(|m| format!("&method={m}"))
+                .unwrap_or_default();
+            return Redirect::to(&format!("/login?return_to={back}{method}")).into_response();
         }
         Err(err) => return super::super::login::failure(err),
     };

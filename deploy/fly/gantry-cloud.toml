@@ -14,7 +14,7 @@ kill_timeout = 40
   GANTRY_CLOUD_LISTEN = "0.0.0.0:8080"
   # Also the OIDC issuer registry servers trust: set it to the final domain before servers register.
   GANTRY_CLOUD_PUBLIC_URL = "https://gantry-cloud.fly.dev"
-  GANTRY_TRUST_PROXY_HEADERS = "true"
+  # On Fly, client addresses come from the Fly-Client-IP header Fly's proxy sets (GANTRY_CLIENT_IP_HEADER defaults to it).
   GANTRY_LOG_JSON = "true"
   # Secrets are files ([[files]] below), read through Gantry Cloud's _FILE variables.
   GANTRY_ENCRYPTION_KEY_FILE = "/run/secrets/encryption-key"

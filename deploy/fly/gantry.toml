@@ -16,8 +16,7 @@ kill_timeout = 40
   GANTRY_LISTEN = "0.0.0.0:8080"
   GANTRY_DATA_DIR = "/data"
   GANTRY_PUBLIC_URL = "https://gantry-registry.fly.dev"
-  # Fly's proxy sets X-Forwarded-For.
-  GANTRY_TRUST_PROXY_HEADERS = "true"
+  # On Fly, client IPs come from the Fly-Client-IP header Fly's proxy sets (GANTRY_CLIENT_IP_HEADER defaults to it).
   GANTRY_LOG_JSON = "true"
   # Blobs in the Tigris bucket from `fly storage create`, which also sets AWS_ACCESS_KEY_ID,
   # AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL_S3, and AWS_REGION as secrets.

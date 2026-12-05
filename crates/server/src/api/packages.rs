@@ -14,12 +14,16 @@ use gantry_core::{
     auth::Action,
     model::{Package, Registry, RegistryFormat, Tag, Version, total_sizes},
     search::PackageCursor,
+    signing::SignaturePolicy,
 };
 use gantry_oci::contents::{BlobEntry, ManifestEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{ApiState, auth::Auth, authorized_package, error::ApiError, member_org, readable_registry};
+use super::{
+    ApiState, auth::Auth, authorized_package, error::ApiError, member_org, readable_registry,
+    signatures::SignatureState,
+};
 
 pub(super) fn routes() -> Router<ApiState> {
     let package = "/api/v1/orgs/{org}/registries/{registry}/packages/{package}";
@@ -183,6 +187,9 @@ struct VersionSummary {
     #[serde(flatten)]
     version: Version,
     total_size: i64,
+    /// OCI only, under a signature policy covering the package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signature: Option<SignatureState>,
 }
 
 #[derive(Serialize)]
@@ -196,19 +203,51 @@ struct VersionDetail {
     /// OCI only: an index's manifests, with their platforms.
     #[serde(skip_serializing_if = "Option::is_none")]
     manifests: Option<Vec<ManifestEntry>>,
+    /// OCI only, under a signature policy covering the package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signature: Option<SignatureState>,
 }
+
+/// The signature policy that covers a package, if any.
+async fn covering_policy(
+    state: &ApiState,
+    registry: &Registry,
+    package: &Package,
+) -> Result<Option<SignaturePolicy>, ApiError> {
+    if registry.format != RegistryFormat::Oci {
+        return Ok(None);
+    }
+    let policy = state.gantry.meta.signature_policy(&registry.id).await?;
+    Ok(policy.filter(|p| p.covers(&package.name)))
+}
+
+/// Verdicts a listing checks when none is cached; the rest show none until
+/// they are pulled or listed again.
+const LISTING_CHECKS: usize = 50;
 
 async fn list_versions(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
     Path(path): Path<(String, String, String)>,
 ) -> Result<Json<Vec<VersionSummary>>, ApiError> {
-    let (_, _, package) = authorized_package(&state, &ctx, path, Action::Read).await?;
+    let (_, registry, package) = authorized_package(&state, &ctx, path, Action::Read).await?;
     let versions = state.gantry.meta.list_versions(&package.id).await?;
     let totals = total_sizes(&versions, &state.gantry.meta.version_blobs(&package.id).await?);
+    let policy = covering_policy(&state, &registry, &package).await?;
+    let mut verdicts = match &policy {
+        Some(policy) => {
+            let signatures = &state.settings.signatures;
+            signatures.verdicts(&state.gantry, &registry, policy, &package, &versions, LISTING_CHECKS).await?
+        }
+        None => HashMap::new(),
+    };
     let summaries = versions
         .into_iter()
-        .map(|version| VersionSummary { total_size: totals.get(&version.id).copied().unwrap_or(version.size), version })
+        .map(|version| VersionSummary {
+            total_size: totals.get(&version.id).copied().unwrap_or(version.size),
+            signature: policy.as_ref().zip(verdicts.remove(&version.id)).map(|(p, v)| SignatureState::new(p, v)),
+            version,
+        })
         .collect();
     Ok(Json(summaries))
 }
@@ -224,16 +263,25 @@ async fn show_version(
         meta.version(&package.id, &version).await?.ok_or_else(|| Error::not_found(format!("version {version}")))?;
     if registry.format == RegistryFormat::Oci {
         let contents = gantry_oci::contents::contents(&state.gantry, &package, &found).await?;
+        let signature = match covering_policy(&state, &registry, &package).await? {
+            Some(policy) => {
+                let signatures = &state.settings.signatures;
+                let verdict = signatures.verdict(&state.gantry, &registry, &policy, &package, &found).await?;
+                Some(SignatureState::new(&policy, verdict))
+            }
+            None => None,
+        };
         return Ok(Json(VersionDetail {
             version: found,
             total_size: contents.total_size,
             blobs: Some(contents.blobs),
             manifests: Some(contents.manifests),
+            signature,
         }));
     }
     let totals = total_sizes(std::slice::from_ref(&found), &meta.version_blobs(&package.id).await?);
     let total_size = totals.get(&found.id).copied().unwrap_or(found.size);
-    Ok(Json(VersionDetail { version: found, total_size, blobs: None, manifests: None }))
+    Ok(Json(VersionDetail { version: found, total_size, blobs: None, manifests: None, signature: None }))
 }
 
 async fn delete_version(
@@ -251,6 +299,11 @@ async fn delete_version(
     let target = format!("{}/{}/{}@{}", org.slug, registry.slug, package.name, found.version);
     let audit = ctx.audit(Some(&org.id), "version.delete", target, json!({}));
     state.gantry.meta.delete_version(&found.id, &audit).await?;
+    if registry.format == RegistryFormat::Oci {
+        // The version may have been a signature another manifest's cached
+        // verdict relies on.
+        state.gantry.meta.delete_signature_verdicts(&package.id, None).await?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

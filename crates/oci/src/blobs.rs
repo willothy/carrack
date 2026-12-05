@@ -30,6 +30,15 @@ impl Handler<'_> {
             None if self.repo.registry.upstream.is_some() => return self.proxy_blob(digest, head).await,
             None => return Err(OciError::blob_unknown()),
         };
+        // A manifest is linked as a blob too: serve its bytes here only as
+        // the manifest routes would.
+        if !head
+            && self.gantry.meta.signature_policy(&self.repo.registry.id).await?.is_some()
+            && let Some(package) = self.package().await?
+            && let Some(version) = self.gantry.meta.version(&package.id, digest.as_str()).await?
+        {
+            self.check_signature(&package, &version, true).await?;
+        }
         self.serve_blob(digest, link.size as u64, head).await
     }
 

@@ -1,0 +1,1 @@
+{"critical":{"identity":{"docker-reference":"cgr.dev/chainguard/static"},"image":{"docker-manifest-digest":"sha256:218b3cb8fca3cd3a092905bf31228eaa4f1f9e5c3034ebfb3939e2661b2fec44"},"type":"cosign container image signature"},"optional":null}
