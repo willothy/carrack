@@ -177,6 +177,21 @@ jobs:
         env:
           CARRACK_DATABASE_URL: ${{ env.POSTGRES_URL }}
 
+  # The real luarocks client (Lua 5.1 and 5.4, in a container): uploads, installs through a luarocks.org cache,
+  # versioned manifests, and refusals.
+  luarocks-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p carrack-server
+      - run: scripts/luarocks-e2e.sh
+
   # Downloads redirected to presigned URLs on MinIO: the real clients fetch
   # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
   # suite passes with redirects on.
@@ -346,7 +361,7 @@ jobs:
   # cancelled; a job the pull request does not need is skipped, which passes.
   ci-ok:
     if: always()
-    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, redirects, oci-conformance, dashboard, dashboard-cloud-e2e, site]
+    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, luarocks-e2e, redirects, oci-conformance, dashboard, dashboard-cloud-e2e, site]
     runs-on: ubuntu-latest
     steps:
       - env:
