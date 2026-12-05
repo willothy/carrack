@@ -8,16 +8,16 @@ test('the homepage renders every section with working calls to action', async ({
   const response = await page.goto('/')
   expect(response?.status()).toBe(200)
   await expect(page).toHaveTitle(/Gantry/)
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('One private registry for containers, npm, and cargo')
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('OCI, npm, and cargo registries in one container')
 
-  for (const id of ['formats', 'security', 'deploy', 'architecture']) {
+  for (const id of ['registries', 'security', 'deploy', 'architecture']) {
     await expect(page.locator(`section#${id} h2`)).toBeVisible()
   }
 
   const main = page.getByRole('main')
   await expect(main.getByRole('link', { name: 'Sign in' }).first()).toHaveAttribute('href', 'https://console.gantry.willothy.dev')
   await expect(main.getByRole('link', { name: 'Self-host' })).toHaveAttribute('href', /github\.com\/willothy\/gantry\/blob\/main\/deploy\/README\.md$/)
-  await expect(page.getByText('Early access').first()).toBeVisible()
+  await expect(page.getByText('early access').first()).toBeVisible()
 
   for (const snippet of ['docker login', 'npm config set registry', 'global-credential-providers', 'docker compose up -d']) {
     await expect(page.locator('figure.code', { hasText: snippet }).first()).toBeAttached()

@@ -28,7 +28,7 @@ classes. Light or dark follows the system until someone picks one with the toggl
 ## Content
 
 Every claim on the page comes from the repository: the README, [docs/](../docs), and [deploy/](../deploy).
-Features that are not on `main` yet carry an "In review" or "Planned" badge; update them when they land. The
+Features that are not on `main` yet carry a "Coming soon" badge, and nothing else carries a status label; remove the badge when the feature merges. The
 snippets use the hosted registry, `registry.gantry.willothy.dev`, and the self-host snippet builds the image from
 source until the first release publishes `ghcr.io/willothy/gantry`.
 

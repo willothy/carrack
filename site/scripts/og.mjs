@@ -45,9 +45,9 @@ const og = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" vi
   <rect width="1200" height="630" fill="url(#glow)"/>
   ${mark(80, 80, 56, fg, bg)}
   <text x="156" y="119" font-size="34" font-weight="600" fill="${fg}" font-family="Geist" letter-spacing="-0.5">Gantry</text>
-  <text x="80" y="268" font-size="68" font-weight="600" fill="${fg}" font-family="Geist" letter-spacing="-2.4">One private registry for</text>
-  <text x="80" y="348" font-size="68" font-weight="600" fill="${fg}" font-family="Geist" letter-spacing="-2.4">containers, npm, and cargo</text>
-  <text x="80" y="412" font-size="26" fill="${muted}" font-family="Geist">A single container on your object storage. Hosted or self-hosted.</text>
+  <text x="80" y="268" font-size="68" font-weight="600" fill="${fg}" font-family="Geist" letter-spacing="-2.4">OCI, npm, and cargo</text>
+  <text x="80" y="348" font-size="68" font-weight="600" fill="${fg}" font-family="Geist" letter-spacing="-2.4">registries in one container</text>
+  <text x="80" y="412" font-size="26" fill="${muted}" font-family="Geist">Blobs in object storage. Self-host it or use Gantry Cloud.</text>
   ${chip(80, 'OCI')}${chip(168, 'npm')}${chip(256, 'cargo')}
   <text x="1120" y="499" text-anchor="end" font-size="24" fill="${muted}" font-family="Geist">gantry.willothy.dev</text>
 </svg>`
