@@ -17,21 +17,22 @@ use gantry_core::{
     Error, Gantry,
     audit::{Actor, AuditRecord},
     auth::hash_secret,
-    encryption::EncryptionKey,
+    encryption::{CLOUD_KEY_CONTEXT, CLOUD_SECRET_CONTEXT, EncryptionKey},
     identity::CloudLink,
     outbound::Policy,
 };
-use gantry_oidc::Oidc;
+use gantry_oidc::{ClientAuth, Oidc};
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use url::Url;
 
+pub use self::key::{ASSERTION_TYPE, ClientKey};
 use crate::api::{ApiState, error::ApiError};
 
-/// Associated data for the stored client secret.
-const SECRET_CONTEXT: &str = "cloud-link";
+mod key;
+
 /// The longest wait between registration attempts.
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 
@@ -48,14 +49,46 @@ pub struct CloudConfig {
     pub primary: Option<(String, String)>,
 }
 
+/// How this server authenticates to the cloud's token endpoint.
+#[derive(Clone, Debug)]
+pub enum Credentials {
+    /// `private_key_jwt`, with the key made at registration.
+    Key(Arc<ClientKey>),
+    /// A client secret: the hosted server's, or a linked server's from
+    /// before keys until it rolls to one.
+    Secret(String),
+}
+
 /// This server's OIDC client at Gantry Cloud.
 #[derive(Clone, Debug)]
 pub struct CloudClient {
     pub issuer: String,
     pub client_id: String,
-    pub client_secret: String,
+    pub credentials: Credentials,
     /// The tenant's dashboard, allowed for CORS and sign-in redirects.
     pub dashboard_origin: Option<Url>,
+}
+
+impl CloudClient {
+    /// Redeems a sign-in code at the cloud, returning the unverified ID token.
+    pub(crate) async fn exchange_code(
+        &self,
+        oidc: &Oidc,
+        code: &str,
+        redirect_uri: &str,
+        verifier: &str,
+    ) -> gantry_oidc::Result<String> {
+        match &self.credentials {
+            Credentials::Secret(secret) => {
+                oidc.exchange_code(&self.issuer, (&self.client_id, secret), code, redirect_uri, verifier).await
+            }
+            Credentials::Key(key) => {
+                let sign = |endpoint: &str| key.assertion(&self.client_id, endpoint).map_err(|e| e.to_string());
+                let auth = ClientAuth::Assertion(&sign);
+                oidc.exchange_code_as(&self.issuer, &self.client_id, auth, code, redirect_uri, verifier).await
+            }
+        }
+    }
 }
 
 pub struct CloudMode {
@@ -70,7 +103,8 @@ pub struct CloudMode {
 struct Registration {
     tenant: Value,
     client_id: String,
-    client_secret: String,
+    /// Only from a cloud that predates keys.
+    client_secret: Option<String>,
     issuer: String,
     dashboard_origin: Option<String>,
 }
@@ -81,7 +115,7 @@ impl CloudMode {
         let client = config.primary.as_ref().map(|(id, secret)| CloudClient {
             issuer: issuer(&config.url),
             client_id: id.clone(),
-            client_secret: secret.clone(),
+            credentials: Credentials::Secret(secret.clone()),
             dashboard_origin: None,
         });
         Self { config, client: RwLock::new(client), oidc: Oidc::new(&Policy::new(any)) }
@@ -92,10 +126,14 @@ impl CloudMode {
         self.client.read().expect("cloud client lock poisoned").clone()
     }
 
+    fn set_client(&self, client: CloudClient) {
+        *self.client.write().expect("cloud client lock poisoned") = Some(client);
+    }
+
     /// Replaces the hosted server's client secret (a reloaded secret file).
     pub fn set_client_secret(&self, secret: &str) {
         if let Some(client) = self.client.write().expect("cloud client lock poisoned").as_mut() {
-            client.client_secret = secret.to_owned();
+            client.credentials = Credentials::Secret(secret.to_owned());
         }
     }
 
@@ -112,6 +150,7 @@ impl CloudMode {
     /// token for this cloud and public URL, and otherwise registers in the
     /// background, retrying with backoff until the cloud accepts. Call it
     /// once the listener is bound: the cloud calls back before it answers.
+    /// A registration from before keys rolls to a key in the background.
     pub async fn start(self: &Arc<Self>, gantry: Arc<Gantry>, key: EncryptionKey) -> gantry_core::Result<()> {
         let Some(token) = self.config.registration_token.clone() else {
             return Ok(());
@@ -121,15 +160,26 @@ impl CloudMode {
             && link.token_hash == hash_secret(&token)
             && link.public_url == gantry.config.public_url.as_str()
         {
-            let secret = key.decrypt(SECRET_CONTEXT, &link.client_secret)?;
-            let client = CloudClient {
-                issuer: link.issuer,
-                client_id: link.client_id,
-                client_secret: String::from_utf8(secret).map_err(Error::internal)?,
-                dashboard_origin: link.dashboard_origin.and_then(|o| o.parse().ok()),
-            };
+            let credentials = stored_credentials(&link, &key)?;
+            let legacy = matches!(credentials, Credentials::Secret(_));
+            self.set_client(CloudClient {
+                issuer: link.issuer.clone(),
+                client_id: link.client_id.clone(),
+                credentials,
+                dashboard_origin: link.dashboard_origin.as_deref().and_then(|o| o.parse().ok()),
+            });
             tracing::info!(tenant = link.tenant, cloud = %self.config.url, "linked to Gantry Cloud");
-            *self.client.write().expect("cloud client lock poisoned") = Some(client);
+            if legacy {
+                let cloud = self.clone();
+                tokio::spawn(async move {
+                    match cloud.roll_key(&gantry, &key).await {
+                        Ok(()) => tracing::info!("moved from a client secret to a key for Gantry Cloud"),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "rolling to a key for Gantry Cloud failed; keeping the client secret")
+                        }
+                    }
+                });
+            }
             return Ok(());
         }
         let cloud = self.clone();
@@ -152,23 +202,29 @@ impl CloudMode {
     async fn register(&self, gantry: &Gantry, key: &EncryptionKey, token: &str) -> Result<(), String> {
         let url = self.config.url.join("v1/servers/register").map_err(|e| e.to_string())?;
         let public_url = gantry.config.public_url.as_str();
+        let client_key = ClientKey::generate().map_err(|e| e.to_string())?;
+        let body = json!({ "registration_token": token, "public_url": public_url, "jwks": client_key.jwks() });
         let response = reqwest::Client::new()
             .post(url)
             .timeout(Duration::from_secs(30))
-            .json(&json!({ "registration_token": token, "public_url": public_url }))
+            .json(&body)
             .send()
             .await
             .map_err(|e| e.to_string())?;
-        let status = response.status();
-        if !status.is_success() {
-            let body: Value = response.json().await.unwrap_or_default();
-            let message = body["error"]["message"].as_str().unwrap_or("no details").to_owned();
-            return Err(format!("the cloud answered {status}: {message}"));
-        }
-        let registration: Registration = response.json().await.map_err(|e| e.to_string())?;
+        let registration: Registration = answer(response).await?;
         let tenant = registration.tenant["slug"].as_str().unwrap_or_default().to_owned();
         let dashboard_origin =
             registration.dashboard_origin.as_deref().map(Url::parse).transpose().map_err(|e| e.to_string())?;
+        let (credentials, client_secret, private_key) = match registration.client_secret {
+            Some(secret) => {
+                let sealed = key.encrypt(CLOUD_SECRET_CONTEXT, secret.as_bytes()).map_err(|e| e.to_string())?;
+                (Credentials::Secret(secret), sealed, None)
+            }
+            None => {
+                let sealed = key.encrypt(CLOUD_KEY_CONTEXT, client_key.der()).map_err(|e| e.to_string())?;
+                (Credentials::Key(Arc::new(client_key)), Vec::new(), Some(sealed))
+            }
+        };
         let link = CloudLink {
             cloud_url: self.config.url.to_string(),
             token_hash: hash_secret(token),
@@ -176,10 +232,8 @@ impl CloudMode {
             tenant: tenant.clone(),
             issuer: registration.issuer.clone(),
             client_id: registration.client_id.clone(),
-            client_secret: key
-                .encrypt(SECRET_CONTEXT, registration.client_secret.as_bytes())
-                .map_err(|e| e.to_string())?,
-            private_key: None,
+            client_secret,
+            private_key,
             dashboard_origin: dashboard_origin.as_ref().map(|o| o.origin().ascii_serialization()),
             registered_at: Utc::now(),
         };
@@ -188,18 +242,59 @@ impl CloudMode {
             actor: Actor::system(),
             action: "cloud.register".to_owned(),
             target: tenant.clone(),
-            details: json!({ "cloud_url": link.cloud_url, "client_id": link.client_id, "public_url": public_url }),
+            details: json!({
+                "cloud_url": link.cloud_url,
+                "client_id": link.client_id,
+                "public_url": public_url,
+                "key_id": client_key_id(&credentials),
+            }),
             ip: None,
             user_agent: None,
         };
         gantry.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
         tracing::info!(tenant, cloud = %self.config.url, "registered with Gantry Cloud");
-        *self.client.write().expect("cloud client lock poisoned") = Some(CloudClient {
+        self.set_client(CloudClient {
             issuer: registration.issuer,
             client_id: registration.client_id,
-            client_secret: registration.client_secret,
+            credentials,
             dashboard_origin,
         });
+        Ok(())
+    }
+
+    /// Replaces this server's key at the cloud with a new one, proving
+    /// itself with the current key (or the client secret it registered with
+    /// before keys), then stores the new key sealed and uses it.
+    pub async fn roll_key(&self, gantry: &Gantry, key: &EncryptionKey) -> Result<(), String> {
+        let client = self.client().ok_or("not registered with Gantry Cloud")?;
+        let mut link = gantry.meta.cloud_link().await.map_err(|e| e.to_string())?.ok_or("no stored registration")?;
+        let new_key = ClientKey::generate().map_err(|e| e.to_string())?;
+        let url = self.config.url.join("v1/servers/keys").map_err(|e| e.to_string())?;
+        let mut body = json!({ "jwks": new_key.jwks() });
+        let mut request = reqwest::Client::new().post(url).timeout(Duration::from_secs(30));
+        match &client.credentials {
+            Credentials::Secret(secret) => request = request.basic_auth(&client.client_id, Some(secret)),
+            Credentials::Key(current) => {
+                let audience = format!("{}/oauth/token", client.issuer);
+                body["client_assertion_type"] = json!(ASSERTION_TYPE);
+                body["client_assertion"] =
+                    json!(current.assertion(&client.client_id, &audience).map_err(|e| e.to_string())?);
+            }
+        }
+        let _: Value = answer(request.json(&body).send().await.map_err(|e| e.to_string())?).await?;
+        link.private_key = Some(key.encrypt(CLOUD_KEY_CONTEXT, new_key.der()).map_err(|e| e.to_string())?);
+        link.client_secret = Vec::new();
+        let audit = AuditRecord {
+            org_id: None,
+            actor: Actor::system(),
+            action: "cloud.key.roll".to_owned(),
+            target: link.tenant.clone(),
+            details: json!({ "client_id": link.client_id, "key_id": new_key.kid() }),
+            ip: None,
+            user_agent: None,
+        };
+        gantry.meta.put_cloud_link(&link, &audit).await.map_err(|e| e.to_string())?;
+        self.set_client(CloudClient { credentials: Credentials::Key(Arc::new(new_key)), ..client });
         Ok(())
     }
 
@@ -211,6 +306,35 @@ impl CloudMode {
         mac.update(nonce.as_bytes());
         Some(hex::encode(mac.finalize().into_bytes()))
     }
+}
+
+/// The credentials a stored registration holds.
+pub fn stored_credentials(link: &CloudLink, key: &EncryptionKey) -> gantry_core::Result<Credentials> {
+    Ok(match &link.private_key {
+        Some(sealed) => Credentials::Key(Arc::new(ClientKey::from_der(key.decrypt(CLOUD_KEY_CONTEXT, sealed)?)?)),
+        None => {
+            let secret = key.decrypt(CLOUD_SECRET_CONTEXT, &link.client_secret)?;
+            Credentials::Secret(String::from_utf8(secret).map_err(Error::internal)?)
+        }
+    })
+}
+
+fn client_key_id(credentials: &Credentials) -> Option<String> {
+    match credentials {
+        Credentials::Key(key) => Some(key.kid().to_owned()),
+        Credentials::Secret(_) => None,
+    }
+}
+
+/// The JSON of a successful answer from the cloud, or its error message.
+async fn answer<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+    let status = response.status();
+    if !status.is_success() {
+        let body: Value = response.json().await.unwrap_or_default();
+        let message = body["error"]["message"].as_str().unwrap_or("no details").to_owned();
+        return Err(format!("the cloud answered {status}: {message}"));
+    }
+    response.json().await.map_err(|e| e.to_string())
 }
 
 /// The issuer for a cloud URL: the URL without a trailing slash.

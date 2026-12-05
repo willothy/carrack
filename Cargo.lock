@@ -1615,6 +1615,7 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "object_store",
+ "p256",
  "rand 0.9.5",
  "rand_core 0.10.1",
  "reqwest",

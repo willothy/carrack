@@ -141,10 +141,8 @@ async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &s
         code: "temporarily_unavailable",
         description: "this server is not registered with Gantry Cloud".into(),
     })?;
-    let credentials = (client.client_id.as_str(), client.client_secret.as_str());
-    let id_token = cloud
-        .oidc
-        .exchange_code(&client.issuer, credentials, code, &callback_url(&state.gantry), &pending.idp_verifier)
+    let id_token = client
+        .exchange_code(&cloud.oidc, code, &callback_url(&state.gantry), &pending.idp_verifier)
         .await
         .map_err(Failure::denied)?;
     let expected = Expected { audience: &client.client_id, nonce: Some(&pending.nonce) };
