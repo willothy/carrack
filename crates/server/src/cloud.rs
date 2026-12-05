@@ -92,6 +92,13 @@ impl CloudMode {
         self.client.read().expect("cloud client lock poisoned").clone()
     }
 
+    /// Replaces the hosted server's client secret (a reloaded secret file).
+    pub fn set_client_secret(&self, secret: &str) {
+        if let Some(client) = self.client.write().expect("cloud client lock poisoned").as_mut() {
+            client.client_secret = secret.to_owned();
+        }
+    }
+
     pub fn is_primary(&self) -> bool {
         self.config.primary.is_some()
     }

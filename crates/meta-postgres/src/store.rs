@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, str::FromStr, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -19,12 +19,20 @@ use gantry_core::{
 use serde_json::Value;
 use sqlx::{
     PgConnection, PgPool, Postgres, QueryBuilder,
-    postgres::{PgArguments, PgPoolOptions},
+    postgres::{PgArguments, PgConnectOptions, PgPoolOptions},
     query::Query,
     types::Json,
 };
 
 use crate::rows::{self, db_err};
+
+fn connect_options(url: &str, password: Option<&str>) -> Result<PgConnectOptions> {
+    let options = PgConnectOptions::from_str(url).map_err(|e| Error::invalid(format!("invalid Postgres URL: {e}")))?;
+    Ok(match password {
+        Some(password) => options.password(password),
+        None => options,
+    })
+}
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
@@ -184,15 +192,27 @@ impl PostgresMeta {
     /// Connects a pool of up to `max_connections` and applies pending
     /// migrations. Replicas starting together migrate one at a time.
     pub async fn connect(url: &str, max_connections: u32) -> Result<Self> {
+        Self::connect_with(url, None, max_connections).await
+    }
+
+    /// Connects with `password` in place of any in `url`.
+    pub async fn connect_with(url: &str, password: Option<&str>, max_connections: u32) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(max_connections)
             .acquire_timeout(Duration::from_secs(10))
-            .connect(url)
+            .connect_with(connect_options(url, password)?)
             .await
             .map_err(db_err)?;
         let meta = Self { pool };
         meta.migrate().await?;
         Ok(meta)
+    }
+
+    /// Makes new connections use `url` and `password` (rotated
+    /// credentials); open connections keep theirs until they close.
+    pub fn set_credentials(&self, url: &str, password: Option<&str>) -> Result<()> {
+        self.pool.set_connect_options(connect_options(url, password)?);
+        Ok(())
     }
 
     async fn migrate(&self) -> Result<()> {

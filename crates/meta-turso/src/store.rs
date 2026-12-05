@@ -50,11 +50,16 @@ const READERS: usize = 4;
 
 /// Where a synced store pushes its writes: a Turso Cloud database (or a
 /// \`tursodb --sync-server\`).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct TursoSync {
     pub url: String,
-    pub auth_token: Option<String>,
+    /// Asked for the token before every sync request, so a rotated token
+    /// takes effect at the next one.
+    pub auth_token: Option<AuthToken>,
 }
+
+/// Produces the current Turso auth token.
+pub type AuthToken = Arc<dyn Fn() -> String + Send + Sync>;
 
 pub struct TursoMeta {
     /// Held so the database outlives its connections; `None` when synced.
@@ -367,8 +372,8 @@ impl TursoMeta {
             .with_remote_url(sync.url.clone())
             .with_client_name("gantry")
             .bootstrap_if_empty(true);
-        if let Some(token) = &sync.auth_token {
-            builder = builder.with_auth_token(token.clone());
+        if let Some(token) = sync.auth_token.clone() {
+            builder = builder.with_auth_token_fn(move || std::future::ready(Ok(token())));
         }
         let db = builder.build().await.map_err(sync_err)?;
         // Push what a crash left unpushed, then take anything the remote has
