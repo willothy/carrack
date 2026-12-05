@@ -54,6 +54,28 @@ impl Route {
             | Route::Stars => None,
         }
     }
+
+    /// The route's path template, for metrics and traces.
+    pub fn template(&self) -> &'static str {
+        match self {
+            Route::Ping => "/npm/{org}/{registry}/-/ping",
+            Route::Whoami => "/npm/{org}/{registry}/-/whoami",
+            Route::Login => "/npm/{org}/{registry}/-/user/{user}",
+            Route::Packument(_, None) => "/npm/{org}/{registry}/{package}",
+            Route::Packument(_, Some(_)) => "/npm/{org}/{registry}/{package}/-rev/{rev}",
+            Route::Version(..) => "/npm/{org}/{registry}/{package}/{version}",
+            Route::Tarball(_, _, None) => "/npm/{org}/{registry}/{package}/-/{file}",
+            Route::Tarball(_, _, Some(_)) => "/npm/{org}/{registry}/{package}/-/{file}/-rev/{rev}",
+            Route::DistTags(_, None) => "/npm/{org}/{registry}/-/package/{package}/dist-tags",
+            Route::DistTags(_, Some(_)) => "/npm/{org}/{registry}/-/package/{package}/dist-tags/{tag}",
+            Route::Search => "/npm/{org}/{registry}/-/v1/search",
+            Route::Advisories => "/npm/{org}/{registry}/-/npm/v1/security/advisories/bulk",
+            Route::QuickAudit => "/npm/{org}/{registry}/-/npm/v1/security/audits/quick",
+            Route::Visibility(_) => "/npm/{org}/{registry}/-/package/{package}/visibility",
+            Route::Access => "/npm/{org}/{registry}/-/access",
+            Route::Stars => "/npm/{org}/{registry}/-/_view/starredByUser",
+        }
+    }
 }
 
 /// Parses the path below the registry mount. npm encodes a scoped name's

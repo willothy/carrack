@@ -30,7 +30,7 @@ use gantry_core::{
     Ctx, Gantry,
     audit::AuditRecord,
     auth::Action,
-    format::Format,
+    format::{Format, MatchedRoute},
     model::{Package, RegistryFormat},
 };
 use serde_json::Value;
@@ -80,6 +80,7 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
     };
     let query: HashMap<String, String> =
         parts.uri.query().map(|q| url::form_urlencoded::parse(q.as_bytes()).into_owned().collect()).unwrap_or_default();
+    let template = route.template();
     let pushing = !matches!(parts.method, Method::GET | Method::HEAD);
     let scope = format!("repository:{}:{}", route.name(), if pushing { "pull,push" } else { "pull" });
     let result = async {
@@ -100,6 +101,12 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
                 ),
             ));
         }
+        let _slot = match (&parts.method, &route) {
+            (&Method::POST, Route::StartUpload(_)) | (&Method::PATCH | &Method::PUT, Route::Upload(..)) => {
+                Some(gantry.uploads.try_acquire(RegistryFormat::Oci).ok_or_else(OciError::uploads_busy)?)
+            }
+            _ => None,
+        };
         let h = Handler { gantry: &gantry, ctx: &ctx, repo: &repo, headers: &parts.headers, query: &query };
         match (&parts.method, route) {
             (&Method::GET, Route::Manifest(_, reference)) => h.get_manifest(reference, false).await,
@@ -120,7 +127,9 @@ async fn dispatch(State(gantry): State<Arc<Gantry>>, request: Request) -> Respon
         }
     }
     .await;
-    finish(&gantry, Some(&scope), result)
+    let mut response = finish(&gantry, Some(&scope), result);
+    response.extensions_mut().insert(MatchedRoute(template));
+    response
 }
 
 /// An authorized request against one repository. Each route module adds its

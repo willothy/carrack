@@ -11,7 +11,7 @@ use bytes::{Buf, Bytes};
 use gantry_core::{
     auth::Action,
     digest::Algorithm,
-    model::{BlobLink, Publish, RefKind, VersionRef},
+    model::{BlobLink, Publish, RefKind, RegistryFormat, VersionRef},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -151,6 +151,7 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
         // Refuses before reading the upload: pull-through caches take no publishes.
         access.authorize(None, Action::Write)?;
     }
+    let _slot = access.gantry.uploads.try_acquire(RegistryFormat::Cargo).ok_or_else(CargoError::uploads_busy)?;
     let mut body = to_bytes(body, MAX_PUBLISH).await.map_err(|_| {
         CargoError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("crates are limited to {} MiB", MAX_PUBLISH >> 20))
     })?;

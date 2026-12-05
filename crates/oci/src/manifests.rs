@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 use crate::{Handler, INDEX_MEDIA_TYPE, OciError, Reference, Result, names};
 
+/// The largest manifest read from an upstream; pushes are limited by
+/// `GANTRY_MANIFEST_BODY_LIMIT`.
 pub(crate) const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The content a manifest points at: config and layers, index entries, and its subject.
@@ -98,9 +100,10 @@ impl Handler<'_> {
     }
 
     pub(crate) async fn put_manifest(&self, reference: Reference<'_>, body: Body) -> Result<Response> {
-        let bytes = to_bytes(body, MANIFEST_LIMIT)
-            .await
-            .map_err(|_| OciError::new(StatusCode::PAYLOAD_TOO_LARGE, "SIZE_INVALID", "manifest exceeds 4 MiB"))?;
+        let limit = self.gantry.body_limits.manifest;
+        let bytes = to_bytes(body, limit).await.map_err(|_| {
+            OciError::new(StatusCode::PAYLOAD_TOO_LARGE, "SIZE_INVALID", format!("manifest exceeds {} KiB", limit >> 10))
+        })?;
         let doc: Value = serde_json::from_slice(&bytes)
             .map_err(|e| OciError::manifest_invalid(format!("manifest is not JSON: {e}")))?;
         let media_type = doc

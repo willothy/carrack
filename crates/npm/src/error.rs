@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use gantry_core::Error;
@@ -34,6 +34,11 @@ impl NpmError {
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::new(StatusCode::FORBIDDEN, message)
     }
+
+    /// Every upload slot on this server is taken (`GANTRY_UPLOAD_CONCURRENCY`).
+    pub fn uploads_busy() -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "too many uploads in progress on this server; retry shortly")
+    }
 }
 
 impl From<Error> for NpmError {
@@ -56,6 +61,10 @@ impl From<Error> for NpmError {
 
 impl IntoResponse for NpmError {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
+        if self.status == StatusCode::TOO_MANY_REQUESTS {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
     }
 }
