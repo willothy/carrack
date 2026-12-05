@@ -370,3 +370,100 @@ async fn pull_through_cache_verifies_against_the_checksum_database() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("read-only pull-through cache"), "{body}");
 }
+
+/// Sends a PUT announcing a 400 MiB body, writes 1 KiB of it, and returns the
+/// status line: a server that read the body before checking credentials
+/// would never answer.
+async fn put_without_body(base: &str, path: &str, authorization: Option<String>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(base.trim_start_matches("http://")).await.unwrap();
+    let authorization = authorization.map(|a| format!("Authorization: {a}\r\n")).unwrap_or_default();
+    let head = format!("PUT {path} HTTP/1.1\r\nHost: carrack\r\nContent-Length: {}\r\n{authorization}\r\n", 400 << 20);
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(&[0; 1024]).await.unwrap();
+    let mut response = Vec::new();
+    let read = async {
+        let mut buf = [0; 1024];
+        while !response.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "the connection closed without a response");
+            response.extend_from_slice(&buf[..n]);
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), read).await.expect("refused without reading the body");
+    String::from_utf8_lossy(&response).lines().next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn publishes_are_refused_before_their_body_is_read() {
+    let server = start(GoConfig::default()).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "mods", "format": "go" })).await;
+    let reader = server.token(json!(["read"])).await;
+    let basic = |token: &str| Some(format!("Basic {}", B64.encode(format!("go:{token}"))));
+    for (path, authorization, status) in [
+        ("/go/acme/mods/corp.example/m/@v/v1.0.0.zip", None, "401"),
+        ("/go/acme/mods/corp.example/m/@v/v1.0.0.zip", basic(&reader), "403"),
+        ("/go/acme/mods/corp.example/m/@v/v1.0.0.zip", basic("cky_bogus"), "401"),
+        ("/go/acme/nope/corp.example/m/@v/v1.0.0.zip", None, "401"),
+        ("/go/acme/mods/corp.example/m/@v/..%2fx.zip", basic(&reader), "400"),
+    ] {
+        let line = put_without_body(&server.base, path, authorization).await;
+        assert!(line.starts_with(&format!("HTTP/1.1 {status}")), "{path}: {line}");
+    }
+}
+
+#[tokio::test]
+async fn names_are_validated_before_any_lookup_or_upstream_request() {
+    let upstream = Arc::new(Upstream::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fake = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(serve).with_state(upstream.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut public = vec![1];
+    public.extend_from_slice(SigningKey::from_bytes(&[5; 32]).verifying_key().as_bytes());
+    let hash = Sha256::new().chain_update("sum.test").chain_update(b"\n").chain_update(&public).finalize();
+    let vkey = format!("sum.test+{}+{}", hex::encode(&hash[..4]), B64.encode(&public));
+    let go = GoConfig {
+        sumdb: Some(SumDb { verifier: Verifier::parse(&vkey).unwrap(), url: format!("{fake}/sumdb").parse().unwrap() }),
+        nosumdb: Vec::new(),
+    };
+    let server = start(go).await;
+    let body = json!({ "slug": "golang", "format": "go", "upstream": { "url": format!("{fake}/proxy") } });
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", body).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "mods", "format": "go" })).await;
+    let token = server.token(json!(["read", "write"])).await;
+
+    for path in [
+        "golang/rsc.io/quote/@v/..%2f..%2fadmin.info",
+        "golang/rsc.io/quote/@v/..%2F..%2Fadmin.mod",
+        "golang/rsc.io/quote/@v/v1.0.0%00.zip",
+        "golang/rsc.io/%2e%2e/x/@v/list",
+        "golang/rsc.io/quote%2f..%2f..%2fx/@v/list",
+        "golang/Rsc.io/quote/@v/list",
+        "golang/rsc.io//quote/@latest",
+        "golang/sumdb/sum.test/lookup/..%2f..%2fadmin",
+        "golang/sumdb/sum.test/lookup/rsc.io/quote@..%2f..%2fx",
+        "golang/sumdb/sum.test/tile/8/0/..%2f..%2fx",
+        "golang/sumdb/sum.test/latest%2f..%2f..%2fx",
+    ] {
+        let (status, body) = server.fetch(path, Some(&token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+    }
+    assert!(
+        upstream.hits.lock().unwrap().is_empty(),
+        "nothing reached the upstream: {:?}",
+        upstream.hits.lock().unwrap()
+    );
+
+    let zip = module_zip("corp.example/m", "v1.0.0", &[("go.mod", "module corp.example/m\n")]);
+    for (module, version) in
+        [("corp.example/%2e%2e/m", "v1.0.0"), ("corp.example/m", "..%2fv1.0.0"), ("corp.example/m%2f..", "v1.0.0")]
+    {
+        let path = format!("mods/{module}/@v/{version}.zip");
+        let response = server.go(Method::PUT, &path, Some(&token)).body(zip.clone()).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+    let package = format!("{}/api/v1/orgs/acme/registries/mods/packages", server.base);
+    let listed: Value = server.http.get(package).bearer_auth(&server.admin).send().await.unwrap().json().await.unwrap();
+    assert_eq!(listed["packages"], json!([]), "nothing was recorded");
+}

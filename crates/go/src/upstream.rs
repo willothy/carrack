@@ -24,7 +24,7 @@ use carrack_core::{
     upstream::{self, CACHE_HEADER, CacheStatus, Fetched, Source, UpstreamEntry},
 };
 use chrono::Utc;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use serde_json::{Value, json};
 
 use crate::{
@@ -36,6 +36,9 @@ use crate::{
     metadata::Metadata,
     modzip, path, version,
 };
+
+/// The largest `.info` or `.mod` a cache reads: the go command's go.mod limit.
+const MAX_SMALL_FILE: usize = 16 << 20;
 
 fn with_status(mut response: Response, status: CacheStatus) -> Response {
     response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(status.as_str()));
@@ -114,8 +117,7 @@ async fn small_file(access: &Access, module: &str, number: &str, file: File) -> 
     let url = url(access, module, &format!("@v/{}.{extension}", path::escape(number)))?;
     let response = upstream::send(RegistryFormat::Go, request(access, &url)?).await?;
     let status = response.status();
-    let body =
-        response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
+    let body = checksum::read_capped(response, MAX_SMALL_FILE).await?;
     match status {
         StatusCode::NOT_FOUND | StatusCode::GONE => return Err(missing(status, &body)),
         status if !status.is_success() => return Err(Error::upstream(format!("{url} answered {status}")).into()),
@@ -193,10 +195,23 @@ async fn zip(access: &Access, module: &str, number: &str) -> Result<Response> {
         let response = upstream::send(RegistryFormat::Go, builder).await?;
         match response.status() {
             status @ (StatusCode::NOT_FOUND | StatusCode::GONE) => Err(Error::not_found(format!("{url} ({status})"))),
-            status if status.is_success() => Ok(Source {
-                size: response.content_length(),
-                body: response.bytes_stream().map_err(|err| Error::upstream(outbound::describe(err))).boxed(),
-            }),
+            status if status.is_success() => {
+                if response.content_length().is_some_and(|size| size > modzip::MAX_ZIP as u64) {
+                    return Err(Error::upstream(format!("{url} is over {} MiB", modzip::MAX_ZIP >> 20)));
+                }
+                let response_size = response.content_length();
+                // Stops the transfer the moment it passes the limit, whatever Content-Length said.
+                let mut total = 0usize;
+                let body = response.bytes_stream().map(move |chunk| {
+                    let chunk = chunk.map_err(|err| Error::upstream(outbound::describe(err)))?;
+                    total += chunk.len();
+                    match total <= modzip::MAX_ZIP {
+                        true => Ok(chunk),
+                        false => Err(Error::upstream(format!("the zip is over {} MiB", modzip::MAX_ZIP >> 20))),
+                    }
+                });
+                Ok(Source { size: response_size, body: body.boxed() })
+            }
             status => Err(Error::upstream(format!("{url} answered {status}"))),
         }
     };

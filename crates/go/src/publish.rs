@@ -34,8 +34,11 @@ pub async fn publish(access: &Access, module: &str, number: &str, body: Body) ->
     let zip = to_bytes(body, modzip::MAX_ZIP).await.map_err(|_| {
         GoError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("module zips are limited to {} MiB", modzip::MAX_ZIP >> 20))
     })?;
-    let checked =
-        modzip::check(module, number, &zip).map_err(|err| GoError::invalid(format!("{module}@{number}: {err}")))?;
+    let (m, n, data) = (module.to_owned(), number.to_owned(), zip.clone());
+    let checked = tokio::task::spawn_blocking(move || modzip::check(&m, &n, &data))
+        .await
+        .map_err(|err| GoError::from(carrack_core::Error::internal(format!("checking a module zip failed: {err}"))))?
+        .map_err(|err| GoError::invalid(format!("{module}@{number}: {err}")))?;
     let go_mod = match &checked.go_mod {
         Some(go_mod) => {
             let declared = gomod::parse(&String::from_utf8_lossy(go_mod)).module;

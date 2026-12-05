@@ -247,7 +247,8 @@ grep -q "corp.example/greet v1.1.0" "$work/app/go.mod" || fail "expected greet v
 grep -q "corp.example/tool $pseudo" "$work/app/go.mod" || fail "expected tool at $pseudo"
 gocmd "$work/app" build ./...
 out=$(gocmd "$work/app" run .); echo "$out"
-[ "$(echo "$out" | head -1)" = "greet v1.1.0 (ok): Hello, world." ] || fail "unexpected output"
+# rsc.io/quote greets in the language of the environment's locale.
+case "$(echo "$out" | head -1)" in "greet v1.1.0 (ok): "?*) ;; *) fail "unexpected output" ;; esac
 # The go command hashes what it downloaded; Carrack's hashes must agree.
 while read -r line; do
   grep -qxF "$line" "$work/app/go.sum" || fail "go.sum lacks Carrack's line: $line"

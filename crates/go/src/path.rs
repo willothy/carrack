@@ -186,10 +186,16 @@ pub fn unescape_module(escaped: &str) -> Result<String, InvalidPath> {
     Ok(path)
 }
 
-/// Decodes a case-encoded version: one file path element without `!`.
+/// Decodes a case-encoded version or version query (a branch or commit, as
+/// the go command asks proxies to resolve): one path element of letters,
+/// digits, and `-._~+`, so nothing in it can mean anything else in an
+/// upstream URL (no `%`, `/`, or `..`).
 pub fn unescape_version(escaped: &str) -> Result<String, InvalidPath> {
     let invalid = || InvalidPath(format!("invalid escaped version {escaped:?}"));
     let version = unescape(escaped).ok_or_else(invalid)?;
+    if !version.chars().all(|c| c.is_ascii_alphanumeric() || "-._~+".contains(c)) {
+        return Err(invalid());
+    }
     check_elem(&version, Kind::File).map_err(|_| invalid())?;
     Ok(version)
 }
@@ -267,6 +273,12 @@ mod tests {
         assert_eq!(unescape("a!"), None);
         assert_eq!(unescape_version("v1.0.0-!r!c1").unwrap(), "v1.0.0-RC1");
         assert!(unescape_version("v1/x").is_err());
+        for encoded in ["..%2f..%2fx", "%2e%2e", "..", "v1.0.0 x", "v1?x", "v1#x", "v1\\x"] {
+            assert!(unescape_version(encoded).is_err(), "{encoded}");
+        }
+        assert_eq!(unescape_version("master").unwrap(), "master");
+        assert!(unescape_module("example.com/%2e%2e/x").is_err());
+        assert!(unescape_module("example.com/../x").is_err());
         assert!(unescape_module("example/m").is_err());
     }
 }

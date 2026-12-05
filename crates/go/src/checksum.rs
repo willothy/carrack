@@ -18,6 +18,7 @@ use carrack_core::{
     upstream::{self, UpstreamEntry},
 };
 use chrono::Utc;
+use futures::StreamExt;
 use url::Url;
 
 use crate::{
@@ -63,14 +64,46 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
     }
 }
 
-/// GETs `url` through the outbound client, reading the whole (small) body.
+/// The most Carrack reads of a checksum database answer (a record or a tile).
+const MAX_SUMDB_RESPONSE: usize = 1 << 20;
+
+/// Reads a response body, giving up as soon as it passes `limit` bytes.
+pub async fn read_capped(response: reqwest::Response, limit: usize) -> std::result::Result<Bytes, Error> {
+    let url = response.url().clone();
+    let mut body = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
+        if body.len() + chunk.len() > limit {
+            return Err(Error::upstream(format!("{url} sent more than {limit} bytes")));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(body))
+}
+
+/// GETs `url` through the outbound client, reading at most a checksum
+/// database answer's worth of body.
 pub async fn fetch(access: &Access, url: &str) -> std::result::Result<(StatusCode, Bytes), Error> {
     let request = access.carrack.upstream.http.get(url).map_err(Error::upstream)?;
     let response = upstream::send(RegistryFormat::Go, request).await?;
     let status = response.status();
-    let body =
-        response.bytes().await.map_err(|err| Error::upstream(format!("reading {url}: {}", outbound::describe(err))))?;
-    Ok((status, body))
+    Ok((status, read_capped(response, MAX_SUMDB_RESPONSE).await?))
+}
+
+/// Whether `rest` is a path the checksum database serves: `latest`,
+/// `lookup/<module>@<version>` with a valid module path and version, or a
+/// tile (`tile/8/0/x001/234.p/5`, `tile/8/data/000`). Anything else, such
+/// as `..` or encoded separators, never reaches the database.
+fn database_path(rest: &str) -> bool {
+    static TILE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^tile/[1-9][0-9]?/(data|[0-9]{1,2})/(x[0-9]{3}/)*[0-9]{3}(\.p/[1-9][0-9]{0,2})?$")
+            .expect("valid pattern")
+    });
+    match rest.strip_prefix("lookup/").and_then(|r| r.rsplit_once('@')) {
+        Some((module, version)) => path::unescape_module(module).is_ok() && path::unescape_version(version).is_ok(),
+        None => rest == "latest" || TILE.is_match(rest),
+    }
 }
 
 /// The go.sum hashes of `module@version` from the checksum database, once
@@ -168,7 +201,7 @@ pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> 
     if rest == "supported" {
         return Ok(Response::new(Body::empty()));
     }
-    if !(rest == "latest" || rest.starts_with("lookup/") || rest.starts_with("tile/")) {
+    if !database_path(rest) {
         return Err(GoError::not_found(format!("not found: sumdb/{name}/{rest}")));
     }
     let url = format!("{}/{rest}", db.url.as_str().trim_end_matches('/'));
@@ -184,6 +217,33 @@ pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_paths() {
+        for ok in [
+            "latest",
+            "lookup/rsc.io/quote@v1.5.2",
+            "lookup/github.com/!azure/x@v1.0.0",
+            "tile/8/0/000",
+            "tile/8/1/x001/x234/067.p/5",
+            "tile/8/data/x123/456",
+        ] {
+            assert!(database_path(ok), "{ok}");
+        }
+        for bad in [
+            "lookup/../../etc@v1",
+            "lookup/rsc.io/quote@..%2f..%2fx",
+            "lookup/rsc.io/%2e%2e@v1.0.0",
+            "tile/8/0/../../x",
+            "tile/8/0/000/..",
+            "tile/8/0/%2e%2e",
+            "../latest",
+            "latest/..",
+            "",
+        ] {
+            assert!(!database_path(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn prefix_patterns() {
