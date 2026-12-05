@@ -10,14 +10,14 @@ use gantry_core::{
     Digest, Error, Gantry, Result,
     digest::Hasher,
     model::{BlobLink, Registry},
-    outbound,
 };
 use reqwest::{Method, StatusCode, header};
 use serde_json::Value;
 
-use super::{MANIFEST_ACCEPT, Remote};
+use super::{MANIFEST_ACCEPT, Remote, read_capped};
 use crate::{
     INDEX_MEDIA_TYPE,
+    manifests::MANIFEST_LIMIT,
     names::RepoName,
     signatures::{BUNDLE_PREFIX, LAYER_LIMIT, SIMPLE_SIGNING, signature_tag},
 };
@@ -95,7 +95,7 @@ impl Remote {
                     continue;
                 };
                 if (media_type == SIMPLE_SIGNING || media_type.starts_with(BUNDLE_PREFIX))
-                    && size <= LAYER_LIMIT
+                    && size <= LAYER_LIMIT as i64
                     && self.gantry.meta.package_blob(&version.package_id, &layer).await?.is_none()
                 {
                     self.fetch_small_blob(&layer, media_type).await?;
@@ -117,7 +117,7 @@ impl Remote {
         if !response.status().is_success() || !is_index {
             return Ok(None);
         }
-        let bytes = response.bytes().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        let bytes = read_capped(response, MANIFEST_LIMIT, &format!("{}/{path}", self.repository)).await?;
         Ok(serde_json::from_slice(&bytes).ok())
     }
 
@@ -132,10 +132,7 @@ impl Remote {
             }
             _ => {}
         }
-        let bytes = response.bytes().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
-        if bytes.len() as i64 > LAYER_LIMIT {
-            return Err(Error::upstream(format!("signature layer {digest} is larger than {LAYER_LIMIT} bytes")));
-        }
+        let bytes = read_capped(response, LAYER_LIMIT, &format!("signature layer {digest}")).await?;
         let mut hasher = Hasher::new(digest.algorithm());
         hasher.update(&bytes);
         let actual = hasher.finish();

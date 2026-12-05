@@ -142,10 +142,31 @@ impl Remote {
     }
 }
 
+/// The body of an upstream response, given up as soon as it passes `limit`
+/// bytes: by its declared length, or while it streams, so neither a large
+/// body nor one that keeps going after the limit is buffered or waited for.
+async fn read_capped(response: reqwest::Response, limit: usize, what: &str) -> Result<axum::body::Bytes> {
+    use futures::StreamExt;
+    let too_large = || Error::upstream(format!("{what} is larger than {limit} bytes"));
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err(too_large());
+    }
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| Error::upstream(outbound::describe(err)))?;
+        if body.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.into())
+}
+
 /// The upstream's base URL and repository for a package. Docker Hub is
 /// reached at its registry host whichever of its names the URL uses, and
 /// its official images live under `library/`.
-fn locate(url: &str, package: &str) -> Result<(String, String)> {
+pub(crate) fn locate(url: &str, package: &str) -> Result<(String, String)> {
     let parsed: url::Url = url.parse().map_err(|_| Error::internal("an upstream url does not parse"))?;
     if !parsed.host_str().is_some_and(|host| DOCKER_HUB_HOSTS.contains(&host)) {
         return Ok((url.trim_end_matches('/').to_owned(), package.to_owned()));

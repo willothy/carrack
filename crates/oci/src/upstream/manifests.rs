@@ -10,13 +10,12 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     digest::{Algorithm, Hasher},
     model::{BlobLink, Publish, RefKind, Version},
-    outbound,
     upstream::{CACHE_HEADER, CacheStatus, UpstreamEntry},
 };
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::{MANIFEST_ACCEPT, Remote};
+use super::{MANIFEST_ACCEPT, Remote, read_capped};
 use crate::{
     Handler, OciError, Reference,
     manifests::{MANIFEST_LIMIT, manifest_metadata, manifest_refs},
@@ -32,13 +31,14 @@ fn unknown_manifest(err: Error) -> OciError {
 
 impl Handler<'_> {
     pub(crate) async fn proxy_manifest(&self, reference: Reference<'_>, head: bool) -> crate::Result<Response> {
+        let by_digest = matches!(reference, Reference::Digest(_));
         let (version, status) = match reference {
             Reference::Digest(digest) => self.manifest_by_digest(digest).await?,
             Reference::Tag(tag) => self.manifest_by_tag(tag).await?,
         };
         if !head {
             let package = self.package().await?.ok_or_else(OciError::manifest_unknown)?;
-            self.check_signature(&package, &version).await?;
+            self.check_signature(&package, &version, by_digest).await?;
         }
         let mut response = self.manifest_response(&version, head).await?;
         response.headers_mut().insert(CACHE_HEADER, HeaderValue::from_static(status.as_str()));
@@ -200,10 +200,7 @@ impl Remote {
         }
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (announced, content_type) = (header("docker-content-digest"), header("content-type"));
-        let bytes = response.bytes().await.map_err(|err| Error::upstream(outbound::describe(err)))?;
-        if bytes.len() > MANIFEST_LIMIT {
-            return Err(Error::upstream(format!("{}:{reference} is larger than 4 MiB", self.repository)));
-        }
+        let bytes = read_capped(response, MANIFEST_LIMIT, &format!("{}:{reference}", self.repository)).await?;
         let algorithm = expected.as_ref().map_or(Algorithm::Sha256, Digest::algorithm);
         let mut hasher = Hasher::new(algorithm);
         hasher.update(&bytes);
