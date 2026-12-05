@@ -27,6 +27,47 @@ const NONCE_LEN: usize = 12;
 /// The id `GANTRY_ENCRYPTION_KEY` gets in the keyring.
 pub const DEFAULT_KEY_ID: &str = "default";
 
+/// The associated data of the cloud link's client secret.
+pub const CLOUD_SECRET_CONTEXT: &str = "cloud-link";
+/// The associated data of the cloud link's private key.
+pub const CLOUD_KEY_CONTEXT: &str = "cloud-link-key";
+
+/// What a sealed value is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SealedKind {
+    /// An org's SSO client secret; `id` is the org.
+    SsoClientSecret,
+    /// A pull-through cache's upstream password; `id` is the registry.
+    UpstreamPassword,
+    /// The Gantry Cloud client secret; `id` is `cloud_link`.
+    CloudClientSecret,
+    /// The Gantry Cloud private key; `id` is `cloud_link`.
+    CloudPrivateKey,
+}
+
+/// A value stored sealed with the keyring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedSecret {
+    pub kind: SealedKind,
+    /// The row it belongs to.
+    pub id: String,
+    /// The org whose audit chain records changes to it.
+    pub org_id: Option<String>,
+    pub value: Vec<u8>,
+}
+
+impl SealedSecret {
+    /// The associated data it is sealed with.
+    pub fn context(&self) -> &str {
+        match self.kind {
+            SealedKind::SsoClientSecret | SealedKind::UpstreamPassword => &self.id,
+            SealedKind::CloudClientSecret => CLOUD_SECRET_CONTEXT,
+            SealedKind::CloudPrivateKey => CLOUD_KEY_CONTEXT,
+        }
+    }
+}
+
 /// Keys by id, one of which encrypts.
 pub struct Keyring {
     active: String,

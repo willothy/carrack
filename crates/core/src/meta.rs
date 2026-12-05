@@ -10,7 +10,8 @@ use serde_json::Value;
 use crate::{
     Digest, Result,
     audit::{AuditEvent, AuditQuery, AuditRecord},
-    auth::Token,
+    auth::{SessionKey, Token},
+    encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
         AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
@@ -296,4 +297,20 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn cloud_link(&self) -> Result<Option<CloudLink>>;
     /// Creates or replaces the registration.
     async fn put_cloud_link(&self, link: &CloudLink, audit: &AuditRecord) -> Result<()>;
+
+    /// Every value sealed with the encryption keyring (SSO client secrets,
+    /// upstream passwords, the cloud link's secret and key), in any order.
+    async fn sealed_secrets(&self) -> Result<Vec<SealedSecret>>;
+    /// Replaces a sealed value with `value` if it still is `secret.value`,
+    /// recording `audit`; returns whether it did. A value changed meanwhile
+    /// (an administrator saved a new one) is left alone.
+    async fn reseal_secret(&self, secret: &SealedSecret, value: &[u8], audit: &AuditRecord) -> Result<bool>;
+
+    /// The keys that sign protocol sessions, in any order.
+    async fn session_keys(&self) -> Result<Vec<SessionKey>>;
+    /// In one transaction: keys still signing (no `verify_until`) get
+    /// `previous_until`, keys whose `verify_until` has passed are deleted,
+    /// and `key` is added, recording `audit`.
+    async fn add_session_key(&self, key: &SessionKey, previous_until: DateTime<Utc>, audit: &AuditRecord)
+    -> Result<()>;
 }

@@ -104,6 +104,9 @@ pub enum TokenKind {
     Session,
     /// A short-lived API token minted by trusted publishing.
     Exchange,
+    /// The one-time token that creates a new server's first administrator
+    /// token. It is never a credential itself.
+    Setup,
 }
 
 impl TokenKind {
@@ -112,6 +115,7 @@ impl TokenKind {
             Self::Api => "api",
             Self::Session => "session",
             Self::Exchange => "exchange",
+            Self::Setup => "setup",
         }
     }
 }
@@ -124,6 +128,7 @@ impl std::str::FromStr for TokenKind {
             "api" => Ok(Self::Api),
             "session" => Ok(Self::Session),
             "exchange" => Ok(Self::Exchange),
+            "setup" => Ok(Self::Setup),
             other => Err(crate::Error::invalid(format!("unknown token kind {other:?}"))),
         }
     }
@@ -237,6 +242,7 @@ impl Credential {
         match self.token.kind {
             TokenKind::Session => true,
             TokenKind::Api | TokenKind::Exchange => self.token.grants.iter().any(check),
+            TokenKind::Setup => false,
         }
     }
 
@@ -336,6 +342,17 @@ impl Principal {
             },
         }
     }
+}
+
+/// A key that signs protocol sessions. The newest signs; a replaced key
+/// verifies until `verify_until`, when every session it signed has expired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionKey {
+    pub id: String,
+    pub secret: Vec<u8>,
+    pub created_at: DateTime<Utc>,
+    /// Set when a newer key replaces it.
+    pub verify_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

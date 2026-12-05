@@ -123,6 +123,7 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
         issuer: "https://cloud.gantry.dev".into(),
         client_id: "c1".into(),
         client_secret: vec![1, 2, 3],
+        private_key: None,
         dashboard_origin: Some("https://acme.gantry.dev".into()),
         registered_at,
     };
@@ -133,10 +134,19 @@ pub async fn cloud_link_replaces(meta: &dyn MetaStore) {
         (stored.registered_at, stored.dashboard_origin.as_deref()),
         (registered_at, Some("https://acme.gantry.dev"))
     );
-    let rotated = CloudLink { token_hash: "h2".into(), client_id: "c2".into(), dashboard_origin: None, ..link };
+    assert_eq!(stored.private_key, None);
+    let rotated = CloudLink {
+        token_hash: "h2".into(),
+        client_id: "c2".into(),
+        client_secret: vec![],
+        private_key: Some(vec![4, 5]),
+        dashboard_origin: None,
+        ..link
+    };
     meta.put_cloud_link(&rotated, &audit(None, "cloud.register")).await.unwrap();
     let stored = meta.cloud_link().await.unwrap().unwrap();
     assert_eq!((stored.token_hash.as_str(), stored.client_id.as_str(), stored.dashboard_origin), ("h2", "c2", None));
+    assert_eq!((stored.client_secret, stored.private_key), (vec![], Some(vec![4, 5])));
     assert_eq!(actions(&events(meta, None).await).iter().filter(|a| **a == "cloud.register").count(), 2);
 }
 

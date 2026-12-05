@@ -14,6 +14,7 @@ pub mod faulty;
 pub mod fixtures;
 mod gc;
 mod identity;
+mod keys;
 mod orgs;
 mod packages;
 mod search;
@@ -23,7 +24,7 @@ mod tokens;
 mod upstream;
 
 pub use self::{
-    audit::*, cloud::*, gc::*, identity::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
+    audit::*, cloud::*, gc::*, identity::*, keys::*, orgs::*, packages::*, search::*, sso::*, tokens::*, upstream::*,
 };
 
 /// Expands to one test per case. `$open` names an async function returning
@@ -83,6 +84,8 @@ macro_rules! suite {
             org_domains_replace,
             cloud_link_replaces,
             orgs_are_created_with_their_admin,
+            sealed_secrets_reseal_once,
+            session_keys_rotate,
         );
     };
     (@cases $open:path, $after:path; $($case:ident),* $(,)?) => {
