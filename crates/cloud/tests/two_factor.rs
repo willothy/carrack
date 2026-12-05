@@ -117,6 +117,16 @@ async fn an_authenticator_app_guards_sign_in_and_codes_work_once() {
     let refused = second.get(&format!("{}/v1/me", cloud.url)).await;
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
+    // Another site's form cannot answer it, even with a right code.
+    let forged = second
+        .post_form_from(
+            &format!("{}/login/two-factor", cloud.url),
+            &[("code", &code(&app, 1)), ("return_to", "/")],
+            "cross-site",
+        )
+        .await;
+    assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+
     // The confirming code's step is spent; the next step's code works once.
     let replayed = second_factor(&cloud, &mut second, &code(&app, 0)).await;
     assert_eq!(replayed.status(), StatusCode::BAD_REQUEST);

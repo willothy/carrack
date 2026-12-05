@@ -220,9 +220,15 @@ impl Browser {
     }
 
     /// A form post from the cloud's own page.
+    /// POSTs a form as a browser does from the cloud's own pages, which send
+    /// no referrer: `Origin: null` and `Sec-Fetch-Site: same-origin`.
     pub async fn post_form(&mut self, url: &str, form: &[(&str, &str)]) -> reqwest::Response {
-        let origin = Url::parse(url).unwrap().origin().ascii_serialization();
-        let mut request = self.http.post(url).header("origin", origin).form(form);
+        self.post_form_from(url, form, "same-origin").await
+    }
+
+    /// POSTs a form from a page whose `Sec-Fetch-Site` is `site`.
+    pub async fn post_form_from(&mut self, url: &str, form: &[(&str, &str)], site: &str) -> reqwest::Response {
+        let mut request = self.http.post(url).header("origin", "null").header("sec-fetch-site", site).form(form);
         if let Some(cookie) = &self.cookie {
             request = request.header("cookie", format!("gantry_cloud={cookie}"));
         }

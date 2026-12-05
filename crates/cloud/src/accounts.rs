@@ -487,10 +487,14 @@ impl FromRequestParts<Arc<Cloud>> for Caller {
     }
 }
 
-/// Whether a cookie-carrying request came from the cloud's own origin.
+/// Whether a cookie-carrying request came from the cloud's own origin. The
+/// cloud's pages send no referrer, so browsers post their forms with
+/// `Origin: null`; `Sec-Fetch-Site` then says where they came from.
 pub fn same_site(cloud: &Cloud, headers: &HeaderMap) -> bool {
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        Some("null") => fetch_site == Some("same-origin"),
         Some(origin) => Url::parse(origin).is_ok_and(|url| url.origin() == cloud.config.public_url.origin()),
-        None => headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_none_or(|site| site == "same-origin"),
+        None => fetch_site.is_none_or(|site| site == "same-origin"),
     }
 }
