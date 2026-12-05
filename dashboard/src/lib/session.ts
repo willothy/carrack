@@ -12,7 +12,10 @@ export type Credential = {
   name: string
   /** Every org the identity belongs to, for the org switcher. */
   memberships: Membership[]
-  /** Orgs this credential can act in. An SSO session acts only in the org whose SSO issued it. */
+  /**
+   * Orgs this credential can act in. A per-org SSO session acts only in the org whose SSO issued it; a Gantry Cloud
+   * session on a cloud-mode server acts in every org the user belongs to.
+   */
   actsIn: string[]
   expiresAt: string | null
   /** Instance administrator tokens run garbage collection. */
@@ -70,12 +73,16 @@ export function useCredentials(apiUrl: string): Credential[] {
   )
 }
 
-/** Asks the server who a credential is and which orgs it reaches. */
-export async function identify(client: Client, token: string, expiresAt: string | null = null): Promise<Credential> {
+/**
+ * Asks the server who a credential is and which orgs it reaches. `cloud` marks a cloud-mode server, where one
+ * session covers every membership.
+ */
+export async function identify(client: Client, token: string, expiresAt: string | null = null, cloud = false): Promise<Credential> {
   const me = await client.me()
   const slugs = (memberships: Membership[]) => memberships.map((m) => m.org.slug)
   if ('memberships' in me && me.kind === 'user') {
-    const sessionOrg = me.session && (typeof me.session.org === 'string' ? me.session.org : me.session.org.slug)
+    const org = me.session?.org
+    const sessionOrg = cloud || !org ? null : typeof org === 'string' ? org : org.slug
     return {
       token,
       kind: 'user',
@@ -113,4 +120,11 @@ export async function identify(client: Client, token: string, expiresAt: string 
 
 export function signInWithToken(apiUrl: string, token: string): Promise<Credential> {
   return identify(createClient(apiUrl, { token }), token)
+}
+
+/** Re-reads a credential's memberships after they change (an accepted invitation, a new org). */
+export async function refreshCredential(apiUrl: string, credential: Credential, cloud: boolean): Promise<Credential> {
+  const next = await identify(createClient(apiUrl, { token: credential.token }), credential.token, credential.expiresAt, cloud)
+  addCredential(apiUrl, next)
+  return next
 }

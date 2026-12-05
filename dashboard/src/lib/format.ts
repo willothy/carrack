@@ -43,3 +43,19 @@ export function shortDigest(digest: string): string {
   const [algorithm, hex] = digest.includes(':') ? digest.split(':', 2) : ['', digest]
   return `${algorithm ? `${algorithm}:` : ''}${hex!.slice(0, 12)}`
 }
+
+/** A URL-safe short name from a display name: `Acme Inc.` becomes `acme-inc`. */
+export function slugify(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+}
+
+/** Org and server short names: lowercase letters, digits, and inner dashes. */
+export const slugPattern = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/
+
+/** Gantry Cloud tenant slugs are 3 to 40 characters. */
+export const tenantSlugPattern = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
