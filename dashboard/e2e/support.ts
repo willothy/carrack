@@ -17,17 +17,44 @@ export async function seeded() {
 /** The instance administrator token dev-gantry.sh bootstraps with; it administers every org. */
 export const instanceToken = () => readFileSync(`${state}/bootstrap-token`, 'utf8').trim()
 
-export async function signIn(page: Page, token: string, org = 'acme') {
+/** Dex's password page (dev-gantry.sh), reached through the org's single sign-on. */
+export async function dexSignIn(page: Page, email: string) {
+  await page.locator('input[name=login]').fill(email)
+  await page.locator('input[name=password]').fill('password')
+  await page.locator('button[type=submit]').click()
+}
+
+/**
+ * Signs in to `org` through its single sign-on (Dex) as `email`, the only way into a self-hosted dashboard: API tokens
+ * are for the CLI. ada@example.com, invited as acme's admin, also holds the instance administrator role, granted here
+ * with the bootstrap token once her user exists.
+ */
+export async function signIn(page: Page, email = 'ada@example.com', org = 'acme') {
   await page.goto(`/sign-in?org=${org}`)
-  const tokenInput = page.getByLabel('Sign in with an API token')
-  const signInButton = page.getByRole('button', { name: 'Sign in', exact: true })
-  // Typing before hydration is lost, so retry until the form reacts.
+  const sso = page.getByRole('button', { name: 'Continue with single sign-on' })
+  // A click before hydration is lost, so retry until the page leaves for Dex.
   await expect(async () => {
-    await tokenInput.fill(token)
-    await expect(signInButton).toBeEnabled({ timeout: 500 })
+    await sso.click({ timeout: 1000 })
+    await expect(page).toHaveURL(/\/dex\//, { timeout: 2000 })
   }).toPass()
-  await signInButton.click()
+  await dexSignIn(page, email)
   await expect(page).toHaveURL(new RegExp(`/${org}$`))
+  if (email === 'ada@example.com') await makeInstanceAdmin(page, email, org)
+}
+
+/** Grants `email` the instance administrator role, then lets the dashboard reread who the session is. */
+async function makeInstanceAdmin(page: Page, email: string, org: string) {
+  const headers = { authorization: `Bearer ${instanceToken()}` }
+  const members = (await (await page.request.get(`${gantry}/api/v1/orgs/${org}/members`, { headers })).json()) as { user: { id: string; email: string } }[]
+  const user = members.find((m) => m.user.email === email)!.user
+  const granted = await page.request.put(`${gantry}/api/v1/instance/admins/${user.id}`, { headers })
+  expect([200, 201]).toContain(granted.status())
+  if (granted.status() === 201) {
+    await page.goto('/orgs?all=true')
+    await expect(page.getByRole('link', { name: 'Garbage collection' })).toBeVisible()
+    await page.goto(`/${org}`)
+    await expect(page).toHaveURL(new RegExp(`/${org}$`))
+  }
 }
 
 const digest = (data: Buffer | string) => `sha256:${createHash('sha256').update(data).digest('hex')}`

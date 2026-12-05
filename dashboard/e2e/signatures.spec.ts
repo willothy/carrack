@@ -39,7 +39,7 @@ test('edits a signature policy, lists violations, and badges image versions', as
   const image = await pushImage(request, registry, 'api', 'v1')
   const pem = generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'pem' }).toString()
 
-  await signIn(page, instanceToken())
+  await signIn(page)
   await page.goto(`/acme/registries/${registry}?tab=signatures`)
   await expect(page.getByText('Without a policy every manifest is served.')).toBeVisible()
   await page.getByRole('button', { name: 'Audit', exact: true }).click()
