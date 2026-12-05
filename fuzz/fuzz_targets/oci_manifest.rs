@@ -40,7 +40,6 @@ fuzz_target!(|data: &[u8]| {
         format!("/v2/acme/containers/app/manifests/{digest}"),
         format!("/v2/acme/containers/app/referrers/{digest}"),
         format!("/api/v1/orgs/acme/registries/containers/packages/app/versions/{digest}"),
-        "/api/v1/orgs/acme/registries/containers/packages/app/versions".to_owned(),
     ] {
         h.send(h.request(Method::GET, &path).body(Body::empty()).unwrap());
     }

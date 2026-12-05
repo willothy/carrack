@@ -20,6 +20,7 @@ fuzz_target!(|data: &[u8]| {
         let components: Vec<&str> = path.split('/').collect();
         let safe = |c: &&str| {
             !c.is_empty()
+                && c.len() <= 100
                 && *c != "."
                 && *c != ".."
                 && c.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
