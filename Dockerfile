@@ -84,10 +84,14 @@ RUN cargo auditable build --release --locked -p gantry-server -p gantry-cloud \
 FROM scratch AS binaries
 COPY --from=build /out/ /
 
-# Static musl binaries for amd64 and arm64, linked by Zig, which brings musl for every target.
+# Static musl binaries for amd64 and arm64, linked by Zig, which brings musl for every target. The ziglang wheel
+# is checked against its x86_64 and aarch64 hashes from PyPI.
 FROM chef AS musl
 RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && rm -rf /var/lib/apt/lists/* \
-    && pip3 install --no-cache-dir --break-system-packages ziglang==0.13.0 \
+    && printf '%s\n' 'ziglang==0.13.0 \' \
+        '--hash=sha256:3ce0c9f16547e5d61b32e0d226926e9a2552ef4b91fccf7ab5ea1a623a77824b \' \
+        '--hash=sha256:5714a4d46f9246ba6180a0930e23df2bc8bc26e62b5fe0dc798b4afca1903308' > /tmp/zig.txt \
+    && pip3 install --no-cache-dir --break-system-packages --require-hashes -r /tmp/zig.txt \
     && cargo install cargo-zigbuild --locked --version 0.24.1 \
     && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 COPY --from=planner /src/recipe.json recipe.json
