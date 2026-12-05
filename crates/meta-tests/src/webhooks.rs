@@ -85,7 +85,12 @@ pub async fn webhooks_round_trip_and_cascade(meta: &dyn MetaStore) {
     let other = org(meta, "other").await;
     let mut first = hook(&acme, &["token.*"], None);
     meta.create_webhook(&first, &audit(Some(&acme.id), "webhook.create")).await.unwrap();
-    let second = hook(&acme, &["version.publish"], Some("containers/*"));
+    // A second later: stores keep times to the millisecond, and ids made in the
+    // same millisecond do not sort by creation.
+    let second = Webhook {
+        created_at: first.created_at + Duration::seconds(1),
+        ..hook(&acme, &["version.publish"], Some("containers/*"))
+    };
     meta.create_webhook(&second, &audit(Some(&acme.id), "webhook.create")).await.unwrap();
     assert!(meta.webhook(&other.id, &first.id).await.unwrap().is_none(), "scoped to its org");
     let listed = meta.list_webhooks(&acme.id).await.unwrap();
