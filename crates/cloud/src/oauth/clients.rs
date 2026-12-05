@@ -46,11 +46,14 @@ impl Client {
     }
 }
 
+/// A server client's secret hash, key set, and redirect URIs.
+type ClientRow = (Option<String>, Option<Json<Value>>, Json<Vec<String>>);
+
 pub async fn find(cloud: &Cloud, id: &str) -> Result<Option<Client>> {
     if id == DASHBOARD {
         return Ok(Some(Client::Dashboard));
     }
-    let row: Option<(Option<String>, Option<Json<Value>>, Json<Vec<String>>)> =
+    let row: Option<ClientRow> =
         sqlx::query_as("SELECT secret_hash, jwks, redirect_uris FROM oauth_clients WHERE id = $1")
             .bind(id)
             .fetch_optional(&cloud.db)
