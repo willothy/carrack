@@ -397,15 +397,17 @@ The ports, Dex container name, and allowed dashboard origins are `GANTRY_DEV_POR
 `GANTRY_DEV_DEX_CONTAINER`, and `GANTRY_DEV_DASHBOARDS`; point the tests at a running dashboard with
 `PLAYWRIGHT_BASE_URL` (and `GANTRY_DEV_PORT` for the tests that talk to Gantry directly).
 
-The `cloud` Playwright project tests the hosted and linked shapes against `e2e/stand-in.ts`, a stand-in for Gantry
-Cloud and two cloud-mode servers built to the contract (ports `STANDIN_CLOUD_PORT`, `STANDIN_HOSTED_PORT`,
-`STANDIN_TENANT_PORT`, default 5581-5583). A second dashboard on `DASHBOARD_CLOUD_PORT` (default 3481) serves
-`app.localhost` as the primary host and `<slug>.gantry.localhost` as linked servers; browsers resolve `*.localhost`
-to this machine. Set `GANTRY_CLOUD_URL` to run the same tests against a real Gantry Cloud.
+The `cloud` Playwright project tests the hosted and linked shapes against the real Gantry Cloud:
+`scripts/dev-cloud.sh` starts gantry-cloud on Postgres in dev mode (sign-in links go to its log), a hosted server, and
+a linked server registered with a tenant token, as `scripts/cloud-e2e.sh` does, and seeds orgs, teams, and
+invitations through the real sign-in (ports `GANTRY_DEV_CLOUD_PORT`, `GANTRY_DEV_HOSTED_PORT`,
+`GANTRY_DEV_LINKED_PORT`, `GANTRY_DEV_CLOUD_PG_PORT`, default 5581-5584; it needs
+`cargo build -p gantry-server -p gantry-cloud`). A second dashboard on `DASHBOARD_CLOUD_PORT` (default 3481) serves
+`localhost` as the primary host and `<slug>.gantry.localhost` as linked servers; browsers resolve `*.localhost` to
+this machine. The tests sign in with the email link from the cloud's log.
 
 ```sh
-node e2e/stand-in.ts &                                   # sign in as any email; ada@example.com administers the seed orgs
-PORT=3481 GANTRY_CLOUD_URL=http://localhost:5581 GANTRY_CLOUD_PRIMARY_HOST=app.localhost \
-  GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost pnpm dev --bypass-lock   # http://app.localhost:3481
-pnpm test --project cloud
+scripts/dev-cloud.sh &                                   # ada@example.com administers the seed orgs; links in .gantry-cloud/cloud.log
+PORT=3481 GANTRY_CLOUD_URL=http://localhost:5581 GANTRY_CLOUD_PRIMARY_HOST=localhost \
+  GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost pnpm dev --bypass-lock   # http://localhost:3481
 ```

@@ -767,8 +767,12 @@ flowchart TD
   `docker run` command (`GANTRY_PUBLIC_URL`, `GANTRY_CLOUD_URL`, `GANTRY_CLOUD_REGISTRATION_TOKEN`, a generated
   `GANTRY_ENCRYPTION_KEY`, and the image from `GANTRY_SERVER_IMAGE`), and polls `GET /v1/tenants/{slug}/status`
   until the server registers and the tenant moves from pending to active.
-- `dashboard/e2e/stand-in.ts` implements the contract's cloud and two cloud-mode servers for the Playwright tests
-  of the hosted and linked shapes; the self-hosted tests run against a real Gantry from `scripts/dev-gantry.sh`.
+- A linked server's `/auth/sso` says `enabled: false` until it has registered; the sign-in page waits and says so
+  instead of offering a sign-in that would fail. Signing out revokes the dashboard's cloud token (`/oauth/revoke`).
+- The `cloud` Playwright project runs against the real cloud and servers from `dashboard/scripts/dev-cloud.sh`,
+  signing in with dev-mode email links; the Self-host test starts a real server with the token and key from the
+  `docker run` command and waits for it to register. The `self-hosted` project runs against
+  `dashboard/scripts/dev-gantry.sh`.
 
 ## Roadmap
 
