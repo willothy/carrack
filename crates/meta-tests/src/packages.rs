@@ -282,6 +282,14 @@ pub async fn deleted_versions_leave_tombstones(meta: &dyn MetaStore) {
     assert_eq!(numbers(&meta.version_tombstones(&cargo.id, "serde").await.unwrap()), ["1.0.0"]);
     assert!(matches!(meta.publish(&release(&cargo, "serde", "1.0.0"), &a()).await, Err(Error::Conflict(_))));
 
+    // PyPI versions are filenames: a deleted file's name is never reused.
+    let pypi = registry_of(meta, &org, "py", RegistryFormat::Pypi, false).await;
+    let wheel = "demo-1.0-py3-none-any.whl";
+    let published = meta.publish(&release(&pypi, "demo", wheel), &a()).await.unwrap();
+    meta.delete_version(&published.version.id, &a()).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&pypi.id, "demo").await.unwrap()), [wheel]);
+    assert!(matches!(meta.publish(&release(&pypi, "demo", wheel), &a()).await, Err(Error::Conflict(_))));
+
     // OCI versions are digests, and caches follow their upstream: neither
     // keeps tombstones.
     let cache = registry_of(meta, &org, "npmjs", RegistryFormat::Npm, true).await;

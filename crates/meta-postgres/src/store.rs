@@ -265,7 +265,7 @@ macro_rules! bury {
              SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
              JOIN registries r ON r.id = p.registry_id WHERE ",
             $filter,
-            " AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
+            " AND r.format IN ('npm', 'cargo', 'pypi') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
         )
     };
 }

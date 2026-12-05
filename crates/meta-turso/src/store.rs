@@ -278,7 +278,7 @@ async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
     let sql = format!(
         "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
          JOIN registries r ON r.id = p.registry_id \
-         WHERE {filter} AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL"
+         WHERE {filter} AND r.format IN ('npm', 'cargo', 'pypi') AND r.upstream_url IS NULL"
     );
     let at = Utc::now().timestamp_millis();
     for row in query(conn, &sql, params![id]).await? {

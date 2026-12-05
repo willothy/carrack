@@ -43,6 +43,7 @@ pub enum RegistryFormat {
     Oci,
     Npm,
     Cargo,
+    Pypi,
 }
 
 impl RegistryFormat {
@@ -51,6 +52,7 @@ impl RegistryFormat {
             Self::Oci => "oci",
             Self::Npm => "npm",
             Self::Cargo => "cargo",
+            Self::Pypi => "pypi",
         }
     }
 }
@@ -63,6 +65,7 @@ impl FromStr for RegistryFormat {
             "oci" => Ok(Self::Oci),
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
+            "pypi" => Ok(Self::Pypi),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }
