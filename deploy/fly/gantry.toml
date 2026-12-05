@@ -24,6 +24,8 @@ kill_timeout = 40
   GANTRY_STORAGE_URL = "s3://gantry-registry"
   # Every metadata write is in the bucket before it is acknowledged; an empty volume restores from it.
   GANTRY_META_LOG = "bucket"
+  # With the dashboard app (dashboard.toml): its URL, so browsers on it may call the API and finish SSO.
+  # GANTRY_DASHBOARD_ORIGINS = "https://gantry-dashboard.fly.dev"
 
 [[mounts]]
   source = "gantry_data"
