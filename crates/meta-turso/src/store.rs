@@ -270,7 +270,7 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
 }
 
 /// Records a tombstone for each version `filter` selects (over versions `v`
-/// and packages `p`, with one parameter) that is in a hosted npm, cargo, or
+/// and packages `p`, with one parameter) that is in a hosted npm, cargo, PyPI, or
 /// LuaRocks registry: those formats never let a deleted version number be
 /// published again. OCI versions are digests, and pull-through caches follow their
 /// upstream.
@@ -278,7 +278,7 @@ async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
     let sql = format!(
         "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
          JOIN registries r ON r.id = p.registry_id \
-         WHERE {filter} AND r.format IN ('npm', 'cargo', 'luarocks') AND r.upstream_url IS NULL"
+         WHERE {filter} AND r.format IN ('npm', 'cargo', 'pypi', 'luarocks') AND r.upstream_url IS NULL"
     );
     let at = Utc::now().timestamp_millis();
     for row in query(conn, &sql, params![id]).await? {

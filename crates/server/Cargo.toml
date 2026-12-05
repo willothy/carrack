@@ -30,6 +30,7 @@ carrack-npm.workspace = true
 carrack-oci.workspace = true
 carrack-oidc.workspace = true
 carrack-outbound.workspace = true
+carrack-pypi.workspace = true
 carrack-saml.workspace = true
 getrandom.workspace = true
 hex.workspace = true
@@ -59,7 +60,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-reqwest = { workspace = true, features = ["cookies"] }
+reqwest = { workspace = true, features = ["cookies", "multipart"] }
 carrack-meta-tests.workspace = true
 carrack-saml = { workspace = true, features = ["testing"] }
 miniz_oxide.workspace = true

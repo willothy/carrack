@@ -1,14 +1,14 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, cargo, and LuaRocks registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, PyPI, and LuaRocks registries with fine-grained tokens and a tamper-evident audit log.
 
-Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, and LuaRocks registries work
-with the real npm, cargo, and luarocks CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, PyPI, and LuaRocks registries work
+with the real npm, cargo, pip, uv, twine, poetry, and luarocks CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, or luarocks.org, and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, pypi.org, or luarocks.org, and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -99,6 +99,24 @@ cargo yank --registry acme my-crate --version 0.1.0
 Depend on published crates with `my-crate = { version = "0.1", registry = "acme" }`. Public registries
 skip `auth-required`, so reads work without a token.
 
+### PyPI
+
+Create a registry with `"format": "pypi"` (for example `py`). Clients authenticate as `__token__` with a Carrack
+token as the password:
+
+```sh
+pip install --index-url "https://__token__:$CARRACK_TOKEN@registry.example.com/pypi/acme/py/simple/" my-package
+uv pip install --index-url "https://__token__:$CARRACK_TOKEN@registry.example.com/pypi/acme/py/simple/" my-package
+TWINE_USERNAME=__token__ TWINE_PASSWORD=$CARRACK_TOKEN \
+  twine upload --repository-url https://registry.example.com/pypi/acme/py/legacy/ dist/*
+uv publish --publish-url https://registry.example.com/pypi/acme/py/legacy/ --token "$CARRACK_TOKEN"
+```
+
+The index speaks PEP 503 HTML and PEP 691 JSON, with `requires-python`, yanks, and wheel METADATA files (PEP 658).
+As on PyPI, a filename is uploaded once, and a deleted filename never again. Releases are yanked and deleted with
+`POST .../pypi/acme/py/projects/<project>/<version>/yank` and `DELETE .../projects/<project>/<version>`.
+[docs/formats/pypi.md](docs/formats/pypi.md) has the setup for poetry, uv projects, `.netrc`, and CI.
+
 ### LuaRocks
 
 Create a registry with `"format": "luarocks"` (for example `rocks`). It is a rocks server at
@@ -126,6 +144,7 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
       "username": "dockerhub-user", "password": "dckr_pat_...", "ttl": "10m"}}'
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
+api '{"slug": "pypi-org", "format": "pypi", "upstream": {"url": "https://pypi.org/simple"}}'
 api '{"slug": "luarocks-org", "format": "luarocks", "upstream": {"url": "https://luarocks.org"}}'
 ```
 
@@ -144,10 +163,11 @@ api '{"slug": "luarocks-org", "format": "luarocks", "upstream": {"url": "https:/
   [source.crates-io]
   replace-with = "crates-io-proxy"
   ```
+- pip and uv: `--index-url https://__token__:<token>@registry.example.com/pypi/acme/pypi-org/simple/`.
 
-Tags, packuments, and index files are revalidated with the upstream once they are older than `ttl` (default
-`5m`); manifests by digest, layers, tarballs, and `.crate` files are fetched once, verified against their digest,
-`integrity`, or `cksum`, and kept. Responses say how they were served in `x-carrack-cache`: `hit`, `miss`,
+Tags, packuments, index files, and PyPI project pages are revalidated with the upstream once they are older than
+`ttl` (default `5m`); manifests by digest, layers, tarballs, `.crate` files, and Python distributions are fetched
+once, verified against their digest, `integrity`, `cksum`, or `sha256`, and kept. Responses say how they were served in `x-carrack-cache`: `hit`, `miss`,
 `revalidated`, or `stale` (the upstream could not be reached). Cached content is ordinary versions, so the
 dashboard lists it, each newly cached version is audited (`version.cache`, actor `system`), and retention
 policies prune it. Upstream passwords need an encryption key (`CARRACK_ENCRYPTION_KEYS` or `CARRACK_KMS_KEY`) and are never returned. Publishing to a cache is
@@ -464,6 +484,7 @@ with secrets redacted.
 - [docs/secrets.md](docs/secrets.md): keyless bucket access per cloud, envelope encryption with AWS KMS or Vault
   transit, and a rotation runbook for each kind of secret.
 - [docs/operations.md](docs/operations.md): metrics, tracing, health checks, graceful shutdown, and limits.
+- [docs/formats/pypi.md](docs/formats/pypi.md): pip, uv, poetry, and twine against a PyPI registry.
 
 ### Metrics, tracing, and health
 
@@ -534,6 +555,7 @@ cargo test --workspace
 cargo build -p carrack-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p carrack-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p carrack-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
+cargo build -p carrack-server && scripts/pypi-e2e.sh          # needs uv, jq, the internet (PyPI); port 5351
 cargo build -p carrack-server && scripts/luarocks-e2e.sh      # needs docker, jq, unzip, the internet; port 5381
 cargo build -p carrack-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, carrack on 5089
 cargo build -p carrack-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111

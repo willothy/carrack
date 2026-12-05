@@ -11,7 +11,7 @@ export type Grant = { registries: string; packages: string; actions: Action[] }
 
 export type Org = { id: string; slug: string; name: string; created_at: string }
 
-export type RegistryFormat = 'oci' | 'npm' | 'cargo' | 'luarocks'
+export type RegistryFormat = 'oci' | 'npm' | 'cargo' | 'pypi' | 'luarocks'
 export type Visibility = 'private' | 'public'
 export type Registry = {
   id: string
@@ -36,11 +36,11 @@ export type PackagePage = { packages: PackageSummary[]; next: string | null }
 export type Version = {
   id: string
   package_id: string
-  /** Semver for npm and cargo, the manifest digest for OCI. */
+  /** Semver for npm and cargo, the manifest digest for OCI, the filename for PyPI (one version per file). */
   version: string
   digest: string | null
   size: number
-  /** Format-specific: an npm version manifest, a cargo index line, an OCI manifest's media type and annotations. */
+  /** Format-specific: an npm version manifest, a cargo index line, an OCI manifest's media type and annotations, a PyPI file's release and hashes. */
   metadata: Record<string, unknown> | null
   yanked: boolean
   created_at: string

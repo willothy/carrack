@@ -920,6 +920,47 @@ async fn trusted_publishing_exchanges_ci_tokens() {
     assert!(events.iter().any(|e| e["action"] == "trust_policy.create"));
 }
 
+/// twine and uv publish send an exchanged token as the basic auth password
+/// of `__token__`, so CI uploads Python packages without a stored secret.
+#[tokio::test]
+async fn trusted_publishing_uploads_python_packages() {
+    let h = start().await;
+    let registry = json!({ "slug": "py", "format": "pypi" });
+    assert_eq!(
+        h.api(Method::POST, "/api/v1/orgs/acme/registries", &h.admin, Some(registry)).await.0,
+        StatusCode::CREATED
+    );
+    let issuer = h.idp.issuer();
+    let policy = json!({
+        "name": "pypi-release",
+        "issuer": issuer,
+        "claims": { "sub": "repo:acme/widgets:*", "repository": "acme/widgets" },
+        "grants": [{ "registries": "py", "actions": ["read", "write"] }],
+    });
+    let (status, body) = h.api(Method::POST, "/api/v1/orgs/acme/trust-policies", &h.admin, Some(policy)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let claims = json!({
+        "iss": issuer, "aud": h.base, "sub": "repo:acme/widgets:ref:refs/heads/main",
+        "repository": "acme/widgets", "iat": now(), "exp": now() + 300,
+    });
+    let (status, minted) = h.exchange(h.idp.sign(&claims)).await;
+    assert_eq!(status, StatusCode::OK, "{minted}");
+    let token = minted["token"].as_str().unwrap();
+
+    let upload = |filename: &'static str| {
+        let form = reqwest::multipart::Form::new()
+            .text("name", "widgets")
+            .text("version", "1.0")
+            .part("content", reqwest::multipart::Part::bytes(b"an sdist".to_vec()).file_name(filename));
+        h.http.post(format!("{}/pypi/acme/py/legacy/", h.base)).basic_auth("__token__", Some(token)).multipart(form)
+    };
+    assert_eq!(upload("widgets-1.0.tar.gz").send().await.unwrap().status(), StatusCode::OK);
+    let events = h.audit_actions().await;
+    let published = events.iter().find(|e| e["action"] == "version.publish").unwrap();
+    assert_eq!(published["target"], "acme/py/widgets@widgets-1.0.tar.gz");
+    assert_eq!(published["actor"]["kind"], "token", "the exchanged token publishes");
+}
+
 /// With per-org SSO, an invitation admits someone outside the allowed
 /// domains with its role and teams, an auto-join domain sets the role of
 /// new members, and an org's IdP is never trusted for another org's

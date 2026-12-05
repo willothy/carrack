@@ -85,9 +85,19 @@ function PackagePage() {
   )
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, or LuaRocks' newest. */
+/** The release a PyPI file belongs to. */
+function releaseOf(version: Version): string | undefined {
+  const release = version.metadata?.version
+  return typeof release === 'string' && release ? release : undefined
+}
+
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, or LuaRocks' newest version. */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
+  if (registry.format === 'pypi') {
+    const file = versions.find((v) => !v.yanked && releaseOf(v)) ?? versions[0]
+    return file && releaseOf(file)
+  }
   if (registry.format === 'luarocks') return versions[0]?.version
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
@@ -98,18 +108,25 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
   const { registryUrl } = useTarget()
   const host = new URL(registryUrl).host
   const current = defaultVersion(registry, versions, tags)
+  const pypi = registry.format === 'pypi'
   const currentVersion = registry.format === 'oci' ? versionOfTag(versions, tags, current) : versions.find((v) => v.version === current)
+  const releaseFiles = pypi ? versions.filter((v) => releaseOf(v) === current) : []
+  const releaseSize = releaseFiles.reduce((sum, v) => sum + (v.total_size ?? v.size), 0)
   const install = {
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    pypi: `pip install --index-url "${new URL(registryUrl).protocol}//__token__:\${CARRACK_TOKEN}@${host}/pypi/${org.slug}/${registry.slug}/simple/" ${name}${current ? `==${current}` : ''}`,
     luarocks: `luarocks install --server=${registry.visibility === 'public' ? new URL(registryUrl).origin : `${new URL(registryUrl).protocol}//token:\${CARRACK_TOKEN}@${host}`}/luarocks/${org.slug}/${registry.slug} ${name}${current ? ` ${current}` : ''}`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
-    { label: registry.format === 'oci' ? 'Manifests' : 'Versions', value: versions.length },
-    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' || registry.format === 'luarocks' },
-    { label: registry.format === 'oci' ? 'Image size' : 'Size', value: currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—' },
+    { label: registry.format === 'oci' ? 'Manifests' : pypi ? 'Releases' : 'Versions', value: pypi ? new Set(versions.map(releaseOf)).size : versions.length },
+    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' || registry.format === 'luarocks' },
+    {
+      label: registry.format === 'oci' ? 'Image size' : pypi ? 'Release size' : 'Size',
+      value: pypi ? (releaseFiles.length ? formatBytes(releaseSize) : '—') : currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—',
+    },
     { label: 'Last published', value: <RelativeTime iso={versions[0]?.created_at} fallback="Never" /> },
   ].filter((s) => !s.hide)
   return (
@@ -200,9 +217,10 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
 function Versions({ registry, versions, tags }: { registry: Registry; versions: Version[]; tags: Tag[] }) {
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
+  const pypi = registry.format === 'pypi'
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold">{oci ? 'Manifests' : 'Versions'}</h2>
+      <h2 className="text-sm font-semibold">{oci ? 'Manifests' : pypi ? 'Files' : 'Versions'}</h2>
       <Table>
         <TableHeader>
           <TableRow>
@@ -211,8 +229,8 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                 <span className="sr-only">Contents</span>
               </TableHead>
             )}
-            <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : registry.format === 'luarocks' ? 'Rockspec digest' : 'Checksum'}</TableHead>
+            <TableHead>{oci ? 'Digest' : pypi ? 'File' : 'Version'}</TableHead>
+            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : pypi ? 'Release' : registry.format === 'luarocks' ? 'Rockspec digest' : 'Checksum'}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -221,6 +239,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
         <TableBody>
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
+            const yankReason = v.yanked && typeof v.metadata?.yanked_reason === 'string' ? v.metadata.yanked_reason : null
             return (
               <VersionRow key={v.id} registry={registry} version={v} columns={6}>
                 <TableCell>
@@ -233,7 +252,9 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : pypi ? <Mono>{releaseOf(v) ?? '—'}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}
+                </TableCell>
                 <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
                   {formatBytes(v.total_size ?? v.size)}
                 </TableCell>
@@ -243,7 +264,15 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                 <TableCell className="text-right">
                   <div className="flex justify-end gap-1.5">
                     <SignatureBadge signature={v.signature} />
-                    {v.yanked && <Badge variant="destructive">Yanked</Badge>}
+                    {v.yanked &&
+                      (yankReason ? (
+                        <Tooltip>
+                          <TooltipTrigger render={<Badge variant="destructive" tabIndex={0} />}>Yanked</TooltipTrigger>
+                          <TooltipContent>{yankReason}</TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Badge variant="destructive">Yanked</Badge>
+                      ))}
                     {deprecated && (
                       <Tooltip>
                         <TooltipTrigger render={<Badge variant="warning" tabIndex={0} />}>Deprecated</TooltipTrigger>
