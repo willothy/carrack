@@ -157,7 +157,7 @@ check_clients() {
   printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ncarrack-durable = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
   echo 'fn main() { println!("{}", carrack_durable::version()); }' >"$work/consumer/src/main.rs"
   [ "$(cd "$work/consumer" && cargo run -q)" = 0.1.1 ] || fail "0.1.1 did not build"
-  curl -sf -H "Authorization: $writer" "$base/cargo/acme/crates/index/ga/nt/carrack-durable" |
+  curl -sf -H "Authorization: $writer" "$base/cargo/acme/crates/index/ca/rr/carrack-durable" |
     jq -se 'map(select(.vers == "0.2.0"))[0].yanked == true' >/dev/null || fail "0.2.0 is not yanked"
 }
 check_clients before

@@ -119,7 +119,7 @@ cp "$work/consumer/Cargo.lock" "$work/locked.lock"
 
 step "yank 0.1.1: new resolution skips it"
 cargo yank --registry acme carrack-e2e-base --version 0.1.1
-curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ga/nt/carrack-e2e-base"
+curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ca/rr/carrack-e2e-base"
 out=$(consumer); echo "$out"
 [ "$out" = "app uses base 0.1.0" ] || fail "expected the yanked 0.1.1 to be skipped"
 
@@ -147,7 +147,7 @@ step "a deleted version's number cannot be published again"
 base_crate 0.1.3
 (cd "$work/base" && cargo publish --registry acme)
 api -X DELETE "localhost:$port/api/v1/orgs/acme/registries/crates/packages/carrack-e2e-base/versions/0.1.3"
-curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ga/nt/carrack-e2e-base" |
+curl -sf -H "Authorization: $writer" "localhost:$port/cargo/acme/crates/index/ca/rr/carrack-e2e-base" |
   grep -q '"vers":"0.1.3"' && fail "the deleted 0.1.3 is still in the index"
 if (cd "$work/base" && cargo publish --registry acme 2>"$work/deleted.err"); then fail "a deleted version was published again"; fi
 cat "$work/deleted.err"
