@@ -17,10 +17,11 @@ export function useAdminClaim() {
   const started = useRef(false)
   const session = credentials.find((c) => c.kind === 'user')
   useEffect(() => {
-    const claim = sessionStorage.getItem(adminClaimKey)
+    const key = adminClaimKey(target.apiUrl)
+    const claim = sessionStorage.getItem(key)
     if (!claim || !session || started.current) return
     started.current = true
-    sessionStorage.removeItem(adminClaimKey)
+    sessionStorage.removeItem(key)
     createClient(target.apiUrl, { token: session.token })
       .claimInstanceAdmin(claim)
       .then(() => refreshCredential(target.apiUrl, session, target.mode !== 'self-hosted'))

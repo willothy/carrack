@@ -14,6 +14,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_client_keys.sql")),
     (5, include_str!("../migrations/0005_two_factor.sql")),
     (6, include_str!("../migrations/0006_saml.sql")),
+    (7, include_str!("../migrations/0007_two_factor_limits.sql")),
 ];
 
 pub fn db_err(err: sqlx::Error) -> Error {
@@ -51,10 +52,17 @@ pub async fn connect(options: PgConnectOptions, max_connections: u32) -> Result<
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
-    let applied: i64 = sqlx::query_scalar("SELECT coalesce(max(version), 0) FROM schema_migrations")
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
+    let done: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM schema_migrations").fetch_all(&mut *tx).await.map_err(db_err)?;
+    let applied = done.iter().copied().max().unwrap_or(0);
+    // Only newer migrations apply, so one missing below the newest would
+    // never run: refuse instead of skipping it.
+    if let Some((missing, _)) = MIGRATIONS.iter().find(|(v, _)| *v < applied && !done.contains(v)) {
+        return Err(Error::Database(format!(
+            "cloud migration {missing} was never applied to this database, though {applied} was: refusing to start \
+             rather than skip it. Apply it by hand and record it in schema_migrations, or restore a backup"
+        )));
+    }
     for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied) {
         sqlx::raw_sql(*sql).execute(&mut *tx).await.map_err(db_err)?;
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES ($1, now())")
@@ -82,4 +90,24 @@ pub async fn stored_data_key(pool: &PgPool, name: &str, init: Vec<u8>) -> Result
         .fetch_one(pool)
         .await
         .map_err(db_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use gantry_meta_tests::fixtures::{POSTGRES_URL, Schema};
+
+    use super::*;
+
+    /// A migration missing below the newest applied one would never run:
+    /// the cloud refuses to start instead of skipping it.
+    #[tokio::test]
+    async fn a_missing_migration_below_the_newest_refuses_to_start() {
+        let Ok(url) = std::env::var(POSTGRES_URL) else { return };
+        let schema = Schema::create(&url).await;
+        let pool = connect(options(&schema.url(), None).unwrap(), 2).await.unwrap();
+        sqlx::query("DELETE FROM schema_migrations WHERE version = 3").execute(&pool).await.unwrap();
+        pool.close().await;
+        let err = connect(options(&schema.url(), None).unwrap(), 2).await.unwrap_err();
+        assert!(err.to_string().contains("cloud migration 3 was never applied"), "{err}");
+    }
 }

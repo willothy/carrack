@@ -35,12 +35,19 @@ pub const TOTP: &str = "totp";
 pub const WEBAUTHN: &str = "webauthn";
 pub const RECOVERY: &str = "recovery";
 
-/// At most this many wrong second factors per account in `SHORT_WINDOW`...
+/// At most this many wrong second factors per session or token in
+/// `SHORT_WINDOW`...
 const SHORT_LIMIT: i64 = 5;
 const SHORT_WINDOW: Duration = Duration::minutes(15);
 /// ...and this many in a day.
 const DAY_LIMIT: i64 = 20;
 const DAY_WINDOW: Duration = Duration::days(1);
+/// Across every session and token, at most this many wrong second factors
+/// in a day before authenticator codes stop being checked: new sessions
+/// from the first factor alone cannot guess on for ever. Recovery codes and
+/// passkeys, which cannot be guessed, still work, so the owner keeps a way
+/// in.
+const ACCOUNT_DAY_LIMIT: i64 = 100;
 
 const RECOVERY_CODES: usize = 10;
 /// How long a WebAuthn ceremony may take.
@@ -150,15 +157,18 @@ impl Attempt<'_> {
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
-        let (short, day): (i64, i64) = sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE failed_at > $2), count(*) FROM two_factor_failures WHERE user_id = $1",
+        let (short, day, account): (i64, i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE credential IS NOT DISTINCT FROM $3 AND failed_at > $2), \
+             count(*) FILTER (WHERE credential IS NOT DISTINCT FROM $3), count(*) \
+             FROM two_factor_failures WHERE user_id = $1",
         )
         .bind(&self.user.id)
         .bind(now - SHORT_WINDOW)
+        .bind(self.credential)
         .fetch_one(&mut *conn)
         .await
         .map_err(db_err)?;
-        let limited = short >= SHORT_LIMIT || day >= DAY_LIMIT;
+        let limited = short >= SHORT_LIMIT || day >= DAY_LIMIT || (method == TOTP && account >= ACCOUNT_DAY_LIMIT);
         if limited {
             self.audit(conn, "auth.two_factor_limited", json!({ "method": method })).await?;
         }
@@ -166,8 +176,9 @@ impl Attempt<'_> {
     }
 
     async fn failed(&self, conn: &mut PgConnection, method: &str, reason: &str) -> Result<()> {
-        sqlx::query("INSERT INTO two_factor_failures (user_id, failed_at) VALUES ($1, now())")
+        sqlx::query("INSERT INTO two_factor_failures (user_id, credential, failed_at) VALUES ($1, $2, now())")
             .bind(&self.user.id)
+            .bind(self.credential)
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -253,11 +264,14 @@ pub async fn verify_code(cloud: &Cloud, attempt: &Attempt<'_>, code: &str) -> Re
             }
         }
     } else {
+        // Codes from before keyed digests are plain SHA-256.
+        let mut digests = recovery_digests(cloud, &attempt.user.id, &code);
+        digests.push(hash_secret(&code));
         let used = sqlx::query(
-            "UPDATE recovery_codes SET used_at = now() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL",
+            "UPDATE recovery_codes SET used_at = now() WHERE user_id = $1 AND code_hash = ANY($2) AND used_at IS NULL",
         )
         .bind(&attempt.user.id)
-        .bind(hash_secret(&code))
+        .bind(&digests)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?
@@ -360,13 +374,24 @@ pub async fn confirm_totp(cloud: &Cloud, attempt: &Attempt<'_>, code: &str) -> R
         .await
         .map_err(db_err)?;
     attempt.audit(&mut tx, "two_factor.totp.add", json!({})).await?;
-    let codes = if first { Some(replace_recovery_codes(&mut tx, attempt).await?) } else { None };
+    let codes = if first { Some(replace_recovery_codes(cloud, &mut tx, attempt).await?) } else { None };
     tx.commit().await.map_err(db_err)?;
     Ok((Outcome::Verified(TOTP, None), codes))
 }
 
+/// A recovery code's keyed digests (see `EncryptionKey::digests`): about 50
+/// bits of code would fall to a brute force from a plain hash in a
+/// database leak, not without the encryption key.
+fn recovery_digests(cloud: &Cloud, user_id: &str, code: &str) -> Vec<String> {
+    cloud.encryption_key().digests(&format!("recovery-code:{user_id}"), code.as_bytes())
+}
+
 /// Replaces the account's recovery codes with new ones, returned once.
-pub async fn replace_recovery_codes(conn: &mut PgConnection, attempt: &Attempt<'_>) -> Result<Vec<String>> {
+pub async fn replace_recovery_codes(
+    cloud: &Cloud,
+    conn: &mut PgConnection,
+    attempt: &Attempt<'_>,
+) -> Result<Vec<String>> {
     const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
     sqlx::query("DELETE FROM recovery_codes WHERE user_id = $1")
         .bind(&attempt.user.id)
@@ -382,7 +407,7 @@ pub async fn replace_recovery_codes(conn: &mut PgConnection, attempt: &Attempt<'
     for code in &raw {
         sqlx::query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, now())")
             .bind(&attempt.user.id)
-            .bind(hash_secret(code))
+            .bind(&recovery_digests(cloud, &attempt.user.id, code)[0])
             .execute(&mut *conn)
             .await
             .map_err(db_err)?;
@@ -498,7 +523,10 @@ pub async fn begin_passkey(cloud: &Cloud, user: &User, name: &str) -> Result<(Cr
     let (options, state) = webauthn(cloud)?
         .start_passkey_registration(user_handle(&user.id), &user.email, display, Some(exclude))
         .map_err(|e| Error::internal(format!("WebAuthn: {e}")))?;
-    let state = json!({ "name": name, "registration": state });
+    // Whether two-factor authentication was on when it started: a ceremony
+    // started without it may not finish once it is on (see `finish_passkey`).
+    let two_factor = enabled(&mut conn, &user.id).await?;
+    let state = json!({ "name": name, "registration": state, "two_factor": two_factor });
     Ok((options, store_ceremony(cloud, &user.id, "register", state).await?))
 }
 
@@ -520,6 +548,11 @@ pub async fn finish_passkey(
         .map_err(|e| Error::invalid(format!("the key could not be registered: {e}")))?;
     let id = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, passkey.cred_id());
     let first = !enabled(&mut tx, &attempt.user.id).await?;
+    if !first && state["two_factor"] != json!(true) {
+        return Err(Error::forbidden(
+            "two-factor authentication was turned on after this key's registration started; start again",
+        ));
+    }
     sqlx::query(
         "INSERT INTO webauthn_credentials (id, user_id, name, passkey, created_at) VALUES ($1, $2, $3, $4, now())",
     )
@@ -534,7 +567,7 @@ pub async fn finish_passkey(
         other => other,
     })?;
     attempt.audit(&mut tx, "two_factor.passkey.add", json!({ "passkey": id, "name": name })).await?;
-    let codes = if first { Some(replace_recovery_codes(&mut tx, attempt).await?) } else { None };
+    let codes = if first { Some(replace_recovery_codes(cloud, &mut tx, attempt).await?) } else { None };
     tx.commit().await.map_err(db_err)?;
     Ok(codes)
 }

@@ -15,7 +15,7 @@ use gantry_core::{
     Ctx, Error,
     auth::{TokenKind, parse_token, secret_matches},
     identity::Role,
-    security::InstanceAdmin,
+    security::{AdminRevoke, InstanceAdmin},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -76,16 +76,15 @@ async fn revoke(
 ) -> Result<StatusCode, ApiError> {
     instance_admin(&ctx)?;
     let meta = &state.gantry.meta;
-    let admins = meta.instance_admins().await?;
-    let Some(admin) = admins.iter().find(|a| a.user.id == user_id) else {
-        return Err(Error::NotFound("no such administrator".into()).into());
-    };
-    if admins.len() == 1 {
-        return Err(Error::Conflict("grant someone else the role before revoking the last one".into()).into());
+    let email = meta.user(&user_id).await?.map(|u| u.email);
+    let audit = ctx.audit(None, "instance_admin.revoke", &user_id, json!({ "email": email }));
+    match meta.revoke_instance_admin_unless_last(&user_id, &audit).await? {
+        AdminRevoke::Revoked => Ok(StatusCode::NO_CONTENT),
+        AdminRevoke::NotAdmin => Err(Error::NotFound("no such administrator".into()).into()),
+        AdminRevoke::Last => {
+            Err(Error::Conflict("grant someone else the role before revoking the last one".into()).into())
+        }
     }
-    let audit = ctx.audit(None, "instance_admin.revoke", &user_id, json!({ "email": admin.user.email }));
-    meta.revoke_instance_admin(&user_id, &audit).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

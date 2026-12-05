@@ -280,8 +280,12 @@ asks for a code or a passkey, and passing it replaces the browser's session with
 a way to sign in, removing one, or regenerating codes needs a current code, or a passkey on the cloud's
 `/account/verify` page, which lets that browser change the account for five minutes. Over HTTPS the session cookie is
 `__Host-gantry_cloud`. Wrong codes are limited to 5 per 15 minutes
-and 20 per day per account. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second
-factor: the company's identity provider decides that, and the ID token's `amr` says how the person signed in. Passkeys
+and 20 per day per browser session or token, so someone holding only the first factor spends their own attempts, and
+to 100 a day across the account, after which authenticator codes stop being checked but recovery codes and passkeys
+still work. Signing in through a company's single sign-on at Gantry Cloud is not asked for a second factor: the
+company's identity provider decides that, and the ID token's `amr` says how the person signed in. That includes
+accounts at the company's verified domain created before it, with their own two-factor authentication: the company
+controls those mailboxes anyway ([docs/security.md](docs/security.md#b3-the-registry-server-and-gantry-cloud)). Passkeys
 are bound to `GANTRY_CLOUD_WEBAUTHN_RP_ID` (default: the cloud's public host; `auth.gantry.willothy.dev` in
 production), so changing it orphans every passkey.
 

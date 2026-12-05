@@ -365,3 +365,84 @@ async fn passing_the_second_factor_rotates_the_session() {
     assert_ne!(still_works, StatusCode::OK, "the fixed cookie value is now a signed-in session");
     assert_ne!(victim.cookie.as_deref(), Some(fixed.as_str()), "the session secret did not change");
 }
+
+/// F10. A cookie-carrying write with neither `Origin` nor `Sec-Fetch-Site`
+/// is accepted as same-origin. Browsers that send neither on form posts
+/// (pre-2019 Firefox, IE11) leave only SameSite=Lax in the way.
+#[tokio::test]
+async fn cookie_writes_without_origin_or_fetch_metadata_are_refused() {
+    let Some(cloud) = support::cloud(Default::default()).await else { return };
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "tia@example.com").await;
+    let response = Client::new()
+        .post(format!("{}/v1/me/sessions/revoke-others", cloud.url))
+        .header("cookie", format!("gantry_cloud={}", browser.cookie.as_deref().unwrap()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+/// A passkey registration started before two-factor authentication was
+/// turned on does not finish after it, when adding a key needs a current
+/// second factor.
+#[tokio::test]
+async fn a_passkey_ceremony_from_before_two_factor_does_not_finish_after() {
+    let Some(cloud) = support::cloud(passkey_cloud()).await else { return };
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "val@example.com").await;
+    let token = cloud.dashboard_token(&mut browser).await;
+    let (status, started) = post_json(&cloud, &browser, "/account/passkeys/start", json!({ "name": "early" })).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+
+    let (app, _) = enroll(&cloud, &token).await;
+    let passed = browser
+        .post_form(&format!("{}/login/two-factor", cloud.url), &[("code", &code(&app, 1)), ("return_to", "/")])
+        .await;
+    assert_eq!(passed.status(), StatusCode::SEE_OTHER);
+    let credential = SoftKey::new(&cloud, 5).create(&started["options"]);
+    let (status, body) = post_json(
+        &cloud,
+        &browser,
+        "/account/passkeys/finish",
+        json!({ "handle": started["handle"], "credential": credential }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+/// Recovery codes are stored as digests keyed with the encryption key, so a
+/// database leak alone cannot brute-force their ~50 bits; codes stored as
+/// plain SHA-256 before still work.
+#[tokio::test]
+async fn recovery_codes_are_stored_as_keyed_digests() {
+    let Some(cloud) = support::cloud(Default::default()).await else { return };
+    let (_, token, _, recovery) = signed_in_with_totp(&cloud, "wes@example.com").await;
+    let db = PgPool::connect(&cloud.db_url()).await.unwrap();
+    let (_, security) = cloud.api(Method::GET, "/v1/me/security", &token, None).await;
+    let user_id = security["user"]["id"].as_str().unwrap().to_owned();
+    let stored: Vec<String> = sqlx::query_scalar("SELECT code_hash FROM recovery_codes WHERE user_id = $1")
+        .bind(&user_id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 10);
+    for code in &recovery {
+        let plain = hex::encode(Sha256::digest(code.replace('-', "").as_bytes()));
+        assert!(!stored.contains(&plain), "{code} is stored as a plain hash");
+    }
+
+    let legacy = "legacycode";
+    sqlx::query("INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES ($1, $2, now())")
+        .bind(&user_id)
+        .bind(hex::encode(Sha256::digest(legacy.as_bytes())))
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "wes@example.com").await;
+    let passed = browser
+        .post_form(&format!("{}/login/two-factor", cloud.url), &[("code", "legac-ycode"), ("return_to", "/")])
+        .await;
+    assert_eq!(passed.status(), StatusCode::SEE_OTHER);
+}

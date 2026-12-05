@@ -15,6 +15,16 @@ pub struct InstanceAdmin {
     pub granted_by: Option<String>,
 }
 
+/// What revoking an instance administrator came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminRevoke {
+    Revoked,
+    /// The user did not hold the role.
+    NotAdmin,
+    /// The user is the last one holding it, and keeps it.
+    Last,
+}
+
 /// How people must have signed in to Gantry Cloud to act in an org. Only
 /// sessions from Gantry Cloud are held to it: a self-hosted org's own SSO
 /// owns these decisions, and API tokens are not sign-ins.

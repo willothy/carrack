@@ -324,3 +324,57 @@ async fn the_first_admin_claim_is_not_a_setup_token() {
     }
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{minted}");
 }
+
+/// GANT-31 F11: "the last person holding the role keeps it" is a read, then
+/// a delete, outside one transaction: two administrators revoked at once
+/// both see two holders and both go.
+#[tokio::test]
+async fn concurrent_revokes_never_leave_no_instance_administrator() {
+    let server = start().await;
+    let setup = server.setup_token(TimeDelta::hours(1)).await;
+    let (_, created) = server.redeem(&setup).await;
+    let admin = created["token"].as_str().unwrap().to_owned();
+    let audit = AuditRecord {
+        org_id: None,
+        actor: Actor::system(),
+        action: "user.create".into(),
+        target: String::new(),
+        details: json!({}),
+        ip: None,
+        user_agent: None,
+    };
+    for round in 0..20 {
+        let mut ids = Vec::new();
+        for n in 0..2 {
+            let id = gantry_core::model::new_id();
+            let user = gantry_core::identity::User {
+                id: id.clone(),
+                email: format!("admin{round}-{n}@example.com"),
+                name: None,
+                created_at: Utc::now(),
+                last_login_at: None,
+                suspended_at: None,
+            };
+            let identity = gantry_core::identity::UserIdentity {
+                issuer: "https://idp.test".into(),
+                subject: id.clone(),
+                user_id: id.clone(),
+                created_at: Utc::now(),
+            };
+            server.gantry.meta.create_user(&user, &identity, &audit).await.unwrap();
+            let url = format!("{}/api/v1/instance/admins/{id}", server.base);
+            assert!(server.http.put(url).bearer_auth(&admin).send().await.unwrap().status().is_success());
+            ids.push(id);
+        }
+        let revoke = |id: &String| {
+            server.http.delete(format!("{}/api/v1/instance/admins/{id}", server.base)).bearer_auth(&admin).send()
+        };
+        let (a, b) = tokio::join!(revoke(&ids[0]), revoke(&ids[1]));
+        let statuses = [a.unwrap().status(), b.unwrap().status()];
+        let left = server.gantry.meta.instance_admins().await.unwrap().len();
+        assert!(left >= 1, "round {round}: both revokes succeeded ({statuses:?}); nobody holds the role");
+        for admin_left in server.gantry.meta.instance_admins().await.unwrap() {
+            server.gantry.meta.revoke_instance_admin(&admin_left.user.id, &audit).await.unwrap();
+        }
+    }
+}
