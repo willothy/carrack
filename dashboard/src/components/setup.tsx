@@ -49,6 +49,25 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
       },
       { title: 'Depend on a crate', label: 'Cargo.toml', code: `[dependencies]\nmy-crate = { version = "0.1", registry = "${cargoName}" }` },
     ],
+    go: [
+      {
+        title: 'Configure go',
+        text: 'Modules this registry lacks fall through to the next proxy. GOPRIVATE keeps private module paths out of the public checksum database; GONOPROXY=none keeps them on GOPROXY.',
+        code: `go env -w GOPROXY=${url.origin}/go/${path},https://proxy.golang.org\ngo env -w GOPRIVATE=example.com/${org.slug} GONOPROXY=none`,
+      },
+      {
+        title: 'Add the token',
+        text: 'The go command sends credentials over HTTPS only, from ~/.netrc or GOAUTH. Any login works; the password is a Carrack token.',
+        label: '~/.netrc',
+        code: `machine ${url.host}\nlogin go\npassword <carrack token>`,
+      },
+      {
+        title: 'Publish a version',
+        text: 'Go has no publish command: carrack go publish zips the module the way the go command does and uploads it.',
+        code: `CARRACK_TOKEN=<token with write> carrack go publish \\\n  --registry ${url.origin}/go/${path} --version v1.0.0 .`,
+      },
+      { title: 'Depend on a module', code: `go get example.com/${org.slug}/my-module@latest` },
+    ],
   }[registry.format]
 
   return (

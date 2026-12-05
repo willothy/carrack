@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { Registry, Tag, Version } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { formatBytes, shortDigest } from '@/lib/format'
+import { latestVersion, retractions } from '@/lib/go'
 import { queries } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
@@ -78,15 +79,16 @@ function PackagePage() {
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
         {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
-        {registry.data.format !== 'cargo' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
+        {(registry.data.format === 'oci' || registry.data.format === 'npm') && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
     </>
   )
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, or cargo's newest unyanked version. */
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, or Go's @latest. */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
+  if (registry.format === 'go') return latestVersion(versions)
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
@@ -102,11 +104,12 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    go: `go get ${name}@${current ?? 'latest'}`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
     { label: registry.format === 'oci' ? 'Manifests' : 'Versions', value: versions.length },
-    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' },
+    { label: 'Tags', value: tags.length, hide: registry.format === 'cargo' || registry.format === 'go' },
     { label: registry.format === 'oci' ? 'Image size' : 'Size', value: currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—' },
     { label: 'Last published', value: <RelativeTime iso={versions[0]?.created_at} fallback="Never" /> },
   ].filter((s) => !s.hide)
@@ -121,7 +124,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         ))}
       </Card>
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{registry.format === 'cargo' ? 'Add to Cargo.toml' : registry.format === 'npm' ? 'Install' : 'Pull'}</span>
+        <span className="text-xs font-medium text-muted-foreground">{registry.format === 'cargo' ? 'Add to Cargo.toml' : registry.format === 'npm' || registry.format === 'go' ? 'Install' : 'Pull'}</span>
         <CodeBlock code={install} />
       </div>
     </div>
@@ -198,6 +201,8 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
 function Versions({ registry, versions, tags }: { registry: Registry; versions: Version[]; tags: Tag[] }) {
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
+  const go = registry.format === 'go'
+  const retracted = go ? retractions(versions) : new Map<string, string>()
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-sm font-semibold">{oci ? 'Manifests' : 'Versions'}</h2>
@@ -210,7 +215,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
               </TableHead>
             )}
             <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : 'Checksum'}</TableHead>
+            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : go ? 'go.sum hash' : 'Checksum'}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -219,6 +224,8 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
         <TableBody>
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
+            const retraction = retracted.get(v.version)
+            const hash = go && typeof v.metadata?.hash === 'string' ? v.metadata.hash : null
             return (
               <VersionRow key={v.id} registry={registry} version={v} columns={6}>
                 <TableCell>
@@ -231,7 +238,9 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : hash ? <GoSumHash hash={hash} /> : v.digest ? <Digest digest={v.digest} /> : '—'}
+                </TableCell>
                 <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
                   {formatBytes(v.total_size ?? v.size)}
                 </TableCell>
@@ -242,13 +251,19 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                   <div className="flex justify-end gap-1.5">
                     <SignatureBadge signature={v.signature} />
                     {v.yanked && <Badge variant="destructive">Yanked</Badge>}
+                    {retraction && (
+                      <Tooltip>
+                        <TooltipTrigger render={<Badge variant="destructive" tabIndex={0} />}>Retracted</TooltipTrigger>
+                        <TooltipContent>{retraction}</TooltipContent>
+                      </Tooltip>
+                    )}
                     {deprecated && (
                       <Tooltip>
                         <TooltipTrigger render={<Badge variant="warning" tabIndex={0} />}>Deprecated</TooltipTrigger>
                         <TooltipContent>{deprecated}</TooltipContent>
                       </Tooltip>
                     )}
-                    {!v.yanked && !deprecated && !(v.signature && v.signature.status !== 'exempt') && <span className="text-subtle">—</span>}
+                    {!v.yanked && !retraction && !deprecated && !(v.signature && v.signature.status !== 'exempt') && <span className="text-subtle">—</span>}
                   </div>
                   {deprecated && <p className="mt-1 max-w-xs truncate text-right text-xs text-muted-foreground">{deprecated}</p>}
                 </TableCell>
@@ -293,6 +308,16 @@ function Digest({ digest }: { digest: string }) {
     <span className="inline-flex items-center gap-0.5">
       <Mono title={digest}>{shortDigest(digest)}</Mono>
       <CopyButton value={digest} label="Copy digest" />
+    </span>
+  )
+}
+
+/** A go.sum `h1:` hash, shortened like a digest. */
+function GoSumHash({ hash }: { hash: string }) {
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Mono title={hash}>{hash.slice(0, 15)}…</Mono>
+      <CopyButton value={hash} label="Copy go.sum hash" />
     </span>
   )
 }
