@@ -14,11 +14,15 @@ email link, or company SSO) across the hosted service and self-hosted servers li
 
 ## Run it
 
-```sh
-docker build -t gantry .
+Releases publish multi-arch (amd64 and arm64) distroless images, `ghcr.io/willothy/gantry`,
+`ghcr.io/willothy/gantry-cloud`, and `ghcr.io/willothy/gantry-dashboard`, signed with cosign, and `gantry` and
+`gantry-cloud` binaries for Linux (glibc and static musl) and macOS (arm64) on the
+[GitHub releases](https://github.com/willothy/gantry/releases). [deploy/](deploy/README.md) has Docker Compose files,
+a Helm chart, and Fly.io and Vercel configs, with which metadata backends allow more than one replica.
 
+```sh
 # An instance administrator token; keep it secret.
-export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm gantry token generate)
+export GANTRY_BOOTSTRAP_TOKEN=$(docker run --rm ghcr.io/willothy/gantry token generate)
 
 docker run -p 8080:8080 -v gantry-data:/data \
   -e GANTRY_BOOTSTRAP_TOKEN \
@@ -26,8 +30,11 @@ docker run -p 8080:8080 -v gantry-data:/data \
   -e GANTRY_PUBLIC_URL=https://registry.example.com \
   -e GANTRY_STORAGE_URL=s3://my-bucket/gantry \
   -e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-  gantry
+  ghcr.io/willothy/gantry
 ```
+
+To build the image yourself, `docker build -t gantry .` (see [docs/releasing.md](docs/releasing.md#how-it-builds)
+for multi-arch builds and the binaries).
 
 Create a registry and a scoped token, then push:
 
@@ -313,6 +320,9 @@ cargo build -p gantry-server && scripts/meta-log-e2e.sh      # needs docker, nod
 cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, node, cargo, jq, the internet; port 5131
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
 ```
+
+Releases are cut by pushing a `v*` tag; [docs/releasing.md](docs/releasing.md) covers the version, the changelog
+(`git cliff`), what the release workflow publishes, its dry runs, and how to verify signatures.
 
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless
 pointed at a server; the scripts take `GANTRY_DATABASE_URL` to run against Postgres:
