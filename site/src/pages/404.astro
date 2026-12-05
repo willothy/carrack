@@ -1,0 +1,16 @@
+---
+import Footer from '../components/Footer.astro'
+import Header from '../components/Header.astro'
+import { buttonVariants } from '../components/ui/button'
+import Base from '../layouts/Base.astro'
+---
+
+<Base title="Page not found · Gantry" description="This page does not exist.">
+  <Header />
+  <main id="main" class="mx-auto flex min-h-[60dvh] max-w-6xl flex-col items-center justify-center gap-4 px-5 text-center">
+    <p class="font-mono text-xs text-muted-foreground">404</p>
+    <h1 class="text-3xl font-semibold tracking-tight">Page not found</h1>
+    <a href="/" class={buttonVariants({ variant: 'outline', size: 'lg' })}>Go to the homepage</a>
+  </main>
+  <Footer />
+</Base>

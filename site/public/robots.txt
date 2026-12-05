@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://gantry.willothy.dev/sitemap-index.xml
