@@ -16,13 +16,13 @@ updates:
       # rust-toolchain.toml pins Rust 1.98 because turso 0.8.4 does not build on 1.100; move turso by hand.
       - dependency-name: turso
   - package-ecosystem: npm
-    directory: /dashboard
+    directories: [/dashboard, /site]
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
     groups:
-      dashboard:
+      javascript:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
