@@ -36,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Keys(KeysCommand::Rotate(args))) => {
-            serve::init_logs(args.log_json);
+            serve::init_logs(args.log_json, true);
             let opened = serve::open(&args).await?;
             let key = opened.encryption_key.ok_or_else(|| anyhow::anyhow!("no encryption keyring is configured"))?;
             let rotation = gantry_server::keys::rotate(opened.metadata.store.as_ref(), &key, &Actor::system()).await?;

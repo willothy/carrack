@@ -38,14 +38,17 @@ pub struct Opened {
     pub encryption_key: Option<EncryptionKey>,
 }
 
-pub fn init_logs(json: bool) {
+/// Logs to stdout for the server, and to stderr for commands whose output
+/// is on stdout.
+pub fn init_logs(json: bool, stderr: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,tower_http=info,turso_core=warn".into());
     let logs = tracing_subscriber::fmt().with_env_filter(filter);
-    if json {
-        logs.json().init();
-    } else {
-        logs.init();
+    match (json, stderr) {
+        (true, true) => logs.json().with_writer(std::io::stderr).init(),
+        (true, false) => logs.json().init(),
+        (false, true) => logs.with_writer(std::io::stderr).init(),
+        (false, false) => logs.init(),
     }
 }
 
@@ -65,7 +68,7 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
 }
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
-    init_logs(args.log_json);
+    init_logs(args.log_json, false);
     let gc = settings::gc(&args)?;
     let Opened { secrets, metadata, bucket, storage_location, encryption_key } = open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
