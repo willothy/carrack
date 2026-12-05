@@ -10,7 +10,7 @@ use der::{Decode, Encode, asn1::ObjectIdentifier};
 use serde::Deserialize;
 use x509_cert::{
     Certificate,
-    ext::pkix::{BasicConstraints, ExtendedKeyUsage, SubjectAltName, name::GeneralName},
+    ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
 };
 
 use super::crypto::{Check, Hash, PublicKey};
@@ -22,6 +22,14 @@ const PUBLIC_GOOD: &[u8] = include_bytes!("trusted_root.json");
 
 pub(crate) const CODE_SIGNING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.3");
 pub(crate) const TIME_STAMPING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.8");
+/// Critical extensions a signing certificate may carry: key usage, extended
+/// key usage, basic constraints, and subject alternative names.
+const KNOWN_CRITICAL: &[ObjectIdentifier] = &[
+    ObjectIdentifier::new_unwrap("2.5.29.15"),
+    ObjectIdentifier::new_unwrap("2.5.29.37"),
+    ObjectIdentifier::new_unwrap("2.5.29.19"),
+    ObjectIdentifier::new_unwrap("2.5.29.17"),
+];
 /// Fulcio's OIDC issuer extension (a DER UTF8String), and its deprecated
 /// predecessor (the raw string).
 const FULCIO_ISSUER_V2: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8");
@@ -223,15 +231,28 @@ pub(crate) fn verify_chain<'a>(
     if !valid_at(leaf, at) {
         return Err(format!("the certificate was not valid at {at}"));
     }
-    let usages = leaf.tbs_certificate().get_extension::<ExtendedKeyUsage>().map_err(|e| e.to_string())?;
+    let tbs = leaf.tbs_certificate();
+    let usages = tbs.get_extension::<ExtendedKeyUsage>().map_err(|e| e.to_string())?;
     if !usages.is_some_and(|(_, usages)| usages.0.contains(&purpose)) {
         return Err(format!("the certificate is not for {purpose}"));
+    }
+    if tbs.get_extension::<BasicConstraints>().map_err(|e| e.to_string())?.is_some_and(|(_, c)| c.ca) {
+        return Err("the signing certificate is a CA certificate".to_owned());
+    }
+    let key_usage = tbs.get_extension::<KeyUsage>().map_err(|e| e.to_string())?;
+    if !key_usage.is_some_and(|(_, usage)| usage.digital_signature()) {
+        return Err("the signing certificate is not for digital signatures".to_owned());
+    }
+    if let Some(unknown) =
+        tbs.extensions().into_iter().flatten().find(|e| e.critical && !KNOWN_CRITICAL.contains(&e.extn_id))
+    {
+        return Err(format!("the signing certificate has an unknown critical extension {}", unknown.extn_id));
     }
     let mut failures = Vec::new();
     for authority in authorities.iter().filter(|a| a.valid_for.contains(at)) {
         // A timestamp authority's chain starts with its own certificate.
         let chain = match authority.chain.first() {
-            Some(first) if first == leaf => &authority.chain[1..],
+            Some(first) if first == leaf && purpose == TIME_STAMPING => &authority.chain[1..],
             _ => &authority.chain[..],
         };
         let mut child = leaf;
@@ -249,7 +270,7 @@ pub(crate) fn verify_chain<'a>(
             Ok(())
         });
         match checked {
-            Ok(()) if !chain.is_empty() || authority.chain.first() == Some(leaf) => return Ok(&authority.uri),
+            Ok(()) if chain.len() < authority.chain.len() || !chain.is_empty() => return Ok(&authority.uri),
             Ok(()) => failures.push(format!("{}: empty chain", authority.uri)),
             Err(err) => failures.push(format!("{}: {err}", authority.uri)),
         }
@@ -313,5 +334,32 @@ mod tests {
         assert!(root.log(&rekor).is_some());
         assert!(TrustedRoot::parse(br#"{"tlogs": []}"#).is_err());
         assert!(TrustedRoot::parse(b"[]").is_err());
+    }
+}
+
+/// Security review of #19 (GANT-27).
+#[cfg(test)]
+mod review {
+    use super::*;
+
+    /// A trusted root's own CA certificate is accepted as the signing
+    /// certificate: `verify_chain` skips an authority's first certificate
+    /// when it equals the leaf (meant for timestamp authorities), and checks
+    /// neither `ca = false` nor keyUsage on the leaf. Exploiting it needs the
+    /// CA's key, so this is hardening, but a Fulcio leaf must never be a CA.
+    #[test]
+    fn a_ca_certificate_is_not_accepted_as_a_signing_certificate() {
+        let root = TrustedRoot::public_good();
+        for authority in &root.authorities {
+            let ca = &authority.chain[0];
+            let validity = ca.tbs_certificate().validity();
+            let (start, end) = (time_of(validity.not_before), time_of(validity.not_after));
+            let mut at = start + (end - start) / 2;
+            if let Some(end) = authority.valid_for.end {
+                at = at.min(end);
+            }
+            let accepted = verify_chain(&root.authorities, ca, at, CODE_SIGNING);
+            assert!(accepted.is_err(), "{}: its CA certificate verified as a code-signing leaf", authority.uri);
+        }
     }
 }
