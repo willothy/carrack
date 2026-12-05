@@ -213,3 +213,38 @@ async fn push_pull_and_permissions() {
     assert_eq!(verified["events"], 7);
     assert_eq!(verified["broken_at"], Value::Null);
 }
+
+/// A manifest's media type is the Content-Type it is served with, so one that
+/// is not a valid header value is refused at push (it used to be stored, and
+/// every pull of it panicked). Found by the oci_manifest fuzz target.
+#[tokio::test]
+async fn manifest_media_types_must_be_header_values() {
+    let server = start().await;
+    server.api(reqwest::Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
+    let body = json!({ "slug": "containers", "format": "oci" });
+    server.api(reqwest::Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
+    for media_type in
+        ["application/vnd.oci.image.manifest.v1+json\n", "application\u{451}nd.oci.image.manifest.v1+json"]
+    {
+        let manifest = json!({ "schemaVersion": 2, "mediaType": media_type, "layers": [] }).to_string();
+        let push = server
+            .http
+            .put(format!("{}/v2/acme/containers/app/manifests/v1", server.base))
+            .bearer_auth(&server.admin)
+            .header(header::CONTENT_TYPE, "application/vnd.oci.image.manifest.v1+json")
+            .body(manifest.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(push.status(), StatusCode::BAD_REQUEST);
+        assert!(push.text().await.unwrap().contains("MANIFEST_INVALID"));
+        let pull = server
+            .http
+            .get(format!("{}/v2/acme/containers/app/manifests/{}", server.base, digest(manifest.as_bytes())))
+            .bearer_auth(&server.admin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pull.status(), StatusCode::NOT_FOUND);
+    }
+}
