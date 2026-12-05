@@ -374,10 +374,20 @@ pub(crate) async fn apply_migrations(conn: &Connection, upto: i64) -> Result<()>
     )
     .await
     .map_err(db_err)?;
-    let applied = match query(conn, "SELECT max(version) FROM schema_migrations", vec![]).await?.into_iter().next() {
-        Some(row) => rows::opt_int(&row, 0)?.unwrap_or(0),
-        None => 0,
-    };
+    let done: Vec<i64> = query(conn, "SELECT version FROM schema_migrations", vec![])
+        .await?
+        .iter()
+        .map(|row| rows::int(row, 0))
+        .collect::<Result<_>>()?;
+    let applied = done.iter().copied().max().unwrap_or(0);
+    // Only newer migrations apply, so one missing below the newest would
+    // never run: refuse instead of skipping it.
+    if let Some((missing, _)) = MIGRATIONS.iter().find(|(v, _)| *v < applied && !done.contains(v)) {
+        return Err(Error::Database(format!(
+            "metadata migration {missing} was never applied to this database, though {applied} was: refusing to \
+             start rather than skip it. Apply it by hand and record it in schema_migrations, or restore a backup"
+        )));
+    }
     for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied && *v <= upto) {
         conn.execute_batch(sql).await.map_err(db_err)?;
         conn.execute(

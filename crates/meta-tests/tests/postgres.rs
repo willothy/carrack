@@ -67,3 +67,17 @@ fn record(org_id: Option<&str>) -> gantry_core::audit::AuditRecord {
         user_agent: None,
     }
 }
+
+/// A migration missing below the newest applied one would never run: the
+/// store refuses to open instead of skipping it.
+#[tokio::test]
+async fn a_missing_migration_below_the_newest_refuses_to_open() {
+    let Ok(url) = std::env::var(fixtures::POSTGRES_URL) else { return };
+    let schema = Schema::create(&url).await;
+    drop(PostgresMeta::connect(&schema.url(), 2).await.unwrap());
+    let pool = sqlx::PgPool::connect(&schema.url()).await.unwrap();
+    sqlx::query("DELETE FROM schema_migrations WHERE version = 3").execute(&pool).await.unwrap();
+    pool.close().await;
+    let err = PostgresMeta::connect(&schema.url(), 2).await.err().expect("refused");
+    assert!(err.to_string().contains("metadata migration 3 was never applied"), "{err}");
+}

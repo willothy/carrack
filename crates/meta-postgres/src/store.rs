@@ -370,10 +370,17 @@ impl PostgresMeta {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        let applied: i64 = sqlx::query_scalar("SELECT coalesce(max(version), 0) FROM schema_migrations")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        let done: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM schema_migrations").fetch_all(&mut *tx).await.map_err(db_err)?;
+        let applied = done.iter().copied().max().unwrap_or(0);
+        // Only newer migrations apply, so one missing below the newest would
+        // never run: refuse instead of skipping it.
+        if let Some((missing, _)) = MIGRATIONS.iter().find(|(v, _)| *v < applied && !done.contains(v)) {
+            return Err(Error::Database(format!(
+                "metadata migration {missing} was never applied to this database, though {applied} was: refusing to \
+                 start rather than skip it. Apply it by hand and record it in schema_migrations, or restore a backup"
+            )));
+        }
         for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > applied) {
             sqlx::raw_sql(*sql).execute(&mut *tx).await.map_err(db_err)?;
             sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES ($1, now())")
