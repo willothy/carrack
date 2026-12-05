@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# Redirected downloads end to end with the real clients: gantry with
-# GANTRY_STORAGE_REDIRECTS=on answers blob, tarball, and .crate downloads with
+# Redirected downloads end to end with the real clients: carrack with
+# CARRACK_STORAGE_REDIRECTS=on answers blob, tarball, and .crate downloads with
 # a 307 to a presigned URL, and docker (including a multi-arch image), npm, and
-# cargo fetch the bytes from the bucket. Gantry's own response bytes, counted
+# cargo fetch the bytes from the bucket. Carrack's own response bytes, counted
 # by a proxy in front of it, stay near zero while the clients pull megabytes.
 # Then: a denied pull never gets a URL, ranges and HEAD stay local, a URL
 # covers only its object and expires with its TTL, and a CDN in front of the
-# bucket (GANTRY_STORAGE_PUBLIC_BASE_URL, a Host-rewriting proxy here) serves
+# bucket (CARRACK_STORAGE_PUBLIC_BASE_URL, a Host-rewriting proxy here) serves
 # the pulls.
-# Needs object storage that presigns (MinIO: GANTRY_STORAGE_URL=s3://bucket/prefix
+# Needs object storage that presigns (MinIO: CARRACK_STORAGE_URL=s3://bucket/prefix
 # with AWS_ENDPOINT, AWS_ALLOW_HTTP, AWS_REGION, and keys), docker, node, cargo,
-# jq, and a built gantry (cargo build -p gantry-server). AWS_ENDPOINT should use
+# jq, and a built carrack (cargo build -p carrack-server). AWS_ENDPOINT should use
 # a different host name than localhost: npm keeps its token on redirects to the
 # same host name, and the bucket refuses a request carrying two credentials.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5161}
 proxy_port=$((port + 1))
 cdn_port=$((port + 2))
 host="localhost:$proxy_port"
 base="http://$host"
-storage=${GANTRY_STORAGE_URL:?set GANTRY_STORAGE_URL to an s3:// URL (and AWS_* for it)}
+storage=${CARRACK_STORAGE_URL:?set CARRACK_STORAGE_URL to an s3:// URL (and AWS_* for it)}
 endpoint=${AWS_ENDPOINT:?set AWS_ENDPOINT to the bucket endpoint}
 endpoint_host=${endpoint#*://}
 endpoint_host=${endpoint_host%%/*}
@@ -36,7 +36,7 @@ cleanup() {
   local status=$?
   # On failure, the CDN's last requests show what the bucket answered.
   [ "$status" -eq 0 ] || docker exec "$cdn" tail -5 /tmp/cdn.bytes.log 2>/dev/null || true
-  [ "$status" -eq 0 ] || cp "$work/gantry.log" "${KEEP_LOG:-/dev/null}" 2>/dev/null || true
+  [ "$status" -eq 0 ] || cp "$work/carrack.log" "${KEEP_LOG:-/dev/null}" 2>/dev/null || true
   docker rm -f "$cdn" "$cdn-check" >/dev/null 2>&1 || true
   { kill "$server" && wait "$server"; } 2>/dev/null || true
   kill "${proxies[@]}" 2>/dev/null || true
@@ -85,12 +85,12 @@ if (mode === "tcp") {
   }).listen(Number(listen), "127.0.0.1");
 }
 EOF
-node "$work/proxy.mjs" tcp "$proxy_port" "127.0.0.1:$port" "$work/gantry.bytes" &
+node "$work/proxy.mjs" tcp "$proxy_port" "127.0.0.1:$port" "$work/carrack.bytes" &
 proxies+=($!)
 # The CDN runs in a container on the host network, so the docker daemon (which
 # may run in a VM with its own loopback) reaches it at the same address as
 # everything else, and it reaches the bucket the way the daemon does.
-cdn=${CDN_CONTAINER:-gantry-redirect-cdn-$cdn_port}
+cdn=${CDN_CONTAINER:-carrack-redirect-cdn-$cdn_port}
 docker rm -f "$cdn" >/dev/null 2>&1 || true
 docker create --name "$cdn" --network host node:24-alpine \
   node /proxy.mjs http "$cdn_port" "$endpoint_host" /tmp/cdn.bytes "$endpoint_host" >/dev/null
@@ -99,15 +99,15 @@ docker start "$cdn" >/dev/null
 counted() { sleep 0.3; cat "$1"; }
 cdn_counted() { sleep 0.3; docker exec "$cdn" cat /tmp/cdn.bytes; }
 
-token=$("$gantry" token generate)
+token=$("$carrack" token generate)
 start() {
-  GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" GANTRY_STORAGE_URL="$storage" \
-    GANTRY_STORAGE_REDIRECTS=on GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_GC_INTERVAL=0 \
-    "$@" "$gantry" >>"$work/gantry.log" 2>&1 &
+  CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" CARRACK_STORAGE_URL="$storage" \
+    CARRACK_STORAGE_REDIRECTS=on CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_GC_INTERVAL=0 \
+    "$@" "$carrack" >>"$work/carrack.log" 2>&1 &
   server=$!
   for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && return; sleep 0.2; done
-  tail -20 "$work/gantry.log"
-  fail "gantry did not start"
+  tail -20 "$work/carrack.log"
+  fail "carrack did not start"
 }
 restart() {
   kill -TERM "$server"
@@ -122,7 +122,7 @@ redirect_of() {
 }
 
 start env
-grep -q "redirecting blob downloads to presigned URLs" "$work/gantry.log" || fail "redirects are not on"
+grep -q "redirecting blob downloads to presigned URLs" "$work/carrack.log" || fail "redirects are not on"
 step "set up registries, a writer token, and a token for another registry"
 for registry in 'c oci' 'js npm' 'crates cargo' 'other oci'; do
   set -- $registry
@@ -134,7 +134,7 @@ outsider=$(api POST /orgs/acme/tokens \
   '{"name":"outsider","grants":[{"registries":"other","actions":["read"]}]}' | jq -r .secret)
 
 step "docker: push two multi-arch images (4 MiB of random layer per platform)"
-# Docker configs holding a token for gantry. They are written rather than made
+# Docker configs holding a token for carrack. They are written rather than made
 # with docker login, which would keep the token in the desktop keychain, where
 # the second login would replace the first.
 docker_config() {
@@ -191,8 +191,8 @@ printf 'registry=%s/npm/acme/js/\n//%s/npm/acme/js/:_authToken=%s\n' "$base" "$h
 export npm_config_userconfig="$work/npmrc" npm_config_cache="$work/npm-publish-cache"
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
 mkdir -p "$work/npm/pkg"
-printf '{"name":"gantry-redirect","version":"1.0.0","main":"index.js","license":"MIT"}\n' >"$work/npm/pkg/package.json"
-echo 'module.exports = () => "gantry-redirect 1.0.0";' >"$work/npm/pkg/index.js"
+printf '{"name":"carrack-redirect","version":"1.0.0","main":"index.js","license":"MIT"}\n' >"$work/npm/pkg/package.json"
+echo 'module.exports = () => "carrack-redirect 1.0.0";' >"$work/npm/pkg/index.js"
 head -c 1048576 /dev/urandom >"$work/npm/pkg/data.bin"
 (cd "$work/npm/pkg" && npm publish >/dev/null)
 
@@ -208,11 +208,11 @@ EOF
 echo "$writer" | cargo login -q --registry acme
 cat >"$work/crate/Cargo.toml" <<EOF
 [package]
-name = "gantry-redirect"
+name = "carrack-redirect"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Gantry redirect e2e crate"
+description = "Carrack redirect e2e crate"
 EOF
 echo 'pub fn version() -> &'"'"'static str { "0.1.0" }' >"$work/crate/src/lib.rs"
 head -c 1048576 /dev/urandom >"$work/crate/data.bin"
@@ -235,14 +235,14 @@ consume() {
   (
     cd "$work/npm-app"
     echo '{"name":"app","version":"0.0.0"}' >package.json
-    npm install -s gantry-redirect@1.0.0
-    test "$(node -p 'require("gantry-redirect")()')" = "gantry-redirect 1.0.0" || fail "npm did not install"
-    cmp -s node_modules/gantry-redirect/data.bin "$work/npm/pkg/data.bin" || fail "npm installed other bytes"
+    npm install -s carrack-redirect@1.0.0
+    test "$(node -p 'require("carrack-redirect")()')" = "carrack-redirect 1.0.0" || fail "npm did not install"
+    cmp -s node_modules/carrack-redirect/data.bin "$work/npm/pkg/data.bin" || fail "npm installed other bytes"
   )
   rm -rf "$work/consumer" "$CARGO_HOME/registry"
   mkdir -p "$work/consumer/src"
-  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ngantry-redirect = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
-  echo 'fn main() { println!("{}", gantry_redirect::version()); }' >"$work/consumer/src/main.rs"
+  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ncarrack-redirect = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
+  echo 'fn main() { println!("{}", carrack_redirect::version()); }' >"$work/consumer/src/main.rs"
   [ "$(cd "$work/consumer" && cargo run -q)" = 0.1.0 ] || fail "the crate did not build"
 }
 # A 4 MiB layer for each platform, and 1 MiB each for the tarball and the crate.
@@ -250,11 +250,11 @@ pulled=$((10 * 1048576))
 budget=$((256 * 1024))
 
 step "docker pull (both platforms), npm install, and cargo build with redirects"
-before=$(counted "$work/gantry.bytes")
+before=$(counted "$work/carrack.bytes")
 consume direct
-sent=$(($(counted "$work/gantry.bytes") - before))
-echo "gantry sent $sent bytes while the clients fetched at least $pulled bytes of blobs"
-[ "$sent" -lt "$budget" ] || fail "gantry sent $sent bytes, more than $budget: downloads were not redirected"
+sent=$(($(counted "$work/carrack.bytes") - before))
+echo "carrack sent $sent bytes while the clients fetched at least $pulled bytes of blobs"
+[ "$sent" -lt "$budget" ] || fail "carrack sent $sent bytes, more than $budget: downloads were not redirected"
 
 step "a denied pull never gets a URL"
 layer=$(curl -sf -u "ci:$writer" -H 'accept: application/vnd.oci.image.manifest.v1+json' "$base/v2/acme/c/app/manifests/direct-amd64" |
@@ -273,7 +273,7 @@ if DOCKER_CONFIG="$work/outsider-docker" docker pull -q "$image:direct" >/dev/nu
 fi
 echo "denied and anonymous GETs get 401/403 with no Location; docker pull with the outsider token fails"
 
-step "HEAD and ranges are served by gantry; a GET redirects to one object for the TTL"
+step "HEAD and ranges are served by carrack; a GET redirects to one object for the TTL"
 curl -sfI -u "ci:$writer" "$base/v2/acme/c/app/blobs/$layer" | grep -q '^HTTP/1.1 200' || fail "HEAD was not served"
 [ "$(curl -sf -u "ci:$writer" -H 'range: bytes=0-9' "$base/v2/acme/c/app/blobs/$layer" | wc -c | tr -d ' ')" = 10 ] ||
   fail "a range was not served"
@@ -288,7 +288,7 @@ status=$(curl -s -o /dev/null -w '%{http_code}' "$tampered")
 [ "$status" = 403 ] || fail "a URL edited to name another object answered $status"
 echo "the Location serves its object, and edited to name another object it is refused (403)"
 
-restart env GANTRY_STORAGE_REDIRECT_TTL=2s
+restart env CARRACK_STORAGE_REDIRECT_TTL=2s
 location=$(redirect_of "$layer")
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$location")" = 200 ] || fail "a fresh URL failed"
 sleep 3
@@ -296,18 +296,18 @@ status=$(curl -s -o /dev/null -w '%{http_code}' "$location")
 [ "$status" = 403 ] || fail "a URL past its TTL answered $status"
 echo "a URL past its 2s TTL is refused (403)"
 
-step "with a CDN in front of the bucket (GANTRY_STORAGE_PUBLIC_BASE_URL)"
-restart env GANTRY_STORAGE_PUBLIC_BASE_URL="http://127.0.0.1:$cdn_port"
+step "with a CDN in front of the bucket (CARRACK_STORAGE_PUBLIC_BASE_URL)"
+restart env CARRACK_STORAGE_PUBLIC_BASE_URL="http://127.0.0.1:$cdn_port"
 location=$(redirect_of "$layer")
 case $location in "http://127.0.0.1:$cdn_port/"*) ;; *) fail "the Location is not under the CDN" ;; esac
 [ "$(curl -sf -m 60 "$location" | shasum -a 256 | cut -d' ' -f1)" = "${layer#sha256:}" ] || fail "the CDN served other bytes"
-before=$(counted "$work/gantry.bytes")
+before=$(counted "$work/carrack.bytes")
 cdn_before=$(cdn_counted)
 consume cdn
-sent=$(($(counted "$work/gantry.bytes") - before))
+sent=$(($(counted "$work/carrack.bytes") - before))
 served=$(($(cdn_counted) - cdn_before))
-echo "gantry sent $sent bytes; the CDN served $served bytes"
-[ "$sent" -lt "$budget" ] || fail "gantry sent $sent bytes, more than $budget"
+echo "carrack sent $sent bytes; the CDN served $served bytes"
+[ "$sent" -lt "$budget" ] || fail "carrack sent $sent bytes, more than $budget"
 [ "$served" -ge "$pulled" ] || fail "the CDN served $served bytes, less than the $pulled pulled"
 
 echo

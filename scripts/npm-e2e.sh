@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Exercises the npm format with the real npm CLI against a fresh Gantry: publish
+# Exercises the npm format with the real npm CLI against a fresh Carrack: publish
 # (unscoped and scoped), install, search, dist-tags, deprecate (and a concurrent
 # one made against a stale _rev), unpublish and the refused republish, audit on
 # a hosted registry and through a pull-through cache of npmjs, owner, access,
 # star, whoami, and a read-only token refused on publish. Needs node, network
-# access to registry.npmjs.org, and a built `gantry` (cargo build -p
-# gantry-server). Leaves ~/.npmrc and the npm cache alone.
+# access to registry.npmjs.org, and a built `carrack` (cargo build -p
+# carrack-server). Leaves ~/.npmrc and the npm cache alone.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5066}
 work=$(mktemp -d)
 trap '{ kill $(jobs -p) && wait; } 2>/dev/null || true; rm -rf "$work"' EXIT
 base="http://localhost:$port"
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -58,16 +58,16 @@ as writer ping
 test "$(as writer whoami)" = ci
 expect_fail "does not support npm login" as writer login
 
-step "publish gantry-hello 1.0.0, then 1.1.0 under the beta tag"
-package hello-1.0.0 'module.exports = () => "hello from 1.0.0";' <<<'{"name":"gantry-hello","version":"1.0.0","main":"index.js"}'
-package hello-1.1.0 'module.exports = () => "hello from 1.1.0";' <<<'{"name":"gantry-hello","version":"1.1.0","main":"index.js"}'
+step "publish carrack-hello 1.0.0, then 1.1.0 under the beta tag"
+package hello-1.0.0 'module.exports = () => "hello from 1.0.0";' <<<'{"name":"carrack-hello","version":"1.0.0","main":"index.js"}'
+package hello-1.1.0 'module.exports = () => "hello from 1.1.0";' <<<'{"name":"carrack-hello","version":"1.1.0","main":"index.js"}'
 publish writer hello-1.0.0
 publish writer hello-1.1.0 --tag beta
 expect_fail "previously published version" publish writer hello-1.0.0
 
-step "publish the scoped @acme/greet, which depends on gantry-hello"
-package greet-1.0.0 'module.exports = () => require("gantry-hello")() + " via @acme/greet";' \
-  <<<'{"name":"@acme/greet","version":"1.0.0","main":"index.js","dependencies":{"gantry-hello":"^1.0.0"}}'
+step "publish the scoped @acme/greet, which depends on carrack-hello"
+package greet-1.0.0 'module.exports = () => require("carrack-hello")() + " via @acme/greet";' \
+  <<<'{"name":"@acme/greet","version":"1.0.0","main":"index.js","dependencies":{"carrack-hello":"^1.0.0"}}'
 publish writer greet-1.0.0
 
 step "a read-only token cannot publish"
@@ -78,13 +78,13 @@ step "install both in a fresh project with the read-only token"
 mkdir "$work/app"
 (cd "$work/app" && echo '{"name":"app","version":"0.0.0"}' >package.json && as reader install @acme/greet)
 test "$(cd "$work/app" && node -p 'require("@acme/greet")()')" = "hello from 1.0.0 via @acme/greet"
-(cd "$work/app" && as reader install gantry-hello@beta)
-test "$(cd "$work/app" && node -p 'require("gantry-hello")()')" = "hello from 1.1.0"
+(cd "$work/app" && as reader install carrack-hello@beta)
+test "$(cd "$work/app" && node -p 'require("carrack-hello")()')" = "hello from 1.1.0"
 
 step "search finds what each token can read"
-as reader search gantry
+as reader search carrack
 names() { node -pe 'JSON.parse(require("fs").readFileSync(0)).map(p => p.name).join()'; }
-test "$(as reader search --json hello | names)" = gantry-hello
+test "$(as reader search --json hello | names)" = carrack-hello
 test "$(as reader search --json greet | names)" = @acme/greet
 test "$(as narrow search --json e | names)" = @acme/greet
 
@@ -95,23 +95,23 @@ grep -q "found 0 vulnerabilities" "$work/audit.out"
 grep -q "found 0 vulnerabilities" "$work/install.out"
 
 step "dist-tags"
-as writer dist-tag add gantry-hello@1.0.0 stable
-as writer dist-tag ls gantry-hello
-test "$(as reader view gantry-hello dist-tags.stable)" = 1.0.0
-as writer dist-tag rm gantry-hello stable
-as writer dist-tag ls gantry-hello
-test -z "$(as reader view gantry-hello dist-tags.stable)"
-expect_fail "E403" as reader dist-tag add gantry-hello@1.1.0 stable
+as writer dist-tag add carrack-hello@1.0.0 stable
+as writer dist-tag ls carrack-hello
+test "$(as reader view carrack-hello dist-tags.stable)" = 1.0.0
+as writer dist-tag rm carrack-hello stable
+as writer dist-tag ls carrack-hello
+test -z "$(as reader view carrack-hello dist-tags.stable)"
+expect_fail "E403" as reader dist-tag add carrack-hello@1.1.0 stable
 
 step "deprecate"
-as writer deprecate gantry-hello@1.0.0 "use 1.1.0"
-test "$(as reader view gantry-hello@1.0.0 deprecated)" = "use 1.1.0"
-(cd "$work/app" && rm -rf node_modules package-lock.json && as reader install gantry-hello@1.0.0 2>&1 | grep 'deprecated')
-as writer deprecate gantry-hello@1.0.0 ""
-test -z "$(as reader view gantry-hello@1.0.0 deprecated)"
+as writer deprecate carrack-hello@1.0.0 "use 1.1.0"
+test "$(as reader view carrack-hello@1.0.0 deprecated)" = "use 1.1.0"
+(cd "$work/app" && rm -rf node_modules package-lock.json && as reader install carrack-hello@1.0.0 2>&1 | grep 'deprecated')
+as writer deprecate carrack-hello@1.0.0 ""
+test -z "$(as reader view carrack-hello@1.0.0 deprecated)"
 
 step "two deprecations read the same _rev; the one written second is refused"
-# A proxy in front of Gantry holds the first deprecation's PUT until a second
+# A proxy in front of Carrack holds the first deprecation's PUT until a second
 # deprecation, started after it, has been applied, then lets it through.
 cat >"$work/hold.js" <<'EOF'
 const http = require("http"), fs = require("fs");
@@ -142,7 +142,7 @@ node "$work/hold.js" "$hold" "$port" "$work/held" &
 printf 'registry=http://localhost:%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$hold" "$hold" "$writer" >"$work/hold.npmrc"
 for _ in $(seq 50); do curl -s -o /dev/null "http://localhost:$hold/npm/acme/js/-/ping" && break; sleep 0.1; done
 deprecate_via_hold() {
-  npm_config_userconfig="$work/hold.npmrc" npm_config_cache="$work/cache-hold-$1" npm deprecate gantry-hello@1.0.0 "from $1"
+  npm_config_userconfig="$work/hold.npmrc" npm_config_cache="$work/cache-hold-$1" npm deprecate carrack-hello@1.0.0 "from $1"
 }
 deprecate_via_hold first >"$work/first.out" 2>&1 &
 first=$!
@@ -151,20 +151,20 @@ for _ in $(seq 100); do [ -f "$work/held" ] && break; sleep 0.1; done
 deprecate_via_hold second
 if wait "$first"; then echo "the deprecation made against a stale _rev succeeded"; exit 1; fi
 grep -m1 "409 Conflict" "$work/first.out"
-test "$(as reader view gantry-hello@1.0.0 deprecated)" = "from second"
-as writer deprecate gantry-hello@1.0.0 ""
+test "$(as reader view carrack-hello@1.0.0 deprecated)" = "from second"
+as writer deprecate carrack-hello@1.0.0 ""
 
 step "unpublish one version"
-expect_fail "E403" as reader unpublish gantry-hello@1.1.0
-as writer unpublish gantry-hello@1.1.0
-test "$(as reader view gantry-hello versions --json | node -pe '[].concat(JSON.parse(require("fs").readFileSync(0))).join()')" = 1.0.0
-test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $reader" "$base/npm/acme/js/gantry-hello/-/gantry-hello-1.1.0.tgz")" = 404
-as reader view gantry-hello dist-tags --json
+expect_fail "E403" as reader unpublish carrack-hello@1.1.0
+as writer unpublish carrack-hello@1.1.0
+test "$(as reader view carrack-hello versions --json | node -pe '[].concat(JSON.parse(require("fs").readFileSync(0))).join()')" = 1.0.0
+test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $reader" "$base/npm/acme/js/carrack-hello/-/carrack-hello-1.1.0.tgz")" = 404
+as reader view carrack-hello dist-tags --json
 
 step "an unpublished version number cannot be published again"
 expect_fail "Cannot publish over previously published version \"1.1.0\"" publish writer hello-1.1.0
 
-step "a scope mapping sends only @acme to gantry"
+step "a scope mapping sends only @acme to carrack"
 printf '@acme:registry=%s/npm/acme/js/\n//localhost:%s/npm/acme/js/:_authToken=%s\n' "$base" "$port" "$reader" >"$work/scoped.npmrc"
 test "$(as scoped view @acme/greet version)" = 1.0.0
 
@@ -174,13 +174,13 @@ expect_fail "E404" as reader view @acme/greet
 expect_fail "@acme/greet was unpublished" as reader view @acme/greet
 expect_fail "Cannot publish over previously published version" publish writer greet-1.0.0
 
-step "owner, access, and star say that Gantry grants decide"
-expect_fail "does not track npm package owners" as writer owner ls gantry-hello
-expect_fail "does not track npm package owners" as writer owner add bob gantry-hello
-expect_fail "does not manage npm access" as writer access list collaborators gantry-hello
+step "owner, access, and star say that Carrack grants decide"
+expect_fail "does not track npm package owners" as writer owner ls carrack-hello
+expect_fail "does not track npm package owners" as writer owner add bob carrack-hello
+expect_fail "does not manage npm access" as writer access list collaborators carrack-hello
 expect_fail "does not manage npm access" as writer access list packages
-test "$(as reader access get status gantry-hello)" = "gantry-hello: private"
-expect_fail "does not support stars" as writer star gantry-hello
+test "$(as reader access get status carrack-hello)" = "carrack-hello: private"
+expect_fail "does not support stars" as writer star carrack-hello
 
 step "npm audit through a pull-through cache of npmjs reports npmjs's advisories"
 mkdir "$work/old"

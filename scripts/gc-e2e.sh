@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Garbage collection end to end with the real clients: push images with docker,
 # publish npm and cargo packages, delete, untag, and unpublish some, set retention
-# policies, then run GC with no grace period (GANTRY_GC_TEST_MODE). Checks that the
+# policies, then run GC with no grace period (CARRACK_GC_TEST_MODE). Checks that the
 # bucket on disk holds exactly the blobs the remaining versions reference, and that
 # every remaining image pulls and every remaining package installs.
-# Needs docker, node, cargo, jq, and a built gantry (cargo build -p gantry-server).
+# Needs docker, node, cargo, jq, and a built carrack (cargo build -p carrack-server).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5111}
 host="localhost:$port"
 base="http://$host"
@@ -23,11 +23,11 @@ trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; local_images; r
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme \
-  GANTRY_GC_TEST_MODE=true GANTRY_GC_GRACE=0 GANTRY_UPLOAD_TTL=0 GANTRY_GC_INTERVAL=0 \
-  "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme \
+  CARRACK_GC_TEST_MODE=true CARRACK_GC_GRACE=0 CARRACK_UPLOAD_TTL=0 CARRACK_GC_INTERVAL=0 \
+  "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -100,8 +100,8 @@ npm_publish() {
   echo "module.exports = () => \"$1 $2\";" >"$dir/index.js"
   (cd "$dir" && npm publish >/dev/null)
 }
-for version in 1.0.0 1.1.0 1.2.0 2.0.0; do npm_publish gantry-gc "$version"; done
-npm_publish gantry-bye 1.0.0
+for version in 1.0.0 1.1.0 1.2.0 2.0.0; do npm_publish carrack-gc "$version"; done
+npm_publish carrack-bye 1.0.0
 
 step "cargo: publish three versions of a crate"
 export CARGO_HOME="$work/cargo-home"
@@ -118,11 +118,11 @@ mkdir -p "$work/crate/src"
 for version in 0.1.0 0.1.1 0.1.2; do
   cat >"$work/crate/Cargo.toml" <<EOF
 [package]
-name = "gantry-gc-e2e"
+name = "carrack-gc-e2e"
 version = "$version"
 edition = "2021"
 license = "MIT"
-description = "Gantry GC e2e crate"
+description = "Carrack GC e2e crate"
 EOF
   echo "pub fn version() -> &'static str { \"$version\" }" >"$work/crate/src/lib.rs"
   (cd "$work/crate" && cargo publish -q --registry acme --allow-dirty)
@@ -139,9 +139,9 @@ b=$(manifest_digest app b)
 [ -n "$b" ] || fail "no digest for app:b"
 curl -sf -X DELETE -u "x:$writer" "$base/v2/acme/c/app/manifests/$b" >/dev/null
 curl -sf -X DELETE -u "x:$writer" "$base/v2/acme/c/app/manifests/c" >/dev/null
-npm unpublish gantry-gc@1.1.0 >/dev/null
-npm unpublish gantry-bye --force >/dev/null
-api DELETE /orgs/acme/registries/crates/packages/gantry-gc-e2e/versions/0.1.0 >/dev/null
+npm unpublish carrack-gc@1.1.0 >/dev/null
+npm unpublish carrack-bye --force >/dev/null
+api DELETE /orgs/acme/registries/crates/packages/carrack-gc-e2e/versions/0.1.0 >/dev/null
 
 step "retention: untagged OCI manifests older than 1s, the newest 2 npm versions"
 api PUT /orgs/acme/registries/c/retention '{"untagged_max_age":"1s"}'
@@ -189,11 +189,11 @@ export npm_config_cache="$work/npm-cache-fresh"
 mkdir -p "$work/npm-app"
 cd "$work/npm-app"
 echo '{"name":"app","version":"0.0.0"}' >package.json
-npm install -s gantry-gc@1.2.0
-test "$(node -p 'require("gantry-gc")()')" = "gantry-gc 1.2.0" || fail "1.2.0 did not install"
-npm install -s gantry-gc@2.0.0
-test "$(node -p 'require("gantry-gc")()')" = "gantry-gc 2.0.0" || fail "2.0.0 did not install"
-for gone in gantry-gc@1.0.0 gantry-gc@1.1.0 gantry-bye; do
+npm install -s carrack-gc@1.2.0
+test "$(node -p 'require("carrack-gc")()')" = "carrack-gc 1.2.0" || fail "1.2.0 did not install"
+npm install -s carrack-gc@2.0.0
+test "$(node -p 'require("carrack-gc")()')" = "carrack-gc 2.0.0" || fail "2.0.0 did not install"
+for gone in carrack-gc@1.0.0 carrack-gc@1.1.0 carrack-bye; do
   if npm install -s "$gone" 2>/dev/null; then fail "$gone installed"; fi
 done
 cd "$root"
@@ -202,8 +202,8 @@ step "remaining crate versions build; the deleted one does not resolve"
 consumer() {
   rm -rf "$work/consumer" "$CARGO_HOME/registry"
   mkdir -p "$work/consumer/src"
-  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ngantry-gc-e2e = { version = "%s", registry = "acme" }\n' "$1" >"$work/consumer/Cargo.toml"
-  echo 'fn main() { println!("{}", gantry_gc_e2e::version()); }' >"$work/consumer/src/main.rs"
+  printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ncarrack-gc-e2e = { version = "%s", registry = "acme" }\n' "$1" >"$work/consumer/Cargo.toml"
+  echo 'fn main() { println!("{}", carrack_gc_e2e::version()); }' >"$work/consumer/src/main.rs"
   (cd "$work/consumer" && cargo run -q)
 }
 [ "$(consumer '=0.1.1')" = 0.1.1 ] || fail "0.1.1 did not build"

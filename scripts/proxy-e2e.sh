@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Runs the real clients through Gantry pull-through caches of the public
+# Runs the real clients through Carrack pull-through caches of the public
 # registries: docker pulls library/alpine and both platforms of a multi-arch
 # image from Docker Hub, npm installs express from npmjs, and cargo builds a
 # project on serde and tokio from crates.io. Each runs twice with empty client
-# caches; the second run must be served entirely from Gantry's cache (no new
-# cached versions and no upstream fetches in Gantry's log).
-# Needs docker, node, cargo, jq, network access, and a built gantry
-# (cargo build -p gantry-server). Leaves ~/.docker, ~/.npmrc, and ~/.cargo alone.
+# caches; the second run must be served entirely from Carrack's cache (no new
+# cached versions and no upstream fetches in Carrack's log).
+# Needs docker, node, cargo, jq, network access, and a built carrack
+# (cargo build -p carrack-server). Leaves ~/.docker, ~/.npmrc, and ~/.cargo alone.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5131}
 host="localhost:$port"
 base="http://$host"
@@ -26,10 +26,10 @@ trap cleanup EXIT
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64)" \
-  "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64)" \
+  "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -43,7 +43,7 @@ reader=$(api POST /orgs/acme/tokens '{"name":"reader","grants":[{"registries":"*
 
 # Versions the caches recorded, per registry, and upstream fetches in the log.
 cached() { api GET "/orgs/acme/audit?action=version.cache&limit=1000" | jq --arg r "acme/$1/" '[.[] | select(.target | startswith($r))] | length'; }
-fetches() { grep -c 'from the upstream' "$work/gantry.log" || true; }
+fetches() { grep -c 'from the upstream' "$work/carrack.log" || true; }
 # Runs "$2" twice; the second run must add no cached versions and no fetches.
 twice() {
   local registry=$1 run=$2
@@ -54,7 +54,7 @@ twice() {
   "$run" second
   echo "second run: $(cached "$registry") versions cached, $(fetches) upstream fetches so far"
   [ "$(cached "$registry")" = "$versions" ] || fail "$registry cached new versions on the second run"
-  [ "$(fetches)" = "$logged" ] || { grep 'from the upstream' "$work/gantry.log" | tail; fail "$registry fetched from the upstream on the second run"; }
+  [ "$(fetches)" = "$logged" ] || { grep 'from the upstream' "$work/carrack.log" | tail; fail "$registry fetched from the upstream on the second run"; }
 }
 
 step "docker: library/alpine and a multi-arch image through Docker Hub"
@@ -86,7 +86,7 @@ npm_run() {
   (cd "$work/app" && echo '{"name":"app","version":"0.0.0"}' >package.json &&
     npm_config_cache="$work/npm-cache-$1" npm install --no-audit express@4 >/dev/null &&
     node -e 'const app = require("express")(); console.log("express", require("express/package.json").version, typeof app.listen)')
-  grep -q "\"resolved\": \"$base/npm/acme/npmjs/" "$work/app/package-lock.json" || fail "tarballs did not resolve to Gantry"
+  grep -q "\"resolved\": \"$base/npm/acme/npmjs/" "$work/app/package-lock.json" || fail "tarballs did not resolve to Carrack"
 }
 twice npmjs npm_run
 echo "packages cached: $(api GET '/orgs/acme/registries/npmjs/packages?limit=1000' | jq '.packages | length')"
@@ -96,11 +96,11 @@ cat >"$work/cargo-config.toml" <<EOF
 [registry]
 global-credential-providers = ["cargo:token"]
 
-[registries.gantry]
+[registries.carrack]
 index = "sparse+$base/cargo/acme/crates/index/"
 
 [source.crates-io]
-replace-with = "gantry"
+replace-with = "carrack"
 EOF
 mkdir -p "$work/hello/src"
 cat >"$work/hello/Cargo.toml" <<'EOF'
@@ -120,11 +120,11 @@ struct Greeting { from: &'static str }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    println!("{}", serde_json::to_string(&Greeting { from: "gantry" }).unwrap());
+    println!("{}", serde_json::to_string(&Greeting { from: "carrack" }).unwrap());
 }
 EOF
 cargo_run() {
-  export CARGO_HOME="$work/cargo-home-$1" CARGO_TARGET_DIR="$work/target-$1" CARGO_REGISTRIES_GANTRY_TOKEN="$reader"
+  export CARGO_HOME="$work/cargo-home-$1" CARGO_TARGET_DIR="$work/target-$1" CARGO_REGISTRIES_CARRACK_TOKEN="$reader"
   mkdir -p "$CARGO_HOME" && cp "$work/cargo-config.toml" "$CARGO_HOME/config.toml"
   rm -f "$work/hello/Cargo.lock"
   (cd "$work/hello" && cargo build -q && "$CARGO_TARGET_DIR/debug/hello")

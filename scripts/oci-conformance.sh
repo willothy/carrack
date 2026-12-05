@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the OCI distribution-spec conformance suite against a fresh Gantry.
-# Needs Go and a built `gantry` binary (cargo build -p gantry-server).
+# Runs the OCI distribution-spec conformance suite against a fresh Carrack.
+# Needs Go and a built `carrack` binary (cargo build -p carrack-server).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5055}
 work=$(mktemp -d)
 trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -12,9 +12,9 @@ trap '{ kill "$server" && wait "$server"; } 2>/dev/null || true; rm -rf "$work"'
 git clone -q --depth 1 https://github.com/opencontainers/distribution-spec.git "$work/spec"
 (cd "$work/spec/conformance" && go test -c -o "$work/conformance.test")
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="http://localhost:$port" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="http://localhost:$port" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "localhost:$port/healthz" >/dev/null && break; sleep 0.2; done
 

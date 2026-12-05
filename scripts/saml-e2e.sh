@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SAML sign-in and SSO enforcement end to end, through Keycloak in Docker.
 #
-# Self-hosted: a Gantry server is the service provider for the org acme. The
-# Keycloak client is created from Gantry's SP metadata, Gantry reads
+# Self-hosted: a Carrack server is the service provider for the org acme. The
+# Keycloak client is created from Carrack's SP metadata, Carrack reads
 # Keycloak's IdP metadata by URL, and curl plays the browser: start the
-# sign-in at Gantry, log in on Keycloak's form, post the signed response to
-# Gantry's ACS, and redeem the code. The session creates a token that pulls an
+# sign-in at Carrack, log in on Keycloak's form, post the signed response to
+# Carrack's ACS, and redeem the code. The session creates a token that pulls an
 # image with docker. Then the org verifies acme.test (a TXT record served by
 # dnsmasq) and enforces SSO.
 #
-# Cloud mode: gantry-cloud is the service provider for the company Acme
+# Cloud mode: carrack-cloud is the service provider for the company Acme
 # (SAML, verified acme.test) and a hosted registry server signs in through
 # the cloud. ada signs in with company SSO and pulls with a token her session
 # made. With company enforcement on, an email link for acme.test is refused;
@@ -17,12 +17,12 @@
 # the org while ada's company-SSO session can.
 #
 # Needs docker, jq, openssl, curl, and built binaries
-# (cargo build -p gantry-server -p gantry-cloud). Ports: 5242-5249 and 8481.
+# (cargo build -p carrack-server -p carrack-cloud). Ports: 5242-5249 and 8481.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
-cloud_bin=${GANTRY_CLOUD_BIN:-$root/target/debug/gantry-cloud}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
+cloud_bin=${CARRACK_CLOUD_BIN:-$root/target/debug/carrack-cloud}
 self_port=${SELF_PORT:-5242}
 cloud_port=${CLOUD_PORT:-5243}
 hosted_port=${HOSTED_PORT:-5244}
@@ -31,7 +31,7 @@ pg_port=${PG_PORT:-5246}
 dns_port=${DNS_PORT:-5247}
 keycloak_port=${KEYCLOAK_PORT:-8481}
 keycloak_image=${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.4}
-prefix=${CONTAINER_PREFIX:-gantry-saml-e2e-$$}
+prefix=${CONTAINER_PREFIX:-carrack-saml-e2e-$$}
 keycloak="$prefix-keycloak" pg="$prefix-pg" dns="$prefix-dns"
 work=$(mktemp -d)
 pids=()
@@ -177,12 +177,12 @@ pull_image() {
 }
 
 ########################################################################
-step "self-hosted: start Gantry at $self"
-self_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/self" GANTRY_LISTEN="127.0.0.1:$self_port" GANTRY_PUBLIC_URL="$self" \
-  GANTRY_BOOTSTRAP_TOKEN="$self_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 GANTRY_DNS_SERVER="127.0.0.1:$dns_port" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$gantry" >"$work/self.log" 2>&1 &
+step "self-hosted: start Carrack at $self"
+self_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/self" CARRACK_LISTEN="127.0.0.1:$self_port" CARRACK_PUBLIC_URL="$self" \
+  CARRACK_BOOTSTRAP_TOKEN="$self_admin" CARRACK_DASHBOARD_ORIGINS="$dashboard" \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 CARRACK_DNS_SERVER="127.0.0.1:$dns_port" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" "$carrack" >"$work/self.log" 2>&1 &
 pids+=($!)
 wait_for "$self/healthz"
 api "$self" "$self_admin" POST /orgs '{"slug":"acme"}' >/dev/null
@@ -191,7 +191,7 @@ api "$self" "$self_admin" POST /orgs/acme/teams \
   '{"slug":"eng","name":"Engineering","idp_group":"engineering","grants":[{"registries":"containers","actions":["read"]}]}' >/dev/null
 push_image "localhost:$self_port" "$self_admin" acme/containers/hello:1
 
-step "self-hosted: connect Keycloak by metadata URL, from Gantry's SP metadata"
+step "self-hosted: connect Keycloak by metadata URL, from Carrack's SP metadata"
 add_saml_client "$self/auth/acme/saml/metadata"
 api "$self" "$self_admin" PUT /orgs/acme/sso "{\"protocol\":\"saml\",\"metadata_url\":\"$idp_metadata\",\"groups_attribute\":\"groups\",\"allowed_domains\":[\"acme.test\"]}" \
   | jq -c '{protocol, idp_entity_id, sso_url, acs_url, certificates: [.certificates[].sha256[0:23]]}'
@@ -246,26 +246,26 @@ test "$(status "$self" "$ada" GET /orgs/acme/registries)" = 200 || fail "ada's S
 echo "ada's session still works under enforcement"
 
 ########################################################################
-step "cloud mode: start Postgres, gantry-cloud at $cloud, and the hosted server at $hosted"
-docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=gantry -e POSTGRES_PASSWORD=gantry \
+step "cloud mode: start Postgres, carrack-cloud at $cloud, and the hosted server at $hosted"
+docker run -d --name "$pg" -p "127.0.0.1:$pg_port:5432" -e POSTGRES_USER=carrack -e POSTGRES_PASSWORD=carrack \
   -e POSTGRES_DB=cloud postgres:17 >/dev/null
-for _ in $(seq 100); do docker exec "$pg" pg_isready -U gantry -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
+for _ in $(seq 100); do docker exec "$pg" pg_isready -U carrack -d cloud >/dev/null 2>&1 && break; sleep 0.3; done
 sleep 1
 client_secret=$(openssl rand -hex 24)
-GANTRY_CLOUD_LISTEN="127.0.0.1:$cloud_port" GANTRY_CLOUD_PUBLIC_URL="$cloud" \
-  GANTRY_CLOUD_DATABASE_URL="postgres://gantry:gantry@127.0.0.1:$pg_port/cloud" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_DEV=true GANTRY_CLOUD_DNS_SERVER="127.0.0.1:$dns_port" \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 GANTRY_CLOUD_TENANT_DOMAIN=gantry.localhost \
-  GANTRY_CLOUD_PRIMARY_API_URL="$hosted" GANTRY_CLOUD_PRIMARY_CLIENT_ID=gantry-hosted \
-  GANTRY_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$work/cloud.log" 2>&1 &
+CARRACK_CLOUD_LISTEN="127.0.0.1:$cloud_port" CARRACK_CLOUD_PUBLIC_URL="$cloud" \
+  CARRACK_CLOUD_DATABASE_URL="postgres://carrack:carrack@127.0.0.1:$pg_port/cloud" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_DEV=true CARRACK_CLOUD_DNS_SERVER="127.0.0.1:$dns_port" \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 CARRACK_CLOUD_TENANT_DOMAIN=carrack.localhost \
+  CARRACK_CLOUD_PRIMARY_API_URL="$hosted" CARRACK_CLOUD_PRIMARY_CLIENT_ID=carrack-hosted \
+  CARRACK_CLOUD_PRIMARY_CLIENT_SECRET="$client_secret" "$cloud_bin" >"$work/cloud.log" 2>&1 &
 pids+=($!)
 wait_for "$cloud/healthz"
-hosted_admin=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/hosted" GANTRY_LISTEN="127.0.0.1:$hosted_port" GANTRY_PUBLIC_URL="$hosted" \
-  GANTRY_BOOTSTRAP_TOKEN="$hosted_admin" GANTRY_DASHBOARD_ORIGINS="$dashboard" GANTRY_DNS_SERVER="127.0.0.1:$dns_port" \
-  GANTRY_ENCRYPTION_KEY="$(openssl rand -base64 32)" GANTRY_CLOUD_URL="$cloud" GANTRY_CLOUD_PRIMARY=true \
-  GANTRY_CLOUD_CLIENT_ID=gantry-hosted GANTRY_CLOUD_CLIENT_SECRET="$client_secret" \
-  "$gantry" >"$work/hosted.log" 2>&1 &
+hosted_admin=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/hosted" CARRACK_LISTEN="127.0.0.1:$hosted_port" CARRACK_PUBLIC_URL="$hosted" \
+  CARRACK_BOOTSTRAP_TOKEN="$hosted_admin" CARRACK_DASHBOARD_ORIGINS="$dashboard" CARRACK_DNS_SERVER="127.0.0.1:$dns_port" \
+  CARRACK_ENCRYPTION_KEY="$(openssl rand -base64 32)" CARRACK_CLOUD_URL="$cloud" CARRACK_CLOUD_PRIMARY=true \
+  CARRACK_CLOUD_CLIENT_ID=carrack-hosted CARRACK_CLOUD_CLIENT_SECRET="$client_secret" \
+  "$carrack" >"$work/hosted.log" 2>&1 &
 pids+=($!)
 wait_for "$hosted/healthz"
 for _ in $(seq 100); do [[ $(curl -sf "$hosted/auth/sso" | jq -r .enabled) == true ]] && break; sleep 0.2; done
@@ -284,11 +284,11 @@ step "cloud mode: the owner sets up the company Acme with Keycloak over SAML"
 owner_jar=$(email_sign_in owner@ops.test)
 pkce
 next=$(curl -s -o /dev/null -b "$owner_jar" -w '%{redirect_url}' -G "$cloud/oauth/authorize" \
-  --data-urlencode response_type=code --data-urlencode client_id=gantry-dashboard \
+  --data-urlencode response_type=code --data-urlencode client_id=carrack-dashboard \
   --data-urlencode "redirect_uri=$dashboard/cloud/callback" --data-urlencode scope=cloud --data-urlencode state=d1 \
   --data-urlencode "code_challenge=$challenge" --data-urlencode code_challenge_method=S256)
 owner_token=$(curl -sf "$cloud/oauth/token" -d grant_type=authorization_code --data-urlencode "code=$(param code "$next")" \
-  --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=gantry-dashboard \
+  --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=carrack-dashboard \
   --data-urlencode "code_verifier=$verifier" | jq -r .access_token)
 capi() { curl -sf -X "$1" "$cloud/v1$2" -H "Authorization: Bearer $owner_token" -H 'content-type: application/json' ${3:+-d "$3"}; }
 company=$(capi POST /companies '{"name":"Acme"}' | jq -r .id)

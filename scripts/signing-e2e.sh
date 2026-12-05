@@ -5,7 +5,7 @@
 #  1. an unsigned image is refused (DENIED naming the policy, audited), to
 #     writers too when they pull by tag;
 #  2. cosign sign (by digest, audited as a bypass) makes it pullable, and
-#     cosign verify passes against Gantry;
+#     cosign verify passes against Carrack;
 #  3. key rotation: trusting a second key, then retiring the first, refuses
 #     images only the old key signed until they are signed again;
 #  4. audit mode serves unsigned images and lists the violations;
@@ -15,12 +15,12 @@
 #     workflow (public-good Fulcio and Rekor, verified offline) serves
 #     chainguard/static, which a policy trusting another identity refuses.
 # Needs docker, cosign v3 (COSIGN=path), jq, network access (cgr.dev), and a
-# built gantry (cargo build -p gantry-server). Leaves ~/.docker alone;
-# KEEP_LOG=<path> keeps gantry's log.
+# built carrack (cargo build -p carrack-server). Leaves ~/.docker alone;
+# KEEP_LOG=<path> keeps carrack's log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 cosign=${COSIGN:-cosign}
 port=${PORT:-5265}
 host="localhost:$port"
@@ -28,7 +28,7 @@ base="http://$host"
 work=$(mktemp -d)
 images=()
 cleanup() {
-  [ -n "${KEEP_LOG:-}" ] && cp "$work/gantry.log" "$KEEP_LOG" 2>/dev/null
+  [ -n "${KEEP_LOG:-}" ] && cp "$work/carrack.log" "$KEEP_LOG" 2>/dev/null
   { kill "$server" && wait "$server"; } 2>/dev/null || true
   for image in "${images[@]}"; do docker rmi -f "$image" >/dev/null 2>&1 || true; done
   rm -rf "$work"
@@ -38,10 +38,10 @@ trap cleanup EXIT
 step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-token=$("$gantry" token generate)
-GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-  GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64)" \
-  GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 "$gantry" >"$work/gantry.log" 2>&1 &
+token=$("$carrack" token generate)
+CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_ENCRYPTION_KEY="$(head -c 32 /dev/urandom | base64)" \
+  CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.1/32,::1/128 "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "$base/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -127,7 +127,7 @@ verify() {
   out=$(as_reader "$cosign" verify --key "$work/$1.pub" --insecure-ignore-tlog --allow-http-registry "$2" 2>&1) ||
     { echo "$out"; return 1; }
 }
-verify old "$host/acme/apps/app:1" || fail "cosign verify failed against Gantry"
+verify old "$host/acme/apps/app:1" || fail "cosign verify failed against Carrack"
 sign_legacy old "$host/acme/apps/app:2"
 expect_pull "$host/acme/apps/app:2"
 app1=$(digest_of app 1)

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Webhooks and audit export end to end with the real clients: docker, npm, and
-# cargo publish to a gantry whose webhooks point at a receiver that checks every
-# Gantry-Signature (and fails its first request, so a delivery is retried), and
+# cargo publish to a carrack whose webhooks point at a receiver that checks every
+# Carrack-Signature (and fails its first request, so a delivery is retried), and
 # whose audit log streams to the bucket and to a Splunk-style collector. Then a
-# restart mid-stream, more publishes, and `gantry audit verify-export` over the
+# restart mid-stream, more publishes, and `carrack audit verify-export` over the
 # exported objects: every chain verifies offline from genesis to the server's
 # head, and the collector got every event once, in chain order.
-# Needs docker, node, npm, cargo, jq, and a built gantry (cargo build -p
-# gantry-server). Set GANTRY_DATABASE_URL to run on Postgres.
+# Needs docker, node, npm, cargo, jq, and a built carrack (cargo build -p
+# carrack-server). Set CARRACK_DATABASE_URL to run on Postgres.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-gantry=${GANTRY_BIN:-$root/target/debug/gantry}
+carrack=${CARRACK_BIN:-$root/target/debug/carrack}
 port=${PORT:-5211}
 hooks_port=$((port + 1))
 siem_port=$((port + 4))
@@ -26,7 +26,7 @@ server=
 helpers=()
 cleanup() {
   local status=$?
-  [ "$status" -eq 0 ] || tail -30 "$work/gantry.log" 2>/dev/null || true
+  [ "$status" -eq 0 ] || tail -30 "$work/carrack.log" 2>/dev/null || true
   { [ -n "$server" ] && kill "$server" && wait "$server"; } 2>/dev/null || true
   kill "${helpers[@]}" 2>/dev/null || true
   local_images
@@ -53,14 +53,14 @@ http.createServer((req, res) => {
     const raw = Buffer.concat(chunks);
     const name = req.url.slice(1);
     const secret = fs.readFileSync(`${dir}/${name}.secret`, "utf8").trim();
-    const header = req.headers["gantry-signature"] ?? "";
+    const header = req.headers["carrack-signature"] ?? "";
     const t = /t=(\d+)/.exec(header)?.[1];
     const expected = crypto.createHmac("sha256", secret).update(`${t}.`).update(raw).digest("hex");
     const signed = [...header.matchAll(/v1=([0-9a-f]+)/g)].some((m) => m[1] === expected);
     const fresh = Math.abs(Date.now() / 1000 - Number(t)) < 300;
     const first = ++n === 1;
-    const record = { n, hook: name, signed: signed && fresh, failed: first, event: req.headers["gantry-event"],
-      id: req.headers["gantry-event-id"], body: JSON.parse(raw) };
+    const record = { n, hook: name, signed: signed && fresh, failed: first, event: req.headers["carrack-event"],
+      id: req.headers["carrack-event-id"], body: JSON.parse(raw) };
     fs.appendFileSync(`${dir}/received.jsonl`, JSON.stringify(record) + "\n");
     res.writeHead(first ? 500 : signed && fresh ? 200 : 401);
     res.end(first ? "not yet" : "ok");
@@ -92,24 +92,24 @@ helpers+=($!)
 siem_token=$(openssl rand -hex 16)
 node "$work/siem.mjs" "$siem_port" "$work/siem.jsonl" "$siem_token" &
 helpers+=($!)
-# Both must listen before gantry sends anything (node starts slowly on CI runners).
+# Both must listen before carrack sends anything (node starts slowly on CI runners).
 for helper_port in "$hooks_port" "$siem_port"; do
   for _ in $(seq 100); do (exec 3<>"/dev/tcp/127.0.0.1/$helper_port") 2>/dev/null && break; sleep 0.1; done
 done
 
-token=$("$gantry" token generate)
+token=$("$carrack" token generate)
 key=$(openssl rand -base64 32)
 start() {
-  GANTRY_DATA_DIR="$work/data" GANTRY_LISTEN="127.0.0.1:$port" GANTRY_PUBLIC_URL="$base" \
-    GANTRY_BOOTSTRAP_TOKEN="$token" GANTRY_DEFAULT_ORG=acme GANTRY_ENCRYPTION_KEY="$key" \
-    GANTRY_OUTBOUND_ALLOW_CIDRS=127.0.0.0/8 GANTRY_WEBHOOK_FIRST_RETRY=1s \
-    GANTRY_AUDIT_EXPORT_BUCKET=true GANTRY_AUDIT_EXPORT_ROLL_EVENTS=4 GANTRY_AUDIT_EXPORT_ROLL_AFTER=2s \
-    GANTRY_AUDIT_EXPORT_URL="http://127.0.0.1:$siem_port/services/collector/event" \
-    GANTRY_AUDIT_EXPORT_FORMAT=splunk GANTRY_AUDIT_EXPORT_TOKEN="$siem_token" \
-    "$gantry" >>"$work/gantry.log" 2>&1 &
+  CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="$base" \
+    CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme CARRACK_ENCRYPTION_KEY="$key" \
+    CARRACK_OUTBOUND_ALLOW_CIDRS=127.0.0.0/8 CARRACK_WEBHOOK_FIRST_RETRY=1s \
+    CARRACK_AUDIT_EXPORT_BUCKET=true CARRACK_AUDIT_EXPORT_ROLL_EVENTS=4 CARRACK_AUDIT_EXPORT_ROLL_AFTER=2s \
+    CARRACK_AUDIT_EXPORT_URL="http://127.0.0.1:$siem_port/services/collector/event" \
+    CARRACK_AUDIT_EXPORT_FORMAT=splunk CARRACK_AUDIT_EXPORT_TOKEN="$siem_token" \
+    "$carrack" >>"$work/carrack.log" 2>&1 &
   server=$!
   for _ in $(seq 100); do curl -sf "$base/healthz" >/dev/null && return; sleep 0.2; done
-  fail "gantry did not start"
+  fail "carrack did not start"
 }
 stop() {
   kill "$server" && wait "$server" || true
@@ -166,15 +166,15 @@ export npm_config_userconfig="$work/npmrc" npm_config_cache="$work/npm-cache"
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
 npm_publish() {
   mkdir -p "$work/npm/$1"
-  printf '{"name":"gantry-hooks","version":"%s","main":"index.js","license":"MIT"}\n' "$1" >"$work/npm/$1/package.json"
+  printf '{"name":"carrack-hooks","version":"%s","main":"index.js","license":"MIT"}\n' "$1" >"$work/npm/$1/package.json"
   echo "module.exports = \"$1\";" >"$work/npm/$1/index.js"
   (cd "$work/npm/$1" && npm publish >/dev/null)
 }
 npm_publish 1.0.0
-npm dist-tag add gantry-hooks@1.0.0 stable >/dev/null
-received all 'select(.event == "version.publish" and .body.package == "gantry-hooks" and .body.version == "1.0.0")'
+npm dist-tag add carrack-hooks@1.0.0 stable >/dev/null
+received all 'select(.event == "version.publish" and .body.package == "carrack-hooks" and .body.version == "1.0.0")'
 received all 'select(.event == "tag.set" and .body.tag == "stable" and .body.data.version == "1.0.0")'
-received js 'select(.event == "version.publish" and .body.package == "gantry-hooks")'
+received js 'select(.event == "version.publish" and .body.package == "carrack-hooks")'
 
 step "cargo: publish and yank a crate"
 export CARGO_HOME="$work/cargo-home"
@@ -188,18 +188,18 @@ index = "sparse+$base/cargo/acme/crates/index/"
 EOF
 cat >"$work/crate/Cargo.toml" <<EOF
 [package]
-name = "gantry-hooks"
+name = "carrack-hooks"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Gantry webhooks e2e crate"
+description = "Carrack webhooks e2e crate"
 EOF
 echo 'pub fn hi() {}' >"$work/crate/src/lib.rs"
 echo "$writer" | cargo login --registry acme 2>/dev/null
 (cd "$work/crate" && cargo publish -q --registry acme --allow-dirty)
 (cd "$work/crate" && cargo yank -q --registry acme --version 0.1.0)
 received all 'select(.event == "version.publish" and .body.registry == "crates" and .body.version == "0.1.0")'
-received all 'select(.event == "version.yank" and .body.package == "gantry-hooks")'
+received all 'select(.event == "version.yank" and .body.package == "carrack-hooks")'
 received all 'select(.event == "token.create")'
 
 step "every delivery was signed, the first was retried, and the filter held"
@@ -231,12 +231,12 @@ api POST "/orgs/acme/webhooks/$js_id/ping" | jq -e '.success' >/dev/null || fail
 mv "$work/hooks/js.secret.new" "$work/hooks/js.secret"
 api POST "/orgs/acme/webhooks/$js_id/ping" | jq -e '.success' >/dev/null || fail "ping signed with the new secret"
 
-step "restart gantry mid-export, then publish more"
+step "restart carrack mid-export, then publish more"
 sleep 3
 stop
 start
 npm_publish 1.0.1
-npm dist-tag rm gantry-hooks stable >/dev/null
+npm dist-tag rm carrack-hooks stable >/dev/null
 docker build -q -t "$host/acme/c/app:2" "$work/image" >/dev/null
 docker push -q "$host/acme/c/app:2"
 received all 'select(.event == "tag.delete" and .body.tag == "stable")'
@@ -247,7 +247,7 @@ acme_id=$(api GET /orgs | jq -r '.[] | select(.slug == "acme") | .id')
 acme_head=$(head_of /orgs/acme/audit)
 instance_head=$(head_of /audit)
 for _ in $(seq 100); do
-  if "$gantry" audit verify-export --json "$objects" >"$work/verify.json" 2>/dev/null &&
+  if "$carrack" audit verify-export --json "$objects" >"$work/verify.json" 2>/dev/null &&
     jq -e --arg a "$acme_id" --arg ah "$acme_head" --arg ih "$instance_head" \
       'any(.[]; .chain == $a and .head == $ah) and any(.[]; .chain == "instance" and .head == $ih)' \
       "$work/verify.json" >/dev/null; then
@@ -255,7 +255,7 @@ for _ in $(seq 100); do
   fi
   sleep 0.3
 done
-"$gantry" audit verify-export "$objects"
+"$carrack" audit verify-export "$objects"
 jq -e --arg a "$acme_id" --arg ah "$acme_head" 'any(.[]; .chain == $a and .head == $ah)' "$work/verify.json" >/dev/null ||
   fail "the bucket export did not reach acme's head"
 find "$objects/audit" -name '*.jsonl' | sed "s|$objects/||" | sort | head -8
@@ -265,7 +265,7 @@ cp -R "$objects/audit" "$work/tampered"
 victim=$(find "$work/tampered/$acme_id" -name '*.jsonl' | sort | sed -n 2p)
 sed -i.bak '1s/"version.publish"/"version.delete"/; 1s/"tag.set"/"tag.delete"/; 1s/"token.create"/"token.revoke"/' "$victim"
 rm -f "$victim.bak"
-if "$gantry" audit verify-export "$work/tampered" 2>"$work/tampered.err"; then fail "a tampered export verified"; fi
+if "$carrack" audit verify-export "$work/tampered" 2>"$work/tampered.err"; then fail "a tampered export verified"; fi
 grep -q "FAILED" "$work/tampered.err" || fail "no failure reported for the tampered export"
 
 step "the collector got every event once, in chain order"
