@@ -43,6 +43,8 @@ function Tokens() {
   const tokens = useQuery(queries.tokens(scope))
   const members = useQuery({ ...queries.members(scope), retry: false })
   const [showInactive, setShowInactive] = useState(false)
+  const me = useQuery({ queryKey: ['me', scope.credential.token], queryFn: () => scope.client.me(), enabled: scope.credential.kind === 'user', staleTime: 60_000 })
+  const myId = me.data && 'user' in me.data ? me.data.user?.id : undefined
   const emails = new Map((members.data ?? []).map((m) => [m.user.id, m.user.email]))
   const active = tokens.data?.filter((t) => status(t).label === 'Active') ?? []
   const list = showInactive ? (tokens.data ?? []) : active
@@ -90,6 +92,7 @@ function Tokens() {
                         <span className="flex items-center gap-1.5 font-medium">
                           {token.name}
                           {token.kind === 'exchange' && <Badge variant="outline">Trusted publishing</Badge>}
+                          {token.needs_sso_authorization && !token.revoked_at && <Badge variant="warning">Needs SSO authorization</Badge>}
                         </span>
                         {token.description && <span className="max-w-64 truncate text-xs text-muted-foreground">{token.description}</span>}
                         {token.user_id && <span className="text-xs text-muted-foreground">Bound to {emails.get(token.user_id) ?? 'a user'}</span>}
@@ -104,7 +107,14 @@ function Tokens() {
                     <TableCell>
                       <Badge variant={s.variant}>{s.label}</Badge>
                     </TableCell>
-                    <TableCell className="text-right">{!token.revoked_at && <RevokeToken token={token} />}</TableCell>
+                    <TableCell className="text-right">
+                      {!token.revoked_at && (
+                        <div className="flex items-center justify-end gap-1">
+                          {token.needs_sso_authorization && myId !== undefined && token.user_id === myId && <AuthorizeToken token={token} />}
+                          <RevokeToken token={token} />
+                        </div>
+                      )}
+                    </TableCell>
                   </TableRow>
                 )
               })}
@@ -305,6 +315,26 @@ function CreateToken() {
         </DialogContent>
       )}
     </Dialog>
+  )
+}
+
+/** Re-authorizes the caller's own token through the SSO session they are signed in with. */
+function AuthorizeToken({ token }: { token: Token }) {
+  const scope = useOrg()
+  const queryClient = useQueryClient()
+  const mutation = useMutation({
+    mutationFn: () => scope.client.authorizeTokenSso(scope.org.slug, token.id),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: queries.tokens(scope).queryKey })
+      toast.success(`Authorized ${token.name} for single sign-on`)
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : 'Could not authorize the token'),
+  })
+  return (
+    <Button size="sm" variant="outline" disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+      {mutation.isPending && <Spinner />}
+      Authorize
+    </Button>
   )
 }
 

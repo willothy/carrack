@@ -131,6 +131,8 @@ export type Token = {
   kind?: 'api' | 'exchange'
   /** Set on tokens bound to a user; they never exceed that user's access. */
   user_id?: string | null
+  /** A user-bound token that the org's SSO enforcement refuses (or would) until its owner authorizes it through SSO. */
+  needs_sso_authorization?: boolean
 }
 
 export type NewToken = {
@@ -420,6 +422,7 @@ export function createClient(apiUrl: string, options: Options = {}) {
     tokens: (o: string) => call<Token[]>('GET', `${org(o)}/tokens`),
     createToken: (o: string, body: NewToken) => call<{ token: Token; secret: string }>('POST', `${org(o)}/tokens`, body),
     revokeToken: (o: string, id: string) => call<void>('DELETE', `${org(o)}/tokens/${seg(id)}`),
+    authorizeTokenSso: (o: string, id: string) => call<Token>('POST', `${org(o)}/tokens/${seg(id)}/sso`),
 
     audit: (o: string, query: AuditFilters & { before?: number; limit: number }) => {
       const params = new URLSearchParams()
