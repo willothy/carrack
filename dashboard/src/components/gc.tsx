@@ -9,6 +9,8 @@ export const ruleNames: Record<RetentionRule, string> = {
   keep_latest: 'Outside the newest',
   max_age: 'Too old',
   untagged_max_age: 'Untagged too long',
+  snapshot_keep_latest: 'Outside the newest snapshot builds',
+  snapshot_max_age: 'Snapshot build too old',
   dependent: 'Only a deleted version needs it',
 }
 

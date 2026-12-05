@@ -11,7 +11,7 @@ export type Grant = { registries: string; packages: string; actions: Action[] }
 
 export type Org = { id: string; slug: string; name: string; created_at: string }
 
-export type RegistryFormat = 'oci' | 'npm' | 'cargo'
+export type RegistryFormat = 'oci' | 'npm' | 'cargo' | 'maven'
 export type Visibility = 'private' | 'public'
 export type Registry = {
   id: string
@@ -36,11 +36,11 @@ export type PackagePage = { packages: PackageSummary[]; next: string | null }
 export type Version = {
   id: string
   package_id: string
-  /** Semver for npm and cargo, the manifest digest for OCI. */
+  /** Semver for npm and cargo, the manifest digest for OCI, a release or snapshot build for Maven. */
   version: string
   digest: string | null
   size: number
-  /** Format-specific: an npm version manifest, a cargo index line, an OCI manifest's media type and annotations. */
+  /** Format-specific: an npm version manifest, a cargo index line, an OCI manifest's media type and annotations, Maven's `files`. */
   metadata: Record<string, unknown> | null
   yanked: boolean
   created_at: string
@@ -114,8 +114,11 @@ export type RetentionPolicy = {
   keep_latest?: number
   max_age?: string
   untagged_max_age?: string
+  /** Maven only: the newest builds of each snapshot to keep. */
+  snapshot_keep_latest?: number
+  snapshot_max_age?: string
 }
-export type RetentionRule = 'keep_latest' | 'max_age' | 'untagged_max_age' | 'dependent'
+export type RetentionRule = 'keep_latest' | 'max_age' | 'untagged_max_age' | 'snapshot_keep_latest' | 'snapshot_max_age' | 'dependent'
 export type RetentionPreview = {
   versions: { package: string; version: string; rule: RetentionRule; created_at: string; size: number }[]
   total: number

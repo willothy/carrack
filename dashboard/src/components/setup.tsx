@@ -11,6 +11,7 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
   const url = new URL(registryUrl)
   const path = `${org.slug}/${registry.slug}`
   const cargoName = `${org.slug}-${registry.slug}`
+  const mavenUrl = `${url.origin}/maven/${path}`
   const steps: { title: string; text?: string; label?: string; code: string }[] = {
     oci: [
       { title: 'Sign in', text: 'Use any username; the password is a Carrack token.', code: `docker login ${url.host} -u ci` },
@@ -48,6 +49,26 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
         code: `cargo login --registry ${cargoName}\ncargo publish --registry ${cargoName}`,
       },
       { title: 'Depend on a crate', label: 'Cargo.toml', code: `[dependencies]\nmy-crate = { version = "0.1", registry = "${cargoName}" }` },
+    ],
+    maven: [
+      {
+        title: 'Add your token to Maven',
+        text: 'Any username works; the password is a Carrack token. CARRACK_TOKEN holds it.',
+        label: '~/.m2/settings.xml',
+        code: `<settings>\n  <servers>\n    <server>\n      <id>${cargoName}</id>\n      <username>ci</username>\n      <password>\${env.CARRACK_TOKEN}</password>\n    </server>\n  </servers>\n</settings>`,
+      },
+      {
+        title: 'Deploy with mvn',
+        text: 'Releases are immutable; snapshots get timestamped builds.',
+        label: 'pom.xml',
+        code: `<distributionManagement>\n  <repository>\n    <id>${cargoName}</id>\n    <url>${mavenUrl}</url>\n  </repository>\n  <snapshotRepository>\n    <id>${cargoName}</id>\n    <url>${mavenUrl}</url>\n  </snapshotRepository>\n</distributionManagement>\n<repositories>\n  <repository>\n    <id>${cargoName}</id>\n    <url>${mavenUrl}</url>\n  </repository>\n</repositories>`,
+      },
+      {
+        title: 'Or publish with Gradle',
+        text: 'With the maven-publish plugin; the same repository block resolves dependencies.',
+        label: 'build.gradle.kts',
+        code: `repositories {\n  maven {\n    url = uri("${mavenUrl}")\n    credentials {\n      username = "ci"\n      password = System.getenv("CARRACK_TOKEN")\n    }\n  }\n}\npublishing {\n  repositories {\n    maven {\n      name = "carrack"\n      url = uri("${mavenUrl}")\n      credentials {\n        username = "ci"\n        password = System.getenv("CARRACK_TOKEN")\n      }\n    }\n  }\n}`,
+      },
     ],
   }[registry.format]
 

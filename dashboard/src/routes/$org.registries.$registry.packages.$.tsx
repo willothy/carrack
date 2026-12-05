@@ -85,9 +85,10 @@ function PackagePage() {
   )
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, or cargo's newest unyanked version. */
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, or Maven's newest release (else its newest snapshot). */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
+  if (registry.format === 'maven') return versions.find((v) => !isSnapshot(v.version))?.version ?? tags[0]?.name
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
 }
@@ -97,11 +98,13 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
   const { registryUrl } = useTarget()
   const host = new URL(registryUrl).host
   const current = defaultVersion(registry, versions, tags)
-  const currentVersion = registry.format === 'oci' ? versionOfTag(versions, tags, current) : versions.find((v) => v.version === current)
+  const currentVersion = registry.format === 'oci' || current?.endsWith('-SNAPSHOT') ? versionOfTag(versions, tags, current) : versions.find((v) => v.version === current)
+  const [group, artifact] = name.split(':')
   const install = {
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    maven: `<dependency>\n  <groupId>${group}</groupId>\n  <artifactId>${artifact}</artifactId>\n  <version>${current ?? ''}</version>\n</dependency>\n\n// Gradle\nimplementation("${name}:${current ?? '+'}")`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
@@ -121,7 +124,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         ))}
       </Card>
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{registry.format === 'cargo' ? 'Add to Cargo.toml' : registry.format === 'npm' ? 'Install' : 'Pull'}</span>
+        <span className="text-xs font-medium text-muted-foreground">{{ oci: 'Pull', npm: 'Install', cargo: 'Add to Cargo.toml', maven: 'Add to pom.xml or build.gradle.kts' }[registry.format]}</span>
         <CodeBlock code={install} />
       </div>
     </div>
@@ -157,7 +160,7 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
   const oci = registry.format === 'oci'
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-sm font-semibold">{oci ? 'Tags' : 'Dist-tags'}</h2>
+      <h2 className="text-sm font-semibold">{oci ? 'Tags' : registry.format === 'maven' ? 'Snapshots' : 'Dist-tags'}</h2>
       {tags.length === 0 ? (
         <p className="rounded-lg border border-dashed border-input px-4 py-6 text-center text-sm text-muted-foreground">No tags point at this package.</p>
       ) : (
@@ -198,19 +201,20 @@ function Tags({ registry, versions, tags }: { registry: Registry; versions: Vers
 function Versions({ registry, versions, tags }: { registry: Registry; versions: Version[]; tags: Tag[] }) {
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
+  const expandable = oci || registry.format === 'maven'
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-sm font-semibold">{oci ? 'Manifests' : 'Versions'}</h2>
       <Table>
         <TableHeader>
           <TableRow>
-            {oci && (
+            {expandable && (
               <TableHead className="w-8">
                 <span className="sr-only">Contents</span>
               </TableHead>
             )}
             <TableHead>{oci ? 'Digest' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : 'Checksum'}</TableHead>
+            <TableHead>{oci ? 'Media type' : { npm: 'Tarball digest', cargo: 'Checksum', maven: 'Files' }[registry.format as 'npm' | 'cargo' | 'maven']}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -220,7 +224,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
             return (
-              <VersionRow key={v.id} registry={registry} version={v} columns={6}>
+              <VersionRow key={v.id} registry={registry} version={v} columns={expandable ? 6 : 5}>
                 <TableCell>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {oci ? <Digest digest={v.version} /> : <Mono className="font-medium">{v.version}</Mono>}
@@ -231,7 +235,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                     ))}
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
+                <TableCell className="text-muted-foreground">{oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : registry.format === 'maven' ? Object.keys(mavenFiles(v)).length : v.digest ? <Digest digest={v.digest} /> : '—'}</TableCell>
                 <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
                   {formatBytes(v.total_size ?? v.size)}
                 </TableCell>
@@ -261,17 +265,18 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
   )
 }
 
-/** A version's row; OCI rows expand to the manifest's layers or platforms. */
+/** A version's row; OCI rows expand to the manifest's layers or platforms, Maven rows to their files. */
 function VersionRow({ registry, version, columns, children }: { registry: Registry; version: Version; columns: number; children: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   const id = useId()
   const name = Route.useParams()._splat ?? ''
-  if (registry.format !== 'oci') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
+  if (registry.format !== 'oci' && registry.format !== 'maven') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
+  const label = registry.format === 'oci' ? `Contents of ${shortDigest(version.version)}` : `Files of ${version.version}`
   return (
     <Fragment>
       <TableRow className={cn(open && 'bg-muted/40')}>
         <TableCell className="pr-0">
-          <Button variant="ghost" size="icon-xs" aria-expanded={open} aria-controls={id} aria-label={`Contents of ${shortDigest(version.version)}`} onClick={() => setOpen(!open)} className="text-muted-foreground">
+          <Button variant="ghost" size="icon-xs" aria-expanded={open} aria-controls={id} aria-label={label} onClick={() => setOpen(!open)} className="text-muted-foreground">
             <ChevronRightIcon className={cn('transition-transform duration-150 ease-(--ease-out)', open && 'rotate-90')} />
           </Button>
         </TableCell>
@@ -280,7 +285,7 @@ function VersionRow({ registry, version, columns, children }: { registry: Regist
       {open && (
         <TableRow id={id} className="bg-muted/40 hover:bg-muted/40">
           <TableCell colSpan={columns} className="px-4 py-3 whitespace-normal">
-            <ManifestContents registry={registry.slug} name={name} digest={version.version} />
+            {registry.format === 'oci' ? <ManifestContents registry={registry.slug} name={name} digest={version.version} /> : <MavenFiles version={version} />}
           </TableCell>
         </TableRow>
       )}
@@ -301,4 +306,49 @@ function mediaType(version: Version): string {
   const type = version.metadata?.mediaType
   if (typeof type !== 'string') return '—'
   return type.replace('application/vnd.', '').replace('.distribution.manifest', '').replace('oci.image.', 'oci ')
+}
+
+type MavenFile = { size: number; sha256: string; sha1: string; updated_at: string }
+
+function mavenFiles(version: Version): Record<string, MavenFile> {
+  return (version.metadata?.files ?? {}) as Record<string, MavenFile>
+}
+
+/** A Maven snapshot: `1.0-SNAPSHOT`, or one of its timestamped builds. */
+function isSnapshot(version: string): boolean {
+  return version.endsWith('-SNAPSHOT') || /-\d{8}\.\d{6}-\d+$/.test(version)
+}
+
+/** A Maven version's files, with the checksums clients verify them against. */
+function MavenFiles({ version }: { version: Version }) {
+  const files = Object.entries(mavenFiles(version))
+  if (files.length === 0) return <p className="text-sm text-muted-foreground">No files.</p>
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>File</TableHead>
+          <TableHead>SHA-256</TableHead>
+          <TableHead>Size</TableHead>
+          <TableHead className="text-right">Uploaded</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {files.map(([file, info]) => (
+          <TableRow key={file}>
+            <TableCell>
+              <Mono>{file}</Mono>
+            </TableCell>
+            <TableCell className="text-muted-foreground">
+              <Digest digest={`sha256:${info.sha256}`} />
+            </TableCell>
+            <TableCell className="text-muted-foreground tabular-nums">{formatBytes(info.size)}</TableCell>
+            <TableCell className="text-right text-muted-foreground">
+              <RelativeTime iso={info.updated_at} />
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
 }

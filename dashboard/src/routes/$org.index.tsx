@@ -139,7 +139,7 @@ function CreateRegistry() {
           </Field>
           <Field>
             <FieldLabel>Format</FieldLabel>
-            <Choice label="Format" value={format} onChange={setFormat} options={(['oci', 'npm', 'cargo'] as const).map((f) => ({ value: f, label: formatNames[f] }))} />
+            <Choice label="Format" value={format} onChange={setFormat} options={(['oci', 'npm', 'cargo', 'maven'] as const).map((f) => ({ value: f, label: formatNames[f] }))} />
           </Field>
           <Field>
             <FieldLabel>Visibility</FieldLabel>
