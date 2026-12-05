@@ -6,7 +6,8 @@
 # read-only token cannot upload, a filename cannot be uploaded twice (uv publish
 # --check-url skips it); a yanked release is skipped unless pinned; a deleted
 # release is gone and its filenames cannot be reused; and pip and uv install
-# through a pull-through cache of pypi.org.
+# through a pull-through cache of pypi.org. With CARRACK_STORAGE_REDIRECTS=on (and
+# CARRACK_STORAGE_URL and AWS_* for a bucket that presigns), files redirect to it.
 # Needs uv, jq, network access (PyPI, for build backends, twine, poetry, and the
 # cache), and a built carrack (cargo build -p carrack-server).
 set -euo pipefail
@@ -174,6 +175,15 @@ grep -A1 'name = "carrack-e2e-base"' "$work/poetry-consumer/poetry.lock" | grep 
   fail "poetry did not lock base 0.1.0"
 grep -q 'name = "carrack-e2e-extra"' "$work/poetry-consumer/poetry.lock" || fail "poetry did not lock the extra"
 "$work/poetry-consumer/.venv/bin/python" -c 'import carrack_e2e_app, carrack_e2e_extra'
+
+if [ "${CARRACK_STORAGE_REDIRECTS:-off}" = on ]; then
+  step "with CARRACK_STORAGE_REDIRECTS=on, files redirect to the bucket (which pip, uv, and poetry followed above)"
+  redirect=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -u "__token__:$reader" "$wheel_url")
+  echo "$redirect" | cut -c1-120
+  case "$redirect" in "307 ${AWS_ENDPOINT:-http}"*) ;; *) fail "the wheel download did not redirect to the bucket" ;; esac
+  metadata=$(curl -s -o /dev/null -w '%{http_code}' -u "__token__:$reader" "$wheel_url.metadata")
+  [ "$metadata" = 200 ] || fail "the METADATA file returned $metadata instead of being served by carrack"
+fi
 
 step "anonymous and wrong credentials are refused"
 status=$(curl -s -o /dev/null -w '%{http_code}' "$base/pypi/acme/py/simple/carrack-e2e-base/")
