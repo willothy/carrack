@@ -28,3 +28,5 @@ OCI_REGISTRY="localhost:$port" OCI_TLS=disabled OCI_VERSION=1.1 \
   OCI_USERNAME=conformance OCI_PASSWORD="$token" OCI_API_BLOBS_UPLOAD_CANCEL=true \
   OCI_RESULTS_DIR="$work/results" OCI_LOG=warn \
   ./conformance.test
+
+# throwaway filter test
