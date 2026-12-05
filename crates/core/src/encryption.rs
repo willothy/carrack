@@ -44,6 +44,11 @@ pub enum SealedKind {
     CloudClientSecret,
     /// The Gantry Cloud private key; `id` is `cloud_link`.
     CloudPrivateKey,
+    /// A webhook's signing secret; `id` is the webhook.
+    WebhookSecret,
+    /// The signing secret a rotation replaced, while it still signs; `id`
+    /// is the webhook.
+    WebhookPreviousSecret,
 }
 
 /// A value stored sealed with the keyring.
@@ -61,7 +66,10 @@ impl SealedSecret {
     /// The associated data it is sealed with.
     pub fn context(&self) -> &str {
         match self.kind {
-            SealedKind::SsoClientSecret | SealedKind::UpstreamPassword => &self.id,
+            SealedKind::SsoClientSecret
+            | SealedKind::UpstreamPassword
+            | SealedKind::WebhookSecret
+            | SealedKind::WebhookPreviousSecret => &self.id,
             SealedKind::CloudClientSecret => CLOUD_SECRET_CONTEXT,
             SealedKind::CloudPrivateKey => CLOUD_KEY_CONTEXT,
         }

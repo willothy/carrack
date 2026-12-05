@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
     Digest, Result,
-    audit::{AuditEvent, AuditQuery, AuditRecord},
+    audit::{AuditEvent, AuditExportCursor, AuditQuery, AuditRecord},
     auth::{SessionKey, Token},
     encryption::SealedSecret,
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
@@ -22,6 +22,7 @@ use crate::{
     },
     search::PackageCursor,
     upstream::UpstreamEntry,
+    webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
 };
 
 #[async_trait]
@@ -326,4 +327,56 @@ pub trait MetaStore: Send + Sync + 'static {
     /// and `key` is added, recording `audit`.
     async fn add_session_key(&self, key: &SessionKey, previous_until: DateTime<Utc>, audit: &AuditRecord)
     -> Result<()>;
+
+    // Webhooks (see `crate::webhook`). Appending an audit event whose action
+    // is a webhook event type also enqueues, in the same transaction, one
+    // pending delivery per enabled webhook of its org that wants it, with
+    // `retry_from` and `next_attempt_at` now. A webhook gets at most one
+    // delivery per event.
+
+    async fn create_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<()>;
+    async fn webhook(&self, org_id: &str, id: &str) -> Result<Option<Webhook>>;
+    /// The org's webhooks, oldest first.
+    async fn list_webhooks(&self, org_id: &str) -> Result<Vec<Webhook>>;
+    /// Replaces a webhook's URL, description, events, filter, enabled flag,
+    /// disabled reason, and secrets, recording `audit`. Enabling a disabled
+    /// webhook clears its failure streak. Returns false for a missing one.
+    async fn update_webhook(&self, webhook: &Webhook, audit: &AuditRecord) -> Result<bool>;
+    /// Deletes a webhook with its deliveries and their attempts.
+    async fn delete_webhook(&self, id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// Adds a delivery that no audit event caused (a test ping). Not audited.
+    async fn enqueue_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<()>;
+    async fn webhook_delivery(&self, id: &str) -> Result<Option<WebhookDelivery>>;
+    /// Claims up to `limit` pending deliveries that are due at `now`, whose
+    /// webhook is enabled and that no unexpired claim holds, for `claim`
+    /// until `now + lease`, oldest due first. Replicas sharing a database
+    /// never claim the same delivery while a claim lasts.
+    async fn claim_webhook_deliveries(
+        &self,
+        claim: &str,
+        now: DateTime<Utc>,
+        lease: TimeDelta,
+        limit: usize,
+    ) -> Result<Vec<WebhookDelivery>>;
+    /// In one transaction, if `outcome.claim` still holds the delivery:
+    /// records the attempt (keeping the newest `keep_attempts` of the
+    /// webhook), makes the delivery succeeded, failed, or pending until
+    /// `retry_at`, releases the claim, and moves the webhook's failure
+    /// streak. A failed attempt that brings the streak to
+    /// `disable_after_failures` attempts over at least `disable_after`
+    /// disables an enabled webhook (reason `failing`), recording
+    /// `disable_audit`.
+    async fn record_webhook_attempt(&self, outcome: &AttemptOutcome) -> Result<AttemptRecorded>;
+    /// The webhook's newest attempts, newest first.
+    async fn webhook_attempts(&self, webhook_id: &str, limit: usize) -> Result<Vec<WebhookAttempt>>;
+    /// Makes a delivery pending again now, with a new retry window, recording
+    /// `audit`. Returns false for a missing one.
+    async fn redeliver_webhook(&self, delivery_id: &str, audit: &AuditRecord) -> Result<bool>;
+
+    /// Where the audit export `sink` has got to in each chain, by chain.
+    async fn audit_export_cursors(&self, sink: &str) -> Result<Vec<AuditExportCursor>>;
+    /// Moves a sink's cursor in a chain to `to` if it is still at sequence
+    /// `from` (`None`: no cursor yet); returns whether it moved. Not
+    /// audited: it records the export's progress, not a change.
+    async fn advance_audit_export_cursor(&self, from: Option<i64>, to: &AuditExportCursor) -> Result<bool>;
 }
