@@ -37,6 +37,10 @@ use crate::{
     rockspec::Rockspec,
 };
 
+/// The largest upstream manifest Carrack takes: luarocks.org's full manifest is
+/// about 5 MB unzipped.
+const MAX_MANIFEST: u64 = 64 * 1024 * 1024;
+
 fn upstream_url(registry: &Registry, file: &str) -> Result<String, Error> {
     let upstream = registry.upstream.as_ref().ok_or_else(|| Error::internal("not a pull-through cache"))?;
     Ok(format!("{}/{file}", upstream.url.trim_end_matches('/')))
@@ -55,7 +59,7 @@ fn request(carrack: &Arc<Carrack>, registry: &Registry, url: &str) -> Result<req
 async fn document(carrack: &Arc<Carrack>, registry: &Registry, file: &str) -> Result<Option<Document>, Error> {
     let url = upstream_url(registry, file)?;
     let built = request(carrack, registry, &url);
-    upstream::document(carrack, registry, &format!("file/{file}"), move |_| built).await
+    upstream::document_within(carrack, registry, &format!("file/{file}"), MAX_MANIFEST, move |_| built).await
 }
 
 /// The response body, failing as soon as it passes `limit` bytes, whatever
