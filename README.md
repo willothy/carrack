@@ -213,8 +213,9 @@ curl https://registry.example.com/api/v1/orgs/acme/scim -H "Authorization: Beare
 
 - The base URL is `https://registry.example.com/scim/v2/acme`, or on a cloud-mode server Gantry Cloud's
   `https://cloud.gantry.dev/scim/v2/<server client id>/acme`, which relays to the server.
-- Someone the IdP provisions before their first sign-in is a pending member; signing in through the org's SSO (or
-  Gantry Cloud) with that verified email claims the account.
+- Someone the IdP provisions before their first sign-in is a pending member of your org alone; signing in through
+  the org's SSO (or Gantry Cloud) with that verified email claims it. If several orgs provision the same person,
+  each keeps its own role, teams, and suspension on the one account.
 - Teams created by SCIM have no access until you give them grants (`PATCH /api/v1/orgs/acme/teams/<slug>`).
 
 Suspending works from the API (and the dashboard's member list) too:

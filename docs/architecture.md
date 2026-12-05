@@ -489,12 +489,22 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   read-only. Members added another way appear too, with their email as `userName`. DELETE removes the member.
 - **Creating a user** adds an existing person when their email is already known through an issuer the org trusts
   (`scim::trusted_issuers`: the org's own SSO issuer, or Gantry Cloud in cloud mode). Otherwise it provisions a
-  *pending* user with no identity, shown as Pending in the dashboard; their profile follows SCIM until they sign in.
-  The first sign-in with that verified email through the org's own connection (or, in cloud mode, through Gantry
-  Cloud, which is trusted to assert email for every org, as for invitations) attaches the identity to the pending
-  user (`user.link`) instead of creating another (`provision::claim_pending`, the one place SSO enforcement must
-  gate). An identity from another org's IdP never claims a pending user or is linked by email, since that org's
-  administrators control what email it asserts.
+  *pending* user with no identity, shown as Pending in the dashboard. A pending user belongs to the org that
+  provisioned it and to no other: another org's SCIM provisioning the same email gets its own pending user, an
+  administrator cannot add another org's pending user to their org (409 until the person signs in), and only the
+  owning org's SCIM changes its email and name (which follow SCIM until the person signs in). So no org can change
+  an email another org's pending membership waits on.
+- **Claiming.** A sign-in with a verified email claims the pending users it may (`provision::pending`, the one
+  place SSO enforcement must gate): through an org's own connection only that org's, since its IdP asserts email
+  for that org alone; through Gantry Cloud (trusted to assert email for every org, as for invitations) every
+  org's. A first sign-in becomes the oldest of them (`user.link`, in that org's chain), so that member keeps their
+  user id; every other is merged into the person (`MetaStore::merge_pending_user`, one transaction, `user.claim`
+  in the provisioning org's chain): each membership moves with its role, suspension, team memberships, and SCIM
+  record, and where the person is already a member they keep their role and take the suspension. Later sign-ins
+  claim pending users provisioned since. Each SCIM record has its own `id`, the resource id the org's client was
+  given (the pending user's id), which survives the merge, so every client keeps addressing the member, and group
+  members, by the id it knows. An identity from another org's IdP never claims a pending user or is linked by
+  email, since that org's administrators control what email it asserts.
 - **Groups.** POST creates a team with no grants (an administrator grants it access), its slug made from
   `displayName` (unique in the org, ignoring case: a clash is a 409). Members are added with the `scim` team
   source, which sign-ins never remove; replacing a group's members (PUT with members, PATCH `replace`) makes the
@@ -520,7 +530,7 @@ sorting, ETags, and `/Me` are not supported (`/Bulk` is a 404).
   servers through the outbound policy) and the answer back, so the server checks the token and applies the change
   before the IdP hears back; resource locations name the cloud URL. The cloud keeps no SCIM state and creates no
   accounts: a provisioned person gets a cloud account at their own first sign-in, under the cloud's normal sign-up
-  rules, which then claims the pending server user.
+  rules, which then claims every org's pending server user for their email.
 
 ### Trusted publishing
 
