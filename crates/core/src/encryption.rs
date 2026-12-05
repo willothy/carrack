@@ -20,6 +20,8 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 
 const LEGACY_VERSION: u8 = 1;
 const VERSION: u8 = 2;
@@ -80,6 +82,8 @@ impl SealedSecret {
 pub struct Keyring {
     active: String,
     keys: Vec<(String, Aes256Gcm)>,
+    /// A MAC key derived from each key, for `EncryptionKey::digests`.
+    macs: Vec<[u8; 32]>,
 }
 
 impl Keyring {
@@ -87,6 +91,7 @@ impl Keyring {
     /// letters, digits, and `-_.:`, each used once.
     pub fn new(active: &str, keys: Vec<(String, [u8; 32])>) -> Result<Self> {
         let mut ring = Vec::with_capacity(keys.len());
+        let mut macs = Vec::with_capacity(keys.len());
         for (id, key) in keys {
             if id.is_empty()
                 || id.len() > 64
@@ -97,12 +102,18 @@ impl Keyring {
             if ring.iter().any(|(other, _)| other == &id) {
                 return Err(Error::invalid(format!("the keyring has key {id} twice")));
             }
+            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("any key length");
+            mac.update(b"gantry keyed digest");
+            macs.push(mac.finalize().into_bytes().into());
             ring.push((id, Aes256Gcm::new(&key.into())));
         }
         if !ring.iter().any(|(id, _)| id == active) {
             return Err(Error::invalid(format!("the active key {active} is not in the keyring")));
         }
-        Ok(Self { active: active.to_owned(), keys: ring })
+        if let Some(at) = ring.iter().position(|(id, _)| id == active) {
+            macs.swap(0, at);
+        }
+        Ok(Self { active: active.to_owned(), keys: ring, macs })
     }
 
     /// Parses `id=base64,id=base64`, as in `GANTRY_ENCRYPTION_KEYS`.
@@ -202,6 +213,24 @@ impl EncryptionKey {
         }
     }
 
+    /// HMAC-SHA256 digests of `data` for `context`, hex, under a key derived
+    /// from each key in the keyring, the active key's first: store the first,
+    /// look up by any, so stored digests keep matching after a rotation as
+    /// long as the old key stays in the keyring.
+    pub fn digests(&self, context: &str, data: &[u8]) -> Vec<String> {
+        self.keyring()
+            .macs
+            .iter()
+            .map(|key| {
+                let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length");
+                mac.update(context.as_bytes());
+                mac.update(&[0]);
+                mac.update(data);
+                hex::encode(mac.finalize().into_bytes())
+            })
+            .collect()
+    }
+
     /// Whether `stored` was sealed with the active key (and needs no
     /// re-encryption when rotating).
     pub fn is_active(&self, stored: &[u8]) -> bool {
@@ -235,6 +264,22 @@ mod tests {
         let other: EncryptionKey = B64.encode([8u8; 32]).parse().unwrap();
         assert!(other.decrypt("org-a", &sealed).is_err());
         assert!(B64.encode([1u8; 16]).parse::<EncryptionKey>().is_err());
+    }
+
+    #[test]
+    fn digests_are_keyed_per_context_and_survive_rotation() {
+        let old = EncryptionKey::new(Keyring::new("old", vec![("old".into(), [1; 32])]).unwrap());
+        let stored = old.digests("recovery-code:u1", b"abcde-fghij")[0].clone();
+        assert_eq!(old.digests("recovery-code:u1", b"abcde-fghij"), std::slice::from_ref(&stored));
+        assert_ne!(old.digests("recovery-code:u2", b"abcde-fghij")[0], stored, "bound to the context");
+        let other = EncryptionKey::new(Keyring::new("x", vec![("x".into(), [9; 32])]).unwrap());
+        assert_ne!(other.digests("recovery-code:u1", b"abcde-fghij")[0], stored, "keyed");
+
+        let rotated =
+            EncryptionKey::new(Keyring::new("new", vec![("old".into(), [1; 32]), ("new".into(), [2; 32])]).unwrap());
+        let digests = rotated.digests("recovery-code:u1", b"abcde-fghij");
+        assert_ne!(digests[0], stored, "the active key's digest comes first");
+        assert!(digests.contains(&stored), "and the old key's still matches");
     }
 
     /// A value sealed the way Gantry did before keyrings.
