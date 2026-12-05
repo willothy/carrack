@@ -5,7 +5,7 @@ A package and container registry in a box: one container, backed by object stora
 
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm and cargo registries work
 with the real npm and cargo CLIs. People sign in with OIDC SSO, get permissions from org roles and teams (synced
-from IdP groups), and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
+from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
 registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, or crates.io, and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Gantry
@@ -238,6 +238,40 @@ it, existing accounts keep signing in, and sign-in links go only to listed addre
 answers `/healthz` (liveness) and `/readyz` (its database answers). The hosted platform Gantry runs is described in
 [docs/operations/cloud-production.md](docs/operations/cloud-production.md).
 
+### Provisioning (SCIM) and suspending people
+
+Point Okta, Entra ID, or any SCIM 2.0 client at the org's endpoint with its bearer token. Users become members and
+groups become teams; deactivating someone in the IdP suspends them in the org at once.
+
+```sh
+# Org administrators: create (or rotate) the token, shown once, and read the base URL to give the IdP.
+curl -X POST https://registry.example.com/api/v1/orgs/acme/scim/token -H "Authorization: Bearer $ADMIN"
+curl https://registry.example.com/api/v1/orgs/acme/scim -H "Authorization: Bearer $ADMIN"   # endpoint_url, last activity
+```
+
+- The base URL is `https://registry.example.com/scim/v2/acme`, or on a cloud-mode server Gantry Cloud's
+  `https://cloud.gantry.dev/scim/v2/<server client id>/acme`, which relays to the server.
+- Someone the IdP provisions before their first sign-in is a pending member of your org alone; signing in through
+  the org's SSO (or Gantry Cloud) with that verified email claims it. If several orgs provision the same person,
+  each keeps its own role, teams, and suspension on the one account.
+- Teams created by SCIM have no access until you give them grants (`PATCH /api/v1/orgs/acme/teams/<slug>`).
+
+Suspending works from the API (and the dashboard's member list) too:
+
+```sh
+curl -X POST https://registry.example.com/api/v1/orgs/acme/members/$USER_ID/suspend -H "Authorization: Bearer $ADMIN"
+curl -X POST https://registry.example.com/api/v1/orgs/acme/members/$USER_ID/reactivate -H "Authorization: Bearer $ADMIN"
+# Instance administrators, for the whole server:
+curl -X POST https://registry.example.com/api/v1/users/$USER_ID/suspend -H "Authorization: Bearer $INSTANCE_ADMIN"
+curl -X DELETE https://registry.example.com/api/v1/users/$USER_ID -H "Authorization: Bearer $INSTANCE_ADMIN"
+```
+
+Suspending or removing someone revokes their sessions and personal access tokens in that org in the same
+transaction, so their next `docker pull`, `npm install`, or `cargo fetch` fails; suspending an account revokes them
+everywhere and blocks sign-in. Reactivating restores the membership but not the revoked tokens. Org-owned tokens
+they created and trusted publishing keep working. Every step is audited and reaches webhooks as `member.*` and
+`token.*` events.
+
 ### Retention and garbage collection
 
 Deleted versions, unpublished packages, and abandoned uploads are cleaned up by garbage collection, which
@@ -386,6 +420,7 @@ cargo build -p gantry-server && scripts/proxy-e2e.sh         # needs docker, nod
 cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker, node, jq; ports 5151-5153, 5159, Postgres 5450
 cargo build -p gantry-server && scripts/webhooks-e2e.sh      # needs docker, node, cargo, jq; ports 5211, 5212, 5215
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
+cargo build -p gantry-server -p gantry-cloud && scripts/scim-e2e.sh    # docker, node, cargo, jq; ports 5234-5238
 cargo build -p gantry-server && scripts/signing-e2e.sh       # docker, cosign v3, jq, the internet (cgr.dev); port 5265
 ```
 
@@ -421,7 +456,7 @@ GANTRY_DATABASE_URL=postgres://postgres:gantry@localhost:5433/postgres scripts/o
 ## Dashboard
 
 `dashboard/` is a web dashboard (TanStack Start) for registries, packages, tokens, the audit log, members, teams and
-invitations, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, signature policies with signed/unsigned badges on image versions, retention
+invitations, suspending and removing members, SCIM provisioning, single sign-on, trust policies, and webhooks (with their delivery log), with package search (press ⌘K), OCI image sizes and layers, signature policies with signed/unsigned badges on image versions, retention
 policies with a live preview of what they delete, and garbage collection runs for instance administrators. It is one
 build that runs on Vercel, as a Node server, or as a container, and it works against any Gantry server: the browser
 calls the Gantry API directly with the signed-in token, so a server on a private network works as long as the user's

@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gantry_core::{
@@ -295,6 +295,257 @@ async fn removing_members_and_grants_cuts_live_sessions() {
     server.call(Method::DELETE, &format!("/api/v1/orgs/beta/members/{user_id}"), &server.admin.clone(), None).await;
     assert_eq!(server.call(Method::GET, beta, &session, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(server.call(Method::GET, "/api/v1/orgs", &session, None).await.1, json!([]));
+}
+
+#[tokio::test]
+async fn scim_through_the_cloud_provisions_and_cuts_off_access() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "acme" }))).await;
+    for (slug, format) in [("containers", "oci"), ("js", "npm")] {
+        let body = json!({ "slug": slug, "format": format });
+        server.admin(Method::POST, "/api/v1/orgs/acme/registries", Some(body)).await;
+    }
+    let created = server.admin(Method::POST, "/api/v1/orgs/acme/scim/token", None).await;
+    let token = created["secret"].as_str().unwrap().to_owned();
+    let client_id = mode.client().unwrap().client_id;
+    let endpoint = format!("{}/scim/v2/{client_id}/acme", cloud.url.trim_end_matches('/'));
+    assert_eq!(
+        (created["endpoint_url"].as_str(), created["served_by"].as_str()),
+        (Some(endpoint.as_str()), Some("gantry-cloud"))
+    );
+
+    let http = Client::new();
+    let scim = |method: Method, path: &str, credential: &str, body: Option<Value>| {
+        let mut request = http.request(method, format!("{endpoint}{path}")).bearer_auth(credential);
+        if let Some(body) = body {
+            request = request.header("content-type", "application/scim+json").body(body.to_string());
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status();
+            let location = response.headers().get("location").map(|v| v.to_str().unwrap().to_owned());
+            (status, location, response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let ada = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "ada@example.test", "name": { "givenName": "Ada", "familyName": "L" } });
+    let (status, location, user) = scim(Method::POST, "/Users", &token, Some(ada)).await;
+    assert_eq!(status, StatusCode::CREATED, "{user}");
+    let id = user["id"].as_str().unwrap().to_owned();
+    assert_eq!(location.as_deref(), Some(format!("{endpoint}/Users/{id}").as_str()), "locations name the cloud");
+    assert_eq!(user["meta"]["location"], format!("{endpoint}/Users/{id}"));
+    let (status, _, body) = scim(Method::GET, "/Users", "gty_wrong", None).await;
+    assert_eq!((status, body["status"].clone()), (StatusCode::UNAUTHORIZED, json!("401")));
+    let (status, _, body) = http
+        .get(format!("{}/scim/v2/srv_nobody/acme/Users", cloud.url.trim_end_matches('/')))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map(|r| (r.status(), (), r))
+        .unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body.json::<Value>().await.unwrap()["schemas"][0], "urn:ietf:params:scim:api:messages:2.0:Error");
+
+    let mut db = sqlx::PgConnection::connect(&cloud.db_url()).await.unwrap();
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE email = 'ada@example.test'")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(accounts, 0, "SCIM creates no cloud account");
+
+    let (_, _, group) = scim(
+        Method::POST,
+        "/Groups",
+        &token,
+        Some(json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Readers", "members": [{ "value": id }] })),
+    )
+    .await;
+    assert_eq!(group["members"][0]["value"], id.as_str());
+    let grants = json!({ "grants": [{ "actions": ["read"] }] });
+    server.admin(Method::PATCH, "/api/v1/orgs/acme/teams/readers", Some(grants)).await;
+
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "ada@example.test").await;
+    let session = server.session(&mut browser, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["user"]["id"], id.as_str(), "the first cloud sign-in claims the pending user");
+    assert_eq!(names(&server.call(Method::GET, "/api/v1/orgs", &session, None).await.1), ["acme"]);
+    let laptop = json!({ "name": "laptop", "grants": [{ "actions": ["read"] }] });
+    let (status, created) = server.call(Method::POST, "/api/v1/orgs/acme/tokens", &session, Some(laptop)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let personal = created["secret"].as_str().unwrap().to_owned();
+    let npm = |credential: String| {
+        let server = &server;
+        async move { server.call(Method::GET, "/npm/acme/js/left-pad", &credential, None).await.0 }
+    };
+    assert_eq!(npm(personal.clone()).await, StatusCode::NOT_FOUND);
+
+    let deactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "replace", "value": { "active": false } }] });
+    let (status, _, user) = scim(Method::PATCH, &format!("/Users/{id}"), &token, Some(deactivate)).await;
+    assert_eq!((status, user["active"].clone()), (StatusCode::OK, json!(false)));
+    assert_eq!(npm(personal).await, StatusCode::UNAUTHORIZED, "the personal token stops at the next request");
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/acme", &session, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs", &session, None).await.1, json!([]));
+}
+
+#[tokio::test]
+async fn scim_pending_users_belong_to_one_org_through_the_cloud() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let client_id = mode.client().unwrap().client_id;
+    let http = Client::new();
+    let mut tokens = HashMap::new();
+    for org in ["acme", "beta"] {
+        server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": org }))).await;
+        let created = server.admin(Method::POST, &format!("/api/v1/orgs/{org}/scim/token"), None).await;
+        tokens.insert(org, created["secret"].as_str().unwrap().to_owned());
+    }
+    let scim = |org: &'static str, method: Method, path: &str, body: Option<Value>| {
+        let url = format!("{}/scim/v2/{client_id}/{org}{path}", cloud.url.trim_end_matches('/'));
+        let mut request = http.request(method, url).bearer_auth(&tokens[org]);
+        if let Some(body) = body {
+            request = request.header("content-type", "application/scim+json").body(body.to_string());
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let user = |name: &str| json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": name });
+    let mut ids = HashMap::new();
+    for org in ["acme", "beta"] {
+        let (status, created) = scim(org, Method::POST, "/Users", Some(user("ada@example.test"))).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.insert(org, created["id"].as_str().unwrap().to_owned());
+    }
+    assert_ne!(ids["acme"], ids["beta"], "each org provisions its own pending user");
+
+    // beta's SCIM points its record at an address the attacker controls.
+    let (status, moved) =
+        scim("beta", Method::PUT, &format!("/Users/{}", ids["beta"]), Some(user("attacker@evil.test"))).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    let (status, _) = scim("beta", Method::GET, &format!("/Users/{}", ids["acme"]), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "beta's SCIM cannot reach acme's pending user");
+    let (_, members) = server.call(Method::GET, "/api/v1/orgs/acme/members", &server.admin, None).await;
+    assert_eq!(
+        (members[0]["user"]["email"].clone(), members[0]["pending"].clone()),
+        (json!("ada@example.test"), json!(true))
+    );
+    let adopt = server
+        .call(
+            Method::PUT,
+            &format!("/api/v1/orgs/beta/members/{}", ids["acme"]),
+            &server.admin,
+            Some(json!({ "role": "member" })),
+        )
+        .await;
+    assert_eq!(adopt.0, StatusCode::CONFLICT, "another org's pending user cannot be added: {}", adopt.1);
+
+    let mut attacker = Browser::new();
+    cloud.sign_in_by_email(&mut attacker, "attacker@evil.test").await;
+    let session = server.session(&mut attacker, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["user"]["id"], ids["beta"].as_str());
+    assert_eq!(names(&server.call(Method::GET, "/api/v1/orgs", &session, None).await.1), ["beta"]);
+    assert_eq!(server.call(Method::GET, "/api/v1/orgs/acme", &session, None).await.0, StatusCode::NOT_FOUND);
+
+    let mut ada = Browser::new();
+    cloud.sign_in_by_email(&mut ada, "ada@example.test").await;
+    let session = server.session(&mut ada, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    assert_eq!(me["user"]["id"], ids["acme"].as_str());
+    assert_eq!(names(&server.call(Method::GET, "/api/v1/orgs", &session, None).await.1), ["acme"]);
+}
+
+#[tokio::test]
+async fn one_cloud_sign_in_claims_every_org_that_provisioned_the_person() {
+    let Some(cloud) = support::cloud(Options::default()).await else { return };
+    let (server, mode) = linked(&cloud).await;
+    let client_id = mode.client().unwrap().client_id;
+    let http = Client::new();
+    let mut tokens = HashMap::new();
+    for org in ["acme", "beta"] {
+        server.admin(Method::POST, "/api/v1/orgs", Some(json!({ "slug": org }))).await;
+        let created = server.admin(Method::POST, &format!("/api/v1/orgs/{org}/scim/token"), None).await;
+        tokens.insert(org, created["secret"].as_str().unwrap().to_owned());
+    }
+    let scim = |org: &'static str, method: Method, path: &str, body: Value| {
+        let url = format!("{}/scim/v2/{client_id}/{org}{path}", cloud.url.trim_end_matches('/'));
+        let request = http
+            .request(method, url)
+            .bearer_auth(&tokens[org])
+            .header("content-type", "application/scim+json")
+            .body(body.to_string());
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let user = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "carol@example.test" });
+    let mut ids = HashMap::new();
+    for org in ["acme", "beta"] {
+        let (status, created) = scim(org, Method::POST, "/Users", user.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.insert(org, created["id"].as_str().unwrap().to_owned());
+    }
+    server
+        .admin(Method::PUT, &format!("/api/v1/orgs/acme/members/{}", ids["acme"]), Some(json!({ "role": "admin" })))
+        .await;
+    let group = json!({ "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Readers", "members": [{ "value": ids["beta"] }] });
+    let (status, readers) = scim("beta", Method::POST, "/Groups", group).await;
+    assert_eq!(status, StatusCode::CREATED, "{readers}");
+    let suspend = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "replace", "path": "active", "value": false }] });
+    assert_eq!(scim("beta", Method::PATCH, &format!("/Users/{}", ids["beta"]), suspend).await.0, StatusCode::OK);
+
+    let mut browser = Browser::new();
+    cloud.sign_in_by_email(&mut browser, "carol@example.test").await;
+    let session = server.session(&mut browser, "/auth/login").await;
+    let (_, me) = server.call(Method::GET, "/api/v1/me", &session, None).await;
+    let person = me["user"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(person, ids["acme"], "the oldest pending user becomes the person");
+    assert_eq!(
+        names(&server.call(Method::GET, "/api/v1/orgs", &session, None).await.1),
+        ["acme"],
+        "beta suspended them"
+    );
+    let (_, acme) = server.call(Method::GET, "/api/v1/orgs/acme/members", &server.admin, None).await;
+    assert_eq!((acme[0]["user"]["id"].as_str(), acme[0]["role"].as_str()), (Some(person.as_str()), Some("admin")));
+    let (_, beta) = server.call(Method::GET, "/api/v1/orgs/beta/members", &server.admin, None).await;
+    assert_eq!(beta.as_array().unwrap().len(), 1);
+    assert_eq!((beta[0]["user"]["id"].as_str(), beta[0]["role"].as_str()), (Some(person.as_str()), Some("member")));
+    assert!(beta[0]["suspended_at"].is_string() && beta[0]["pending"] == json!(false), "{beta}");
+    let (_, team) = server.call(Method::GET, "/api/v1/orgs/beta/teams/readers", &server.admin, None).await;
+    assert_eq!(team["members"][0]["id"], person.as_str());
+
+    let reactivate = json!({ "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{ "op": "replace", "path": "active", "value": true }] });
+    let (status, resource) = scim("beta", Method::PATCH, &format!("/Users/{}", ids["beta"]), reactivate).await;
+    assert_eq!(
+        (status, resource["id"].as_str()),
+        (StatusCode::OK, Some(ids["beta"].as_str())),
+        "beta's client keeps its id"
+    );
+    let readers: Value = http
+        .get(format!(
+            "{}/scim/v2/{client_id}/beta/Groups/{}",
+            cloud.url.trim_end_matches('/'),
+            readers["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&tokens["beta"])
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(readers["members"][0]["value"], ids["beta"].as_str());
+    assert_eq!(names(&server.call(Method::GET, "/api/v1/orgs", &session, None).await.1), ["acme", "beta"]);
+
+    for (org, action) in [("acme", "user.link"), ("beta", "user.claim")] {
+        let (_, events) =
+            server.call(Method::GET, &format!("/api/v1/orgs/{org}/audit?limit=1000"), &server.admin, None).await;
+        let claim = events.as_array().unwrap().iter().find(|e| e["action"] == action);
+        assert!(claim.is_some_and(|e| e["actor"]["kind"] == "user"), "{org} records the claim: {events}");
+    }
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ use gantry_core::{
         BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
         VersionTombstone, new_id,
     },
+    scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
@@ -55,6 +56,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, include_str!("../migrations/0008_keys.sql")),
     (9, include_str!("../migrations/0009_webhooks.sql")),
     (10, include_str!("../migrations/0010_signatures.sql")),
+    (11, include_str!("../migrations/0011_lifecycle.sql")),
 ];
 const READERS: usize = 4;
 
@@ -285,6 +287,67 @@ async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
         .await
         .map_err(db_err)?;
     }
+    Ok(())
+}
+
+/// Revokes the API tokens and sessions bound to `user_id` (in `org_id`, or
+/// everywhere), recording a `token.revoke` event for each with `cause`'s
+/// actor (see `MetaStore`, "User lifecycle").
+async fn revoke_user_tokens(conn: &Connection, user_id: &str, org_id: Option<&str>, cause: &AuditRecord) -> Result<()> {
+    let mut sql = String::from("SELECT id, org_id, kind FROM tokens WHERE user_id = ? AND revoked_at IS NULL");
+    let mut params = params![user_id];
+    if let Some(org_id) = org_id {
+        sql.push_str(" AND org_id = ?");
+        params.push(Value::from(org_id));
+    }
+    sql.push_str(" ORDER BY created_at, id");
+    let tokens = query(conn, &sql, params)
+        .await?
+        .iter()
+        .map(|row| Ok((rows::text(row, 0)?, rows::opt_text(row, 1)?, rows::text(row, 2)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let now = Utc::now().timestamp_millis();
+    for (id, token_org, kind) in tokens {
+        conn.execute("UPDATE tokens SET revoked_at = ? WHERE id = ?", params![now, id.clone()])
+            .await
+            .map_err(db_err)?;
+        let record = AuditRecord {
+            org_id: token_org,
+            action: "token.revoke".to_owned(),
+            target: id,
+            details: serde_json::json!({ "reason": cause.action, "user_id": user_id, "kind": kind }),
+            ..cause.clone()
+        };
+        insert_audit(conn, &record).await?;
+    }
+    Ok(())
+}
+
+/// Creates or replaces a member's SCIM record; another member's user name is
+/// a conflict.
+async fn insert_scim_user(conn: &Connection, scim: &ScimUser) -> Result<()> {
+    conn.execute(
+        "INSERT INTO scim_users (org_id, user_id, user_name, user_name_key, external_id, attributes, created_at, \
+         updated_at, id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO UPDATE SET \
+         user_name = excluded.user_name, user_name_key = excluded.user_name_key, external_id = excluded.external_id, \
+         attributes = excluded.attributes, updated_at = excluded.updated_at",
+        params![
+            scim.org_id.clone(),
+            scim.user_id.clone(),
+            scim.user_name.clone(),
+            scim.user_name.to_ascii_lowercase(),
+            scim.external_id.clone(),
+            scim.attributes.to_string(),
+            scim.created_at.timestamp_millis(),
+            scim.updated_at.timestamp_millis(),
+            scim.id.clone(),
+        ],
+    )
+    .await
+    .map_err(|e| match db_err(e) {
+        Error::Conflict(_) => Error::conflict(format!("another member has the user name {:?}", scim.user_name)),
+        e => e,
+    })?;
     Ok(())
 }
 
@@ -1341,12 +1404,16 @@ impl MetaStore for TursoMeta {
         )
         .await
         .map_err(db_err)?;
+        tx.execute("DELETE FROM scim_users WHERE org_id = ? AND user_id = ?", params![org_id, user_id])
+            .await
+            .map_err(db_err)?;
         let changed = tx
             .execute("DELETE FROM org_members WHERE org_id = ? AND user_id = ?", params![org_id, user_id])
             .await
             .map_err(db_err)?;
         if changed > 0 {
             insert_audit(&tx, audit).await?;
+            revoke_user_tokens(&tx, user_id, Some(org_id), audit).await?;
         }
         tx.commit().await?;
         Ok(changed > 0)
@@ -2155,6 +2222,308 @@ impl MetaStore for TursoMeta {
             Ok((rows::text(row, 0)?, rows::text(row, 1)?.parse()?))
         })
         .await
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>> {
+        self.read_all(&format!("SELECT {} FROM users u ORDER BY u.email, u.id", rows::USER_COLS), vec![], rows::user)
+            .await
+    }
+
+    async fn users_by_email(&self, email: &str) -> Result<Vec<(User, Vec<String>)>> {
+        let sql = format!(
+            "SELECT {}, (SELECT json_group_array(issuer) FROM user_identities i WHERE i.user_id = u.id) \
+             FROM users u WHERE u.email = ? ORDER BY u.id",
+            rows::USER_COLS
+        );
+        self.read_all(&sql, params![email], |row| Ok((rows::user(row)?, rows::json(row, 6)?))).await
+    }
+
+    async fn add_user_identity(&self, identity: &UserIdentity, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO user_identities (issuer, subject, user_id, created_at) VALUES (?, ?, ?, ?)",
+            params![
+                identity.issuer.clone(),
+                identity.subject.clone(),
+                identity.user_id.clone(),
+                identity.created_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        if query(&tx, "SELECT 1 FROM users WHERE id = ?", params![pending_id]).await?.is_empty() {
+            return Ok(false);
+        }
+        if !query(&tx, "SELECT 1 FROM user_identities WHERE user_id = ?", params![pending_id]).await?.is_empty() {
+            return Err(Error::conflict(format!("user {pending_id} has signed in; it is not pending")));
+        }
+        let memberships = query(
+            &tx,
+            "SELECT org_id, suspended_at FROM org_members WHERE user_id = ? ORDER BY org_id",
+            params![pending_id],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((rows::text(row, 0)?, rows::opt_int(row, 1)?)))
+        .collect::<Result<Vec<_>>>()?;
+        for (org_id, suspended_at) in memberships {
+            let target = query(
+                &tx,
+                "SELECT suspended_at FROM org_members WHERE org_id = ? AND user_id = ?",
+                params![org_id.clone(), into],
+            )
+            .await?;
+            match target.first() {
+                None => {
+                    tx.execute(
+                        "UPDATE org_members SET user_id = ? WHERE org_id = ? AND user_id = ?",
+                        params![into, org_id.clone(), pending_id],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+                Some(row) => {
+                    if suspended_at.is_some() && rows::opt_int(row, 0)?.is_none() {
+                        tx.execute(
+                            "UPDATE org_members SET suspended_at = ? WHERE org_id = ? AND user_id = ?",
+                            params![suspended_at, org_id.clone(), into],
+                        )
+                        .await
+                        .map_err(db_err)?;
+                    }
+                    tx.execute(
+                        "DELETE FROM org_members WHERE org_id = ? AND user_id = ?",
+                        params![org_id.clone(), pending_id],
+                    )
+                    .await
+                    .map_err(db_err)?;
+                }
+            }
+            let scim =
+                query(&tx, "SELECT 1 FROM scim_users WHERE org_id = ? AND user_id = ?", params![org_id.clone(), into])
+                    .await?;
+            if scim.is_empty() {
+                tx.execute(
+                    "UPDATE scim_users SET user_id = ? WHERE org_id = ? AND user_id = ?",
+                    params![into, org_id.clone(), pending_id],
+                )
+                .await
+            } else {
+                tx.execute(
+                    "DELETE FROM scim_users WHERE org_id = ? AND user_id = ?",
+                    params![org_id.clone(), pending_id],
+                )
+                .await
+            }
+            .map_err(db_err)?;
+            insert_audit(&tx, &AuditRecord { org_id: Some(org_id), ..audit.clone() }).await?;
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO team_members (team_id, user_id, source, created_at) \
+             SELECT team_id, ?, source, created_at FROM team_members WHERE user_id = ?",
+            params![into, pending_id],
+        )
+        .await
+        .map_err(db_err)?;
+        for sql in ["DELETE FROM team_members WHERE user_id = ?", "DELETE FROM users WHERE id = ?"] {
+            tx.execute(sql, params![pending_id]).await.map_err(db_err)?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn set_user_suspended(&self, user_id: &str, suspended: bool, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        let Some(row) = query(&tx, "SELECT suspended_at FROM users WHERE id = ?", params![user_id]).await?.pop() else {
+            return Ok(false);
+        };
+        if rows::opt_int(&row, 0)?.is_some() != suspended {
+            let at = suspended.then(|| Utc::now().timestamp_millis());
+            tx.execute("UPDATE users SET suspended_at = ? WHERE id = ?", params![at, user_id]).await.map_err(db_err)?;
+            insert_audit(&tx, audit).await?;
+            if suspended {
+                revoke_user_tokens(&tx, user_id, None, audit).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn delete_user(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let tx = self.begin().await?;
+        let Some(row) = query(&tx, "SELECT email FROM users WHERE id = ?", params![user_id]).await?.pop() else {
+            return Ok(false);
+        };
+        let email = rows::text(&row, 0)?;
+        insert_audit(&tx, audit).await?;
+        revoke_user_tokens(&tx, user_id, None, audit).await?;
+        let orgs = query(&tx, "SELECT org_id FROM org_members WHERE user_id = ? ORDER BY org_id", params![user_id])
+            .await?
+            .iter()
+            .map(|row| rows::text(row, 0))
+            .collect::<Result<Vec<_>>>()?;
+        for org_id in orgs {
+            let record = AuditRecord {
+                org_id: Some(org_id),
+                action: "member.remove".to_owned(),
+                target: user_id.to_owned(),
+                details: serde_json::json!({ "email": email, "reason": audit.action }),
+                ..audit.clone()
+            };
+            insert_audit(&tx, &record).await?;
+        }
+        for sql in [
+            "DELETE FROM team_members WHERE user_id = ?",
+            "DELETE FROM scim_users WHERE user_id = ?",
+            "DELETE FROM org_members WHERE user_id = ?",
+            "DELETE FROM user_identities WHERE user_id = ?",
+            "DELETE FROM sso_codes WHERE user_id = ?",
+            "DELETE FROM users WHERE id = ?",
+        ] {
+            tx.execute(sql, params![user_id]).await.map_err(db_err)?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn set_member_suspended(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        suspended: bool,
+        audit: &AuditRecord,
+    ) -> Result<bool> {
+        let tx = self.begin().await?;
+        let sql = "SELECT suspended_at FROM org_members WHERE org_id = ? AND user_id = ?";
+        let Some(row) = query(&tx, sql, params![org_id, user_id]).await?.pop() else {
+            return Ok(false);
+        };
+        if rows::opt_int(&row, 0)?.is_some() != suspended {
+            let at = suspended.then(|| Utc::now().timestamp_millis());
+            tx.execute(
+                "UPDATE org_members SET suspended_at = ? WHERE org_id = ? AND user_id = ?",
+                params![at, org_id, user_id],
+            )
+            .await
+            .map_err(db_err)?;
+            insert_audit(&tx, audit).await?;
+            if suspended {
+                revoke_user_tokens(&tx, user_id, Some(org_id), audit).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn scim_members(&self, org_id: &str, filter: &ScimMemberFilter) -> Result<Vec<ScimMember>> {
+        let (condition, value) = match filter {
+            ScimMemberFilter::All => ("", None),
+            ScimMemberFilter::UserId(id) => (" AND m.user_id = ?", Some(id.clone())),
+            ScimMemberFilter::ResourceId(id) => (" AND coalesce(s.id, m.user_id) = ?", Some(id.clone())),
+            ScimMemberFilter::UserName(name) => {
+                (" AND coalesce(s.user_name_key, u.email) = ?", Some(name.to_ascii_lowercase()))
+            }
+            ScimMemberFilter::ExternalId(id) => (" AND s.external_id = ?", Some(id.clone())),
+            ScimMemberFilter::Email(email) => (" AND u.email = ?", Some(email.clone())),
+        };
+        let sql = format!(
+            "SELECT {}, {}, {}, EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id) \
+             FROM org_members m JOIN users u ON u.id = m.user_id \
+             LEFT JOIN scim_users s ON s.org_id = m.org_id AND s.user_id = m.user_id \
+             WHERE m.org_id = ?{condition} ORDER BY m.created_at, m.user_id",
+            rows::MEMBERSHIP_COLS,
+            rows::USER_COLS,
+            rows::SCIM_USER_COLS
+        );
+        let mut params = params![org_id];
+        params.extend(value.map(Value::from));
+        self.read_all(&sql, params, rows::scim_member).await
+    }
+
+    async fn create_scim_member(&self, member: &NewScimMember, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        let user = &member.user;
+        if member.create_user {
+            tx.execute(
+                "INSERT INTO users (id, email, name, created_at, last_login_at, suspended_at) VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    user.id.clone(),
+                    user.email.clone(),
+                    user.name.clone(),
+                    user.created_at.timestamp_millis(),
+                    user.last_login_at.map(|at| at.timestamp_millis()),
+                    user.suspended_at.map(|at| at.timestamp_millis()),
+                ],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        let scim = &member.scim;
+        let suspended_at = member.suspended.then(|| scim.created_at.timestamp_millis());
+        tx.execute(
+            "INSERT INTO org_members (org_id, user_id, role, created_at, suspended_at) VALUES (?, ?, ?, ?, ?)",
+            params![
+                scim.org_id.clone(),
+                user.id.clone(),
+                member.role.as_str(),
+                scim.created_at.timestamp_millis(),
+                suspended_at
+            ],
+        )
+        .await
+        .map_err(|e| match db_err(e) {
+            Error::Conflict(_) => Error::conflict(format!("{} is already a member", user.email)),
+            e => e,
+        })?;
+        insert_scim_user(&tx, scim).await?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn put_scim_user(&self, scim: &ScimUser, audit: &AuditRecord) -> Result<()> {
+        let tx = self.begin().await?;
+        let member = query(
+            &tx,
+            "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?",
+            params![scim.org_id.clone(), scim.user_id.clone()],
+        )
+        .await?;
+        if member.is_empty() {
+            return Err(Error::not_found(format!("member {}", scim.user_id)));
+        }
+        insert_scim_user(&tx, scim).await?;
+        insert_audit(&tx, audit).await?;
+        tx.commit().await
+    }
+
+    async fn scim_groups(&self, org_id: &str) -> Result<Vec<ScimGroup>> {
+        self.read_all(
+            "SELECT team_id, org_id, external_id, created_at, updated_at FROM scim_groups WHERE org_id = ?",
+            params![org_id],
+            rows::scim_group,
+        )
+        .await
+    }
+
+    async fn put_scim_group(&self, group: &ScimGroup, audit: &AuditRecord) -> Result<()> {
+        self.audited(
+            "INSERT INTO scim_groups (team_id, org_id, external_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT (team_id) DO UPDATE SET external_id = excluded.external_id, updated_at = excluded.updated_at",
+            params![
+                group.team_id.clone(),
+                group.org_id.clone(),
+                group.external_id.clone(),
+                group.created_at.timestamp_millis(),
+                group.updated_at.timestamp_millis(),
+            ],
+            audit,
+        )
+        .await?;
+        Ok(())
     }
 
     async fn cloud_link(&self) -> Result<Option<CloudLink>> {

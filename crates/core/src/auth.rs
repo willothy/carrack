@@ -107,6 +107,9 @@ pub enum TokenKind {
     /// The one-time token that creates a new server's first administrator
     /// token. It is never a credential itself.
     Setup,
+    /// An org's SCIM bearer token. It authenticates only the org's SCIM
+    /// endpoint and is never a credential anywhere else.
+    Scim,
 }
 
 impl TokenKind {
@@ -116,6 +119,7 @@ impl TokenKind {
             Self::Session => "session",
             Self::Exchange => "exchange",
             Self::Setup => "setup",
+            Self::Scim => "scim",
         }
     }
 }
@@ -129,6 +133,7 @@ impl std::str::FromStr for TokenKind {
             "session" => Ok(Self::Session),
             "exchange" => Ok(Self::Exchange),
             "setup" => Ok(Self::Setup),
+            "scim" => Ok(Self::Scim),
             other => Err(crate::Error::invalid(format!("unknown token kind {other:?}"))),
         }
     }
@@ -242,7 +247,7 @@ impl Credential {
         match self.token.kind {
             TokenKind::Session => true,
             TokenKind::Api | TokenKind::Exchange => self.token.grants.iter().any(check),
-            TokenKind::Setup => false,
+            TokenKind::Setup | TokenKind::Scim => false,
         }
     }
 
@@ -537,8 +542,14 @@ mod tests {
     }
 
     fn access(role: Option<Role>, grants: Vec<Grant>) -> UserAccess {
-        let user =
-            User { id: "u".into(), email: "u@x".into(), name: None, created_at: Utc::now(), last_login_at: None };
+        let user = User {
+            id: "u".into(),
+            email: "u@x".into(),
+            name: None,
+            created_at: Utc::now(),
+            last_login_at: None,
+            suspended_at: None,
+        };
         UserAccess { user, role, grants }
     }
 
