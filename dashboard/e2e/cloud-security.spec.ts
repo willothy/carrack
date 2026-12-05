@@ -168,6 +168,34 @@ test('the hosted shell reaches account settings and an org’s Security page', a
   await expect(page.getByRole('button', { name: 'Switch organization' })).toBeVisible()
 })
 
+test('an org administrator sets sign-in rules, and cannot lock themselves out', async ({ page }) => {
+  await cloudSignIn(page, hosted)
+  await page.goto(`${hosted}/acme/security`)
+  const method = (name: string) => page.getByRole('checkbox', { name: new RegExp(`^${name}`) })
+  await expect(method('Email link')).toBeChecked()
+  const save = page.getByRole('button', { name: 'Save' })
+
+  // Ada signed in with an email link and no second factor.
+  await method('Email link').click()
+  await save.click()
+  await expect(page.getByText(/these rules would keep you out/i)).toBeVisible()
+  await method('Email link').click()
+  await page.getByRole('checkbox', { name: /^Require two-factor/ }).click()
+  await save.click()
+  await expect(page.getByText(/these rules would keep you out/i)).toBeVisible()
+  await page.getByRole('checkbox', { name: /^Require two-factor/ }).click()
+
+  await method('GitHub').click()
+  await save.click()
+  await expect(page.getByText('Sign-in rules saved')).toBeVisible()
+  await page.reload()
+  await expect(method('GitHub')).not.toBeChecked()
+  await expect(method('Email link')).toBeChecked()
+  await method('GitHub').click()
+  await save.click()
+  await expect(page.getByText('Sign-in rules saved').last()).toBeVisible()
+})
+
 for (const theme of ['light', 'dark'] as const) {
   test(`account security screens in ${theme}`, async ({ browser }) => {
     test.skip(!screenshots, 'set SCREENSHOTS_DIR to capture screenshots')

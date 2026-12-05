@@ -556,6 +556,24 @@ owner, from a sign-in session that came through the org's SSO, whose record the 
 mark tokens that need it (`needs_sso_authorization`), and the dashboard's Tokens page offers Authorize. Tokens owned
 by the org and trusted-publishing tokens are not affected.
 
+### Sign-in rules and cloud sessions
+
+On a cloud-mode server, an org's sign-in rules (`OrgSecurity`: `require_two_factor`, `allowed_methods`) hold Gantry
+Cloud sessions to how they signed in to the cloud. The cloud's ID token says so in `amr` (`github`, `google`,
+`email`, or `sso` for company SSO, then `mfa` with `otp` or `hwk` once a second factor passed), and the server keeps
+it in the session's `SignIn` record next to `sso_domains`. On every request, `Gantry::security_blocks` checks the
+record against each org's rules, like SSO enforcement: a session that fails them acts in that org with no role, and
+`/me` marks the membership `blocked` (`two_factor_required` is checked after `sign_in_method`). A session with no
+record passes neither rule. Per-org SSO sessions answer to the org's IdP and API tokens are not sign-ins, so neither
+is held to them, and self-hosted servers refuse to save rules.
+
+The ID token also carries `sid`, the cloud session, which the record keeps. A server asks the cloud whether it is still
+signed in (`POST /v1/servers/sessions`, authenticated with the server's `private_key_jwt` assertion or the hosted
+server's secret) through `CloudSessions`, caching each answer for a minute; once the cloud says no, the server revokes
+its session (`token.revoke`, reason `cloud.session.ended`). The cloud answers `active` only for sessions that
+redeemed a code for that server's client, so a server learns nothing about other sessions. When the cloud cannot be
+reached, sessions are kept: an outage at the cloud does not sign everyone out of every server.
+
 ### Avatars
 
 People, orgs, and teams get generated avatars ([blobatar](https://github.com/Alain00/blobatar)), drawn in the

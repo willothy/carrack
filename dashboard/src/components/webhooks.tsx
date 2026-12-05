@@ -48,11 +48,12 @@ const EVENT_LABELS: Record<string, string> = {
   'member.remove': 'Member removed',
   'sso.update': 'Single sign-on configured',
   'sso.delete': 'Single sign-on removed',
+  'org.security.update': 'Sign-in rules changed',
 }
 
 const GROUPS: { label: string; description: string; kinds: string[] }[] = [
   { label: 'Packages', description: 'Filtered by registry and package', kinds: ['version', 'tag', 'package'] },
-  { label: 'Security', description: 'Every one in the org', kinds: ['token', 'member', 'sso'] },
+  { label: 'Security', description: 'Every one in the org', kinds: ['token', 'member', 'sso', 'org'] },
 ]
 
 const kind = (event: string) => event.slice(0, event.indexOf('.'))

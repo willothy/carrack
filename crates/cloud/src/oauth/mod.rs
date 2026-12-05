@@ -51,7 +51,7 @@ async fn discovery(State(cloud): State<Arc<Cloud>>) -> Json<Value> {
         "token_endpoint_auth_methods_supported": ["private_key_jwt", "client_secret_basic", "client_secret_post", "none"],
         "token_endpoint_auth_signing_alg_values_supported": ["ES256", "RS256"],
         "code_challenge_methods_supported": ["S256"],
-        "claims_supported": ["sub", "email", "email_verified", "name", "picture", "companies", "sso_domains"],
+        "claims_supported": ["sub", "email", "email_verified", "name", "picture", "companies", "sso_domains", "amr", "sid"],
     }))
 }
 

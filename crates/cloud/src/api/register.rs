@@ -163,23 +163,7 @@ pub async fn roll_keys(
     Json(body): Json<RollKeys>,
 ) -> Result<Json<Value>, ApiError> {
     let set = validate_jwks(&body.jwks)?;
-    let client = match (&body.client_assertion_type, &body.client_assertion) {
-        (Some(kind), Some(assertion)) if kind == ASSERTION_TYPE => {
-            assertion::verify(&cloud, assertion).await?.map_err(|Refused(why)| {
-                tracing::info!(reason = why, "refused a key roll");
-                Error::Unauthenticated
-            })?
-        }
-        (None, None) => {
-            let (id, secret) = clients::credentials_from(&headers, None, None).ok_or(Error::Unauthenticated)?;
-            match clients::find(&cloud, &id).await? {
-                Some(client) if clients::authenticates(&client, secret.as_deref()) => client,
-                _ => return Err(Error::Unauthenticated.into()),
-            }
-        }
-        _ => return Err(Error::invalid("unsupported client assertion").into()),
-    };
-    let Client::Server { id, .. } = &client else { return Err(Error::Unauthenticated.into()) };
+    let id = &server_client(&cloud, &headers, &body.client_assertion_type, &body.client_assertion).await?;
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
     sqlx::query("UPDATE oauth_clients SET jwks = $1, secret_hash = NULL WHERE id = $2")
         .bind(SqlJson(&body.jwks))
@@ -194,6 +178,66 @@ pub async fn roll_keys(
     tx.commit().await.map_err(db_err)?;
     tracing::info!(client = id, "a server rolled its keys");
     Ok(Json(json!({ "client_id": id, "token_endpoint_auth_method": "private_key_jwt" })))
+}
+
+/// The registered server a request comes from: an assertion signed by its
+/// key, or its client secret.
+async fn server_client(
+    cloud: &Cloud,
+    headers: &HeaderMap,
+    assertion_type: &Option<String>,
+    assertion: &Option<String>,
+) -> Result<String, ApiError> {
+    let client = match (assertion_type, assertion) {
+        (Some(kind), Some(assertion)) if kind == ASSERTION_TYPE => {
+            assertion::verify(cloud, assertion).await?.map_err(|Refused(why)| {
+                tracing::info!(reason = why, "refused a server's client assertion");
+                Error::Unauthenticated
+            })?
+        }
+        (None, None) => {
+            let (id, secret) = clients::credentials_from(headers, None, None).ok_or(Error::Unauthenticated)?;
+            match clients::find(cloud, &id).await? {
+                Some(client) if clients::authenticates(&client, secret.as_deref()) => client,
+                _ => return Err(Error::Unauthenticated.into()),
+            }
+        }
+        _ => return Err(Error::invalid("unsupported client assertion").into()),
+    };
+    match client {
+        Client::Server { id, .. } => Ok(id),
+        _ => Err(Error::Unauthenticated.into()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SessionStatus {
+    sid: String,
+    client_assertion_type: Option<String>,
+    client_assertion: Option<String>,
+}
+
+/// `POST /v1/servers/sessions`: whether a cloud session that signed in to the
+/// calling server (its ID token's `sid`) is still signed in. Servers ask at
+/// most once a minute per session and end their own session when it is not,
+/// so signing out at the cloud reaches every server. A server learns nothing
+/// about sessions that never signed in to it: they are never active.
+pub async fn session_status(
+    State(cloud): State<Arc<Cloud>>,
+    headers: HeaderMap,
+    Json(body): Json<SessionStatus>,
+) -> Result<Json<Value>, ApiError> {
+    let client_id = server_client(&cloud, &headers, &body.client_assertion_type, &body.client_assertion).await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > now() \
+         AND EXISTS (SELECT 1 FROM api_tokens t WHERE t.session_id = s.id AND t.client_id = $2))",
+    )
+    .bind(&body.sid)
+    .bind(&client_id)
+    .fetch_one(&cloud.db)
+    .await
+    .map_err(db_err)?;
+    Ok(Json(json!({ "active": active })))
 }
 
 #[derive(Deserialize)]

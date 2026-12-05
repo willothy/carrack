@@ -87,7 +87,7 @@ pub async fn sso_states_and_codes_are_single_use(meta: &dyn MetaStore) {
     assert!(meta.take_sso_state("s2").await.unwrap().is_none());
     assert!(meta.take_sso_state("missing").await.unwrap().is_none());
 
-    let sign_in = SignIn { method: "saml".into(), connection: Some("https://idp".into()), sso_domains: vec![] };
+    let sign_in = SignIn { method: "saml".into(), connection: Some("https://idp".into()), ..Default::default() };
     let code = SsoCode {
         id: "c1".into(),
         org_id: Some(org.id.clone()),
@@ -339,7 +339,13 @@ pub async fn session_sign_ins_round_trip(meta: &dyn MetaStore) {
     for token in [&live, &stale] {
         meta.create_token(token, "hash", &audit(Some(&org.id), "auth.login")).await.unwrap();
     }
-    let cloud = SignIn { method: "cloud".into(), connection: None, sso_domains: vec!["acme.dev".into()] };
+    let cloud = SignIn {
+        method: "cloud".into(),
+        connection: None,
+        sso_domains: vec!["acme.dev".into()],
+        amr: vec!["sso".into()],
+        cloud_session: Some("cloud-session".into()),
+    };
     meta.put_session_sign_in("stale", &cloud).await.unwrap();
     assert_eq!(meta.session_sign_in("stale").await.unwrap(), Some(cloud.clone()));
     meta.put_session_sign_in("live", &cloud).await.unwrap();

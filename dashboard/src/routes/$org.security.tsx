@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, isMissingEndpoint, type OrgSecurity, type SignInMethod } from '@/lib/api'
+import { isMissingEndpoint, type OrgSecurity, type SignInMethod } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
 
@@ -100,6 +100,7 @@ function SelfHostedNote() {
 
 const methods: { value: SignInMethod; label: string; detail: string }[] = [
   { value: 'github', label: 'GitHub', detail: 'Signing in to Gantry Cloud with a GitHub account' },
+  { value: 'google', label: 'Google', detail: 'Signing in to Gantry Cloud with a Google account' },
   { value: 'email', label: 'Email link', detail: 'A one-time sign-in link sent by email' },
   { value: 'sso', label: 'Company single sign-on', detail: 'The person’s company identity provider, connected at Gantry Cloud' },
 ]
@@ -133,7 +134,6 @@ function SignInRulesForm({ current }: { current: OrgSecurity }) {
       await queryClient.invalidateQueries({ queryKey: [org.slug, 'security'] })
     },
   })
-  const lockout = save.error instanceof ApiError && save.error.code === 'would_lock_you_out'
   return (
     <form
       onSubmit={(event) => {
@@ -149,7 +149,7 @@ function SignInRulesForm({ current }: { current: OrgSecurity }) {
             Two-factor authentication
           </CardTitle>
           <CardDescription>
-            Members who sign in with GitHub or an email link must have two-factor authentication on their Gantry Cloud account. Signing in through
+            Members who sign in with GitHub, Google, or an email link must have two-factor authentication on their Gantry Cloud account. Signing in through
             company single sign-on counts, since the company’s identity provider owns the second factor.
           </CardDescription>
         </CardHeader>
@@ -201,7 +201,7 @@ function SignInRulesForm({ current }: { current: OrgSecurity }) {
           )}
         </CardContent>
         <CardFooter className="flex items-center justify-between gap-3">
-          <InlineError error={lockout ? new Error('These rules would keep you out: you signed in another way. Allow your method, or sign in with an allowed one first.') : save.error} />
+          <InlineError error={save.error} />
           <Button type="submit" className="ml-auto" disabled={!dirty || allowed.size === 0 || save.isPending}>
             {save.isPending && <Spinner />}
             Save

@@ -1,7 +1,7 @@
 //! `GET /api/v1/me`: who the caller is and which orgs they belong to.
 
 use axum::{Json, Router, extract::State, routing::get};
-use gantry_core::{Error, auth::TokenKind, identity::Role, model::Org};
+use gantry_core::{Error, auth::TokenKind, identity::Role, model::Org, security::SecurityBlock};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -19,6 +19,9 @@ struct MembershipView {
     /// it cannot act there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     sso_required: bool,
+    /// The org's sign-in rules keep this session out, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<SecurityBlock>,
     /// Set while the member is suspended in the org: they have no access there.
     suspended_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -36,10 +39,12 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
         for membership in meta.user_memberships(&user.id).await? {
             if let Some(org) = meta.org_by_id(&membership.org_id).await? {
                 let sso_required = state.gantry.sso_blocks(&org.id, token, user, &mut sign_in).await?;
+                let blocked = state.gantry.org_security_blocks(&org.id, token, &mut sign_in).await?;
                 memberships.push(MembershipView {
                     org,
                     role: membership.role,
                     sso_required,
+                    blocked,
                     suspended_at: membership.suspended_at,
                 });
             }
@@ -66,7 +71,7 @@ async fn me(State(state): State<ApiState>, Auth(ctx): Auth) -> Result<Json<Value
         .into_iter()
         .map(|org| {
             let role = if ctx.principal.is_org_admin(&org.id) { Role::Admin } else { Role::Member };
-            MembershipView { org, role, sso_required: false, suspended_at: None }
+            MembershipView { org, role, sso_required: false, blocked: None, suspended_at: None }
         })
         .collect();
     Ok(Json(json!({ "kind": "token", "token": token, "user": ctx.principal.user(), "memberships": memberships })))

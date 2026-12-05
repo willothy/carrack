@@ -194,6 +194,11 @@ pub async fn token(
         if let Some(SqlJson(amr)) = &amr {
             claims["amr"] = json!(amr);
         }
+        // Servers check the session is still signed in and end theirs when
+        // it is not (`POST /v1/servers/sessions`).
+        if let Some(session) = &session_id {
+            claims["sid"] = json!(session);
+        }
         let extra = json!({
             "iss": cloud.issuer,
             "aud": client.id(),

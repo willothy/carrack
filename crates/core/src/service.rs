@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use axum::{
@@ -28,6 +28,7 @@ use crate::{
     limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
     model::{BlobLink, Org, Package, Registry, new_id, validate_slug},
+    security::{CloudSessions, OrgSecurity, SecurityBlock},
     upstream::Upstreams,
 };
 use gantry_outbound::Policy;
@@ -62,6 +63,8 @@ pub struct Gantry {
     /// Names this process when it takes leases.
     pub(crate) instance_id: String,
     pub(crate) session_keys_reloaded: Mutex<Option<std::time::Instant>>,
+    /// The linked Gantry Cloud, asked whether cloud sessions are still live.
+    cloud_sessions: OnceLock<Arc<dyn CloudSessions>>,
 }
 
 /// Who is making a request and from where.
@@ -118,6 +121,7 @@ impl Gantry {
             last_touched: Mutex::default(),
             instance_id: new_id(),
             session_keys_reloaded: Mutex::default(),
+            cloud_sessions: OnceLock::new(),
         };
         gantry.load_session_keys().await?;
         Ok(gantry)
@@ -144,6 +148,12 @@ impl Gantry {
         self.body_limits = body_limits;
         self.uploads = uploads;
         self
+    }
+
+    /// Ends sessions signed in through Gantry Cloud once the cloud session
+    /// that opened them is signed out there. Set once, by cloud mode.
+    pub fn set_cloud_sessions(&self, cloud: Arc<dyn CloudSessions>) {
+        let _ = self.cloud_sessions.set(cloud);
     }
 
     /// Sets where client addresses come from (`GANTRY_CLIENT_IP_HEADER`).
@@ -281,12 +291,32 @@ impl Gantry {
                 if user.suspended_at.is_some() {
                     return Err(Error::Unauthenticated);
                 }
+                if let Some(cloud) = self.cloud_sessions.get() {
+                    let record = self.sign_in_of(&token, &mut sign_in).await?;
+                    if let Some(sid) = record.and_then(|r| r.cloud_session.clone())
+                        && !cloud.live(&sid).await
+                    {
+                        let audit = AuditRecord {
+                            org_id: None,
+                            actor: Actor::system(),
+                            action: "token.revoke".into(),
+                            target: token.id.clone(),
+                            details: serde_json::json!({ "reason": "cloud.session.ended" }),
+                            ip: ip.map(|ip| ip.to_string()),
+                            user_agent: None,
+                        };
+                        self.meta.revoke_token(&token.id, &audit).await?;
+                        return Err(Error::Unauthenticated);
+                    }
+                }
                 for membership in self.meta.user_memberships(user_id).await? {
                     if membership.suspended_at.is_some() {
                         continue;
                     }
                     let mut access = self.user_access(&membership.org_id, user_id).await?;
-                    if self.sso_blocks(&membership.org_id, &token, &user, &mut sign_in).await? {
+                    if self.sso_blocks(&membership.org_id, &token, &user, &mut sign_in).await?
+                        || self.org_security_blocks(&membership.org_id, &token, &mut sign_in).await?.is_some()
+                    {
                         access.role = None;
                         access.grants.clear();
                     }
@@ -297,6 +327,48 @@ impl Gantry {
             _ => None,
         };
         Ok(Principal::Token(Arc::new(Credential { token, user, orgs })))
+    }
+
+    /// How the credential signed in, loaded once into `sign_in`.
+    async fn sign_in_of<'a>(
+        &self,
+        token: &Token,
+        sign_in: &'a mut Option<Option<SignIn>>,
+    ) -> Result<Option<&'a SignIn>> {
+        if sign_in.is_none() {
+            *sign_in = Some(self.meta.session_sign_in(&token.id).await?);
+        }
+        Ok(sign_in.as_ref().and_then(Option::as_ref))
+    }
+
+    /// What the org's sign-in rules keep out, when the org has any: see
+    /// [`Gantry::security_blocks`].
+    pub async fn org_security_blocks(
+        &self,
+        org_id: &str,
+        token: &Token,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<Option<SecurityBlock>> {
+        match self.meta.org_security(org_id).await? {
+            Some(security) => self.security_blocks(&security, token, sign_in).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Whether `security` keeps a session out of its org. Only Gantry Cloud
+    /// sessions (which act in every membership) are held to sign-in rules:
+    /// per-org SSO sessions answer to the org's IdP, and API tokens are not
+    /// sign-ins. `sign_in` caches the session's record across orgs.
+    pub async fn security_blocks(
+        &self,
+        security: &OrgSecurity,
+        token: &Token,
+        sign_in: &mut Option<Option<SignIn>>,
+    ) -> Result<Option<SecurityBlock>> {
+        if token.kind != TokenKind::Session || token.org_id.is_some() {
+            return Ok(None);
+        }
+        Ok(security.blocks(self.sign_in_of(token, sign_in).await?))
     }
 
     /// Whether SSO enforcement keeps a session or user-bound token out of an
@@ -332,10 +404,7 @@ impl Gantry {
         sign_in: &mut Option<Option<SignIn>>,
     ) -> Result<bool> {
         let Some(domain) = self.verified_domain_of(org_id, &user.email).await? else { return Ok(false) };
-        if sign_in.is_none() {
-            *sign_in = Some(self.meta.session_sign_in(&token.id).await?);
-        }
-        let record = sign_in.as_ref().and_then(Option::as_ref);
+        let record = self.sign_in_of(token, sign_in).await?;
         Ok(!self.sign_in_satisfies(org_id, &domain, record).await?)
     }
 

@@ -251,7 +251,7 @@ export type ServerSession = {
 }
 
 /** How people sign in for an org: through Gantry Cloud, `github`, `email`, or `sso` (their company's). */
-export type SignInMethod = 'github' | 'email' | 'sso'
+export type SignInMethod = 'github' | 'google' | 'email' | 'sso'
 /** An org's sign-in rules for sessions from Gantry Cloud. `allowed_methods` null allows every method. */
 export type OrgSecurity = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null; updated_at: string | null; updated_by: string | null }
 export type OrgSecurityUpdate = { require_two_factor: boolean; allowed_methods: SignInMethod[] | null }

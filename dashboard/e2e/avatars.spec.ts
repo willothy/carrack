@@ -11,7 +11,11 @@ const dir = process.env.SCREENSHOTS_DIR
 /** The drawing, without the size it was drawn at. */
 const face = (src: string | null) => src?.replace(/width='\d+' height='\d+'/, '')
 
-test('users, orgs, and teams get generated avatars from their ids, the same everywhere', async ({ page }) => {
+test('users, orgs, and teams get generated avatars from their ids, the same everywhere', async ({ page, browser }) => {
+  // grace is a member once she has signed in, which other tests may not have done yet.
+  const graces = await browser.newContext()
+  await signIn(await graces.newPage(), 'grace@example.com')
+  await graces.close()
   const external: string[] = []
   page.on('request', (r) => {
     if (!r.url().startsWith('http://localhost') && !r.url().startsWith('data:')) external.push(r.url())

@@ -79,6 +79,9 @@ pub fn app_with(gantry: Arc<Gantry>, settings: Settings) -> Router {
         Box::new(gantry_npm::Npm),
         Box::new(gantry_cargo::Cargo),
     ];
+    if let Some(cloud) = &settings.cloud {
+        gantry.set_cloud_sessions(cloud.clone());
+    }
     let health =
         health::Health { gantry: gantry.clone(), cloud: settings.cloud.clone(), draining: settings.draining.clone() };
     let limiter = Arc::new(limits::Limiter::new(gantry.clone(), settings.limits.clone()));
