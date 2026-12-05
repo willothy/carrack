@@ -604,3 +604,5 @@ reuses the dashboard's theme (`pnpm check` fails when the copies differ), deploy
 cd site && pnpm install && pnpm dev      # http://localhost:5301
 pnpm build && pnpm test                  # static build and Playwright smoke tests
 ```
+
+<!-- throwaway filter test -->
