@@ -108,10 +108,12 @@ impl Exporter {
         Self { gantry, sinks, holder: new_id() }
     }
 
-    /// Exports every `interval`, while holding the lease.
-    pub async fn run(self, interval: Duration) {
+    /// Exports every `interval`, while holding the lease. The lease outlives
+    /// a pass by far, and a replica that dies without releasing it holds
+    /// exports up for at most its 30 seconds.
+    pub async fn run(self: Arc<Self>, interval: Duration) {
         loop {
-            match self.gantry.meta.acquire_lease(LEASE, &self.holder, TimeDelta::minutes(2)).await {
+            match self.gantry.meta.acquire_lease(LEASE, &self.holder, TimeDelta::seconds(30)).await {
                 Ok(true) => {
                     if let Err(err) = self.export().await {
                         tracing::warn!(error = %err, "exporting the audit log");
@@ -122,6 +124,12 @@ impl Exporter {
             }
             tokio::time::sleep(interval).await;
         }
+    }
+
+    /// Gives up the lease, so a replacement (or the next start) exports at
+    /// once. Stop `run` first.
+    pub async fn release(&self) -> anyhow::Result<()> {
+        Ok(self.gantry.meta.release_lease(LEASE, &self.holder).await?)
     }
 
     /// Exports what each sink has not yet received, chain by chain; returns

@@ -137,15 +137,16 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
     tokio::spawn(Arc::new(Deliverer::new(gantry.clone(), encryption_key.clone(), webhooks.clone())).run());
     let sinks = audit_sinks(&args, &secrets, &gantry)?;
-    if !sinks.is_empty() {
+    let exporter = (!sinks.is_empty()).then(|| {
         tracing::info!(
             bucket = args.audit_export_bucket,
             url = args.audit_export_url.as_ref().map(|u| u.as_str()),
             "exporting the audit log"
         );
-        let interval = audit_export::interval(args.audit_export_roll_after.0);
-        tokio::spawn(Exporter::new(gantry.clone(), sinks).run(interval));
-    }
+        let exporter = Arc::new(Exporter::new(gantry.clone(), sinks));
+        let task = tokio::spawn(exporter.clone().run(audit_export::interval(args.audit_export_roll_after.0)));
+        (exporter, task)
+    });
     let settings = Settings { dashboard_origins: args.dashboard_origins, encryption_key, gc, cloud, webhooks };
     let app = gantry_server::app_with(gantry, settings);
     // A fenced store refuses every write, so stop like on SIGTERM and exit
@@ -181,6 +182,13 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown)
         .await?;
+    if let Some((exporter, task)) = exporter {
+        task.abort();
+        let _ = task.await;
+        if let Err(err) = exporter.release().await {
+            tracing::warn!(error = %err, "releasing the audit export lease");
+        }
+    }
     if let Some(reason) = fenced.get() {
         bail!("stopped: another gantry took over the metadata log ({reason})");
     }
