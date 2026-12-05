@@ -10,6 +10,9 @@ export type Credential = {
   kind: 'token' | 'user'
   /** The token's name, or the user's name or email. */
   name: string
+  /** The signed-in user's email and id; tokens have none. */
+  email?: string
+  userId?: string
   /** Every org the identity belongs to, for the org switcher. */
   memberships: Membership[]
   /**
@@ -18,7 +21,7 @@ export type Credential = {
    */
   actsIn: string[]
   expiresAt: string | null
-  /** Instance administrator tokens run garbage collection. */
+  /** Instance administrators (tokens, or users holding the role) run the instance pages. */
   instanceAdmin?: boolean
 }
 
@@ -87,9 +90,12 @@ export async function identify(client: Client, token: string, expiresAt: string 
       token,
       kind: 'user',
       name: me.user.name || me.user.email,
+      email: me.user.email,
+      userId: me.user.id,
       memberships: me.memberships,
       actsIn: sessionOrg ? [sessionOrg] : slugs(me.memberships),
       expiresAt: expiresAt ?? me.session?.expires_at ?? null,
+      instanceAdmin: me.instance_admin === true,
     }
   }
   if ('memberships' in me) {

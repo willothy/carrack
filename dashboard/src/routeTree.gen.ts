@@ -11,6 +11,8 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as OrgRouteImport } from './routes/$org'
+import { Route as AccountRouteImport } from './routes/account'
+import { Route as AdminRouteImport } from './routes/admin'
 import { Route as OrgsRouteImport } from './routes/orgs'
 import { Route as ReadyzRouteImport } from './routes/readyz'
 import { Route as SelfHostRouteImport } from './routes/self-host'
@@ -19,9 +21,16 @@ import { Route as OrgIndexRouteImport } from './routes/$org.index'
 import { Route as OrgAuditRouteImport } from './routes/$org.audit'
 import { Route as OrgGcRouteImport } from './routes/$org.gc'
 import { Route as OrgMembersRouteImport } from './routes/$org.members'
+import { Route as OrgSecurityRouteImport } from './routes/$org.security'
 import { Route as OrgSsoRouteImport } from './routes/$org.sso'
 import { Route as OrgTokensRouteImport } from './routes/$org.tokens'
 import { Route as OrgTrustRouteImport } from './routes/$org.trust'
+import { Route as AccountIndexRouteImport } from './routes/account.index'
+import { Route as AccountSecurityRouteImport } from './routes/account.security'
+import { Route as AccountSessionsRouteImport } from './routes/account.sessions'
+import { Route as AccountTokensRouteImport } from './routes/account.tokens'
+import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminGcRouteImport } from './routes/admin.gc'
 import { Route as CloudCallbackRouteImport } from './routes/cloud.callback'
 import { Route as SelfHostIndexRouteImport } from './routes/self-host.index'
 import { Route as SelfHostSlugRouteImport } from './routes/self-host.$slug'
@@ -39,6 +48,16 @@ const IndexRoute = IndexRouteImport.update({
 const OrgRoute = OrgRouteImport.update({
   id: '/$org',
   path: '/$org',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AccountRoute = AccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminRoute = AdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OrgsRoute = OrgsRouteImport.update({
@@ -81,6 +100,11 @@ const OrgMembersRoute = OrgMembersRouteImport.update({
   path: '/members',
   getParentRoute: () => OrgRoute,
 } as any)
+const OrgSecurityRoute = OrgSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => OrgRoute,
+} as any)
 const OrgSsoRoute = OrgSsoRouteImport.update({
   id: '/sso',
   path: '/sso',
@@ -95,6 +119,36 @@ const OrgTrustRoute = OrgTrustRouteImport.update({
   id: '/trust',
   path: '/trust',
   getParentRoute: () => OrgRoute,
+} as any)
+const AccountIndexRoute = AccountIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AccountRoute,
+} as any)
+const AccountSecurityRoute = AccountSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => AccountRoute,
+} as any)
+const AccountSessionsRoute = AccountSessionsRouteImport.update({
+  id: '/sessions',
+  path: '/sessions',
+  getParentRoute: () => AccountRoute,
+} as any)
+const AccountTokensRoute = AccountTokensRouteImport.update({
+  id: '/tokens',
+  path: '/tokens',
+  getParentRoute: () => AccountRoute,
+} as any)
+const AdminIndexRoute = AdminIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminGcRoute = AdminGcRouteImport.update({
+  id: '/gc',
+  path: '/gc',
+  getParentRoute: () => AdminRoute,
 } as any)
 const CloudCallbackRoute = CloudCallbackRouteImport.update({
   id: '/cloud/callback',
@@ -142,6 +196,8 @@ const OrgRegistriesRegistryPackagesSplatRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$org': typeof OrgRouteWithChildren
+  '/account': typeof AccountRouteWithChildren
+  '/admin': typeof AdminRouteWithChildren
   '/orgs': typeof OrgsRoute
   '/readyz': typeof ReadyzRoute
   '/self-host': typeof SelfHostRouteWithChildren
@@ -149,13 +205,20 @@ export interface FileRoutesByFullPath {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/account/security': typeof AccountSecurityRoute
+  '/account/sessions': typeof AccountSessionsRoute
+  '/account/tokens': typeof AccountTokensRoute
+  '/admin/gc': typeof AdminGcRoute
   '/cloud/callback': typeof CloudCallbackRoute
   '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
+  '/account/': typeof AccountIndexRoute
+  '/admin/': typeof AdminIndexRoute
   '/self-host/': typeof SelfHostIndexRoute
   '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
   '/$org/webhooks/': typeof OrgWebhooksIndexRoute
@@ -170,13 +233,20 @@ export interface FileRoutesByTo {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/account/security': typeof AccountSecurityRoute
+  '/account/sessions': typeof AccountSessionsRoute
+  '/account/tokens': typeof AccountTokensRoute
+  '/admin/gc': typeof AdminGcRoute
   '/cloud/callback': typeof CloudCallbackRoute
   '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org': typeof OrgIndexRoute
+  '/account': typeof AccountIndexRoute
+  '/admin': typeof AdminIndexRoute
   '/self-host': typeof SelfHostIndexRoute
   '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
   '/$org/webhooks': typeof OrgWebhooksIndexRoute
@@ -187,6 +257,8 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$org': typeof OrgRouteWithChildren
+  '/account': typeof AccountRouteWithChildren
+  '/admin': typeof AdminRouteWithChildren
   '/orgs': typeof OrgsRoute
   '/readyz': typeof ReadyzRoute
   '/self-host': typeof SelfHostRouteWithChildren
@@ -194,13 +266,20 @@ export interface FileRoutesById {
   '/$org/audit': typeof OrgAuditRoute
   '/$org/gc': typeof OrgGcRoute
   '/$org/members': typeof OrgMembersRoute
+  '/$org/security': typeof OrgSecurityRoute
   '/$org/sso': typeof OrgSsoRoute
   '/$org/tokens': typeof OrgTokensRoute
   '/$org/trust': typeof OrgTrustRoute
+  '/account/security': typeof AccountSecurityRoute
+  '/account/sessions': typeof AccountSessionsRoute
+  '/account/tokens': typeof AccountTokensRoute
+  '/admin/gc': typeof AdminGcRoute
   '/cloud/callback': typeof CloudCallbackRoute
   '/self-host/$slug': typeof SelfHostSlugRoute
   '/sso/callback': typeof SsoCallbackRoute
   '/$org/': typeof OrgIndexRoute
+  '/account/': typeof AccountIndexRoute
+  '/admin/': typeof AdminIndexRoute
   '/self-host/': typeof SelfHostIndexRoute
   '/$org/webhooks/$webhook': typeof OrgWebhooksWebhookRoute
   '/$org/webhooks/': typeof OrgWebhooksIndexRoute
@@ -212,6 +291,8 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/$org'
+    | '/account'
+    | '/admin'
     | '/orgs'
     | '/readyz'
     | '/self-host'
@@ -219,13 +300,20 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/account/security'
+    | '/account/sessions'
+    | '/account/tokens'
+    | '/admin/gc'
     | '/cloud/callback'
     | '/self-host/$slug'
     | '/sso/callback'
     | '/$org/'
+    | '/account/'
+    | '/admin/'
     | '/self-host/'
     | '/$org/webhooks/$webhook'
     | '/$org/webhooks/'
@@ -240,13 +328,20 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/account/security'
+    | '/account/sessions'
+    | '/account/tokens'
+    | '/admin/gc'
     | '/cloud/callback'
     | '/self-host/$slug'
     | '/sso/callback'
     | '/$org'
+    | '/account'
+    | '/admin'
     | '/self-host'
     | '/$org/webhooks/$webhook'
     | '/$org/webhooks'
@@ -256,6 +351,8 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/$org'
+    | '/account'
+    | '/admin'
     | '/orgs'
     | '/readyz'
     | '/self-host'
@@ -263,13 +360,20 @@ export interface FileRouteTypes {
     | '/$org/audit'
     | '/$org/gc'
     | '/$org/members'
+    | '/$org/security'
     | '/$org/sso'
     | '/$org/tokens'
     | '/$org/trust'
+    | '/account/security'
+    | '/account/sessions'
+    | '/account/tokens'
+    | '/admin/gc'
     | '/cloud/callback'
     | '/self-host/$slug'
     | '/sso/callback'
     | '/$org/'
+    | '/account/'
+    | '/admin/'
     | '/self-host/'
     | '/$org/webhooks/$webhook'
     | '/$org/webhooks/'
@@ -280,6 +384,8 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   OrgRoute: typeof OrgRouteWithChildren
+  AccountRoute: typeof AccountRouteWithChildren
+  AdminRoute: typeof AdminRouteWithChildren
   OrgsRoute: typeof OrgsRoute
   ReadyzRoute: typeof ReadyzRoute
   SelfHostRoute: typeof SelfHostRouteWithChildren
@@ -302,6 +408,20 @@ declare module '@tanstack/react-router' {
       path: '/$org'
       fullPath: '/$org'
       preLoaderRoute: typeof OrgRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/account': {
+      id: '/account'
+      path: '/account'
+      fullPath: '/account'
+      preLoaderRoute: typeof AccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin': {
+      id: '/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/orgs': {
@@ -360,6 +480,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgMembersRouteImport
       parentRoute: typeof OrgRoute
     }
+    '/$org/security': {
+      id: '/$org/security'
+      path: '/security'
+      fullPath: '/$org/security'
+      preLoaderRoute: typeof OrgSecurityRouteImport
+      parentRoute: typeof OrgRoute
+    }
     '/$org/sso': {
       id: '/$org/sso'
       path: '/sso'
@@ -380,6 +507,48 @@ declare module '@tanstack/react-router' {
       fullPath: '/$org/trust'
       preLoaderRoute: typeof OrgTrustRouteImport
       parentRoute: typeof OrgRoute
+    }
+    '/account/': {
+      id: '/account/'
+      path: '/'
+      fullPath: '/account/'
+      preLoaderRoute: typeof AccountIndexRouteImport
+      parentRoute: typeof AccountRoute
+    }
+    '/account/security': {
+      id: '/account/security'
+      path: '/security'
+      fullPath: '/account/security'
+      preLoaderRoute: typeof AccountSecurityRouteImport
+      parentRoute: typeof AccountRoute
+    }
+    '/account/sessions': {
+      id: '/account/sessions'
+      path: '/sessions'
+      fullPath: '/account/sessions'
+      preLoaderRoute: typeof AccountSessionsRouteImport
+      parentRoute: typeof AccountRoute
+    }
+    '/account/tokens': {
+      id: '/account/tokens'
+      path: '/tokens'
+      fullPath: '/account/tokens'
+      preLoaderRoute: typeof AccountTokensRouteImport
+      parentRoute: typeof AccountRoute
+    }
+    '/admin/': {
+      id: '/admin/'
+      path: '/'
+      fullPath: '/admin/'
+      preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/gc': {
+      id: '/admin/gc'
+      path: '/gc'
+      fullPath: '/admin/gc'
+      preLoaderRoute: typeof AdminGcRouteImport
+      parentRoute: typeof AdminRoute
     }
     '/cloud/callback': {
       id: '/cloud/callback'
@@ -444,6 +613,7 @@ interface OrgRouteChildren {
   OrgAuditRoute: typeof OrgAuditRoute
   OrgGcRoute: typeof OrgGcRoute
   OrgMembersRoute: typeof OrgMembersRoute
+  OrgSecurityRoute: typeof OrgSecurityRoute
   OrgSsoRoute: typeof OrgSsoRoute
   OrgTokensRoute: typeof OrgTokensRoute
   OrgTrustRoute: typeof OrgTrustRoute
@@ -458,6 +628,7 @@ const OrgRouteChildren: OrgRouteChildren = {
   OrgAuditRoute: OrgAuditRoute,
   OrgGcRoute: OrgGcRoute,
   OrgMembersRoute: OrgMembersRoute,
+  OrgSecurityRoute: OrgSecurityRoute,
   OrgSsoRoute: OrgSsoRoute,
   OrgTokensRoute: OrgTokensRoute,
   OrgTrustRoute: OrgTrustRoute,
@@ -470,6 +641,35 @@ const OrgRouteChildren: OrgRouteChildren = {
 }
 
 const OrgRouteWithChildren = OrgRoute._addFileChildren(OrgRouteChildren)
+
+interface AccountRouteChildren {
+  AccountSecurityRoute: typeof AccountSecurityRoute
+  AccountSessionsRoute: typeof AccountSessionsRoute
+  AccountTokensRoute: typeof AccountTokensRoute
+  AccountIndexRoute: typeof AccountIndexRoute
+}
+
+const AccountRouteChildren: AccountRouteChildren = {
+  AccountSecurityRoute: AccountSecurityRoute,
+  AccountSessionsRoute: AccountSessionsRoute,
+  AccountTokensRoute: AccountTokensRoute,
+  AccountIndexRoute: AccountIndexRoute,
+}
+
+const AccountRouteWithChildren =
+  AccountRoute._addFileChildren(AccountRouteChildren)
+
+interface AdminRouteChildren {
+  AdminGcRoute: typeof AdminGcRoute
+  AdminIndexRoute: typeof AdminIndexRoute
+}
+
+const AdminRouteChildren: AdminRouteChildren = {
+  AdminGcRoute: AdminGcRoute,
+  AdminIndexRoute: AdminIndexRoute,
+}
+
+const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface SelfHostRouteChildren {
   SelfHostSlugRoute: typeof SelfHostSlugRoute
@@ -488,6 +688,8 @@ const SelfHostRouteWithChildren = SelfHostRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   OrgRoute: OrgRouteWithChildren,
+  AccountRoute: AccountRouteWithChildren,
+  AdminRoute: AdminRouteWithChildren,
   OrgsRoute: OrgsRoute,
   ReadyzRoute: ReadyzRoute,
   SelfHostRoute: SelfHostRouteWithChildren,
