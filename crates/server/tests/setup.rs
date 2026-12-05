@@ -75,6 +75,23 @@ impl Server {
 #[tokio::test]
 async fn the_setup_token_creates_one_administrator_once() {
     let server = start().await;
+    // An org without members (GANTRY_DEFAULT_ORG) still counts as empty.
+    let org = gantry_core::model::Org {
+        id: gantry_core::model::new_id(),
+        slug: "default".into(),
+        name: "default".into(),
+        created_at: Utc::now(),
+    };
+    let record = AuditRecord {
+        org_id: None,
+        actor: Actor::system(),
+        action: "org.create".into(),
+        target: "default".into(),
+        details: json!({}),
+        ip: None,
+        user_agent: None,
+    };
+    server.gantry.meta.create_org(&org, &record).await.unwrap();
     let token = gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().expect("an empty server");
     let other = gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().expect("another replica's");
     assert_eq!(server.me(&token).await, StatusCode::UNAUTHORIZED, "a setup token is not a credential");
@@ -128,11 +145,11 @@ async fn the_bootstrap_token_can_expire() {
     let admin = gantry_core::auth::generate_token().2;
     server.gantry.ensure_bootstrap_token_until(&admin, Some(Utc::now() - TimeDelta::seconds(1))).await.unwrap();
     assert_eq!(server.me(&admin).await, StatusCode::UNAUTHORIZED);
-    // An expired bootstrap token stays expired across restarts, and an
-    // expired administrator does not count: setup is offered.
+    // An expired bootstrap token stays expired across restarts, and a
+    // server that had an administrator is not offered setup again.
     server.gantry.ensure_bootstrap_token_until(&admin, None).await.unwrap();
     assert_eq!(server.me(&admin).await, StatusCode::UNAUTHORIZED);
-    assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_some());
+    assert!(gantry_server::setup::issue_if_needed(&server.gantry).await.unwrap().is_none());
 
     let later = gantry_core::auth::generate_token().2;
     let server = start().await;

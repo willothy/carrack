@@ -29,16 +29,19 @@ pub(crate) fn router(state: ApiState) -> Router {
     Router::new().route("/setup", get(page).post(redeem)).with_state(state)
 }
 
-/// Mints and returns a setup token when the server has no org and no usable
-/// instance administrator token; otherwise `None`.
+/// Mints and returns a setup token when the server is empty: no instance
+/// administrator token was ever created (a revoked bootstrap token counts),
+/// and no org has members (`GANTRY_DEFAULT_ORG` may have created one).
+/// Otherwise `None`.
 pub async fn issue_if_needed(gantry: &Gantry) -> gantry_core::Result<Option<String>> {
     let now = Utc::now();
-    if !gantry.meta.list_orgs().await?.is_empty() {
+    if gantry.meta.list_tokens(None).await?.iter().any(|t| t.instance_admin) {
         return Ok(None);
     }
-    let tokens = gantry.meta.list_tokens(None).await?;
-    if tokens.iter().any(|t| t.instance_admin && t.is_usable(now, None)) {
-        return Ok(None);
+    for org in gantry.meta.list_orgs().await? {
+        if !gantry.meta.list_members(&org.id).await?.is_empty() {
+            return Ok(None);
+        }
     }
     let new = NewToken {
         kind: TokenKind::Setup,
