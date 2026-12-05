@@ -1,0 +1,1 @@
+{"critical":{"identity":{"docker-reference":"localhost:5261/acme/apps/hello"},"image":{"docker-manifest-digest":"sha256:8a68501f15af3d321a29d981d3630c0ce594d4785711d79c7bc35d102f9bd31a"},"type":"cosign container image signature"},"optional":null}

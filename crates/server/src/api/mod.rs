@@ -13,6 +13,7 @@ mod orgs;
 mod packages;
 mod registries;
 mod retention;
+mod signatures;
 mod sso;
 mod teams;
 mod tokens;
@@ -60,6 +61,7 @@ pub(crate) fn router(state: ApiState) -> Router {
         .merge(gc::routes())
         .merge(keys::routes())
         .merge(retention::routes())
+        .merge(signatures::routes())
         .merge(webhooks::routes())
         .with_state(state)
 }

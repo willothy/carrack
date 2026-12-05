@@ -20,6 +20,7 @@ pub const LAYOUT: Layout = Layout {
         Section { name: "encryption", heading: "Encryption", prefixes: &["encryption_"] },
         Section { name: "cloud", heading: "Gantry Cloud", prefixes: &["cloud_"] },
         Section { name: "outbound", heading: "Outbound requests", prefixes: &["outbound_"] },
+        Section { name: "signatures", heading: "Signatures", prefixes: &["signature_"] },
         Section { name: "webhooks", heading: "Webhooks", prefixes: &["webhook_"] },
         Section { name: "audit_export", heading: "Audit export", prefixes: &["audit_export_"] },
         Section { name: "limits", heading: "Limits", prefixes: &[] },
@@ -275,6 +276,14 @@ pub struct ServeArgs {
     /// Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none.
     #[arg(help_heading = "Outbound requests", long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
     pub outbound_allow_cidrs: Vec<IpNet>,
+
+    /// A Sigstore trusted_root.json to verify keyless signatures against,
+    /// replacing the public-good root built into Gantry: a private Sigstore
+    /// deployment's (`cosign trusted-root create`), or a newer public-good
+    /// root from Sigstore's TUF repository. Read at startup; verification never
+    /// makes network calls. A registry's signature policy may carry its own.
+    #[arg(help_heading = "Signatures", long, env = "GANTRY_SIGNATURE_TRUSTED_ROOT")]
+    pub signature_trusted_root: Option<PathBuf>,
 
     /// How long a webhook delivery is retried after it is enqueued (or
     /// redelivered) before it is given up as failed.
