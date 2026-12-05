@@ -47,7 +47,7 @@ function OrgsPage() {
   // A self-hosted server with one org has nothing to choose between, unless someone asked for the list.
   const slugs = new Set(credentials.flatMap((c) => c.memberships.map((m) => m.org.slug)))
   const only = slugs.size === 1 ? [...slugs][0] : undefined
-  if (target.mode !== 'hosted' && only && !search.all && credentials.some((c) => c.actsIn.includes(only))) {
+  if (target.mode === 'self-hosted' && only && !search.all && credentials.some((c) => c.actsIn.includes(only))) {
     return <Navigate to="/$org" params={{ org: only }} replace />
   }
   return (

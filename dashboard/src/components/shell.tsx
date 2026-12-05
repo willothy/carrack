@@ -291,7 +291,8 @@ export function useAccount(): { name: string; detail: string; credential: Creden
   const credential = credentials.find((c) => c.kind === 'user') ?? scope?.credential ?? credentials[0]
   if (!credential) return { name: 'Signed out', detail: '', credential }
   if (credential.kind === 'token') return { name: credential.name, detail: 'API token', credential }
-  return { name: credential.name, detail: credential.email ?? (target.mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'), credential }
+  const via = target.mode === 'self-hosted' ? 'Single sign-on' : 'Gantry Cloud'
+  return { name: credential.name, detail: credential.email && credential.email !== credential.name ? credential.email : via, credential }
 }
 
 function AccountMenu() {
