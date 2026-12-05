@@ -78,6 +78,7 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
         Box::new(carrack_oci::Oci::new(settings.signatures.clone())),
         Box::new(carrack_npm::Npm),
         Box::new(carrack_cargo::Cargo),
+        Box::new(carrack_pypi::Pypi),
     ];
     if let Some(cloud) = &settings.cloud {
         carrack.set_cloud_sessions(cloud.clone());
