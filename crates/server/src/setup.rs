@@ -1,0 +1,156 @@
+//! First-run setup. A server that starts with an empty database and no
+//! administrator (and no `GANTRY_BOOTSTRAP_TOKEN`) logs a one-time setup
+//! token, valid for an hour. Redeeming it at `/setup` creates the first
+//! instance administrator token and spends every setup token.
+
+use axum::{
+    Form, Json, Router,
+    extract::{FromRequest, Request, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use chrono::{TimeDelta, Utc};
+use gantry_core::{
+    Ctx, Error, Gantry,
+    audit::{Actor, AuditRecord},
+    auth::{Principal, TokenKind, parse_token, secret_matches},
+    service::NewToken,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::api::{ApiState, error::ApiError};
+
+/// How long a setup token is valid.
+const SETUP_TTL: TimeDelta = TimeDelta::hours(1);
+
+pub(crate) fn router(state: ApiState) -> Router {
+    Router::new().route("/setup", get(page).post(redeem)).with_state(state)
+}
+
+/// Mints and returns a setup token when the server has no org and no usable
+/// instance administrator token; otherwise `None`.
+pub async fn issue_if_needed(gantry: &Gantry) -> gantry_core::Result<Option<String>> {
+    let now = Utc::now();
+    if !gantry.meta.list_orgs().await?.is_empty() {
+        return Ok(None);
+    }
+    let tokens = gantry.meta.list_tokens(None).await?;
+    if tokens.iter().any(|t| t.instance_admin && t.is_usable(now, None)) {
+        return Ok(None);
+    }
+    let new = NewToken {
+        kind: TokenKind::Setup,
+        org_id: None,
+        user_id: None,
+        name: "setup".to_owned(),
+        description: Some("One-time first-run setup token".to_owned()),
+        grants: Vec::new(),
+        instance_admin: false,
+        allowed_cidrs: Vec::new(),
+        expires_at: Some(now + SETUP_TTL),
+    };
+    let audit = AuditRecord {
+        org_id: None,
+        actor: Actor::system(),
+        action: "setup.token".to_owned(),
+        target: String::new(),
+        details: json!({ "expires_at": new.expires_at }),
+        ip: None,
+        user_agent: None,
+    };
+    let (_, full) = gantry.mint_token(new, None, audit).await?;
+    Ok(Some(full))
+}
+
+#[derive(Deserialize)]
+struct Redeem {
+    token: String,
+    /// The administrator token's name.
+    name: Option<String>,
+}
+
+async fn page() -> Html<String> {
+    Html(layout(
+        r#"<p>Enter the one-time setup token from the server's log to create the first administrator token.</p>
+<form method="post" action="/setup">
+<label>Setup token <input name="token" type="password" autocomplete="off" required></label>
+<label>Token name <input name="name" value="admin"></label>
+<button type="submit">Create administrator token</button>
+</form>"#,
+    ))
+}
+
+fn layout(body: &str) -> String {
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>Gantry setup</title>
+<style>body{{font:16px system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem}}label{{display:block;margin:1rem 0}}input{{display:block;width:100%;padding:.4rem;font:inherit}}code{{word-break:break-all}}</style>
+</head><body><h1>Gantry setup</h1>{body}</body></html>"#
+    )
+}
+
+/// `POST /setup` with JSON or a form: spends the setup token and returns a
+/// new instance administrator token, as JSON or a page showing it once.
+async fn redeem(State(state): State<ApiState>, request: Request) -> Result<Response, ApiError> {
+    let json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    let ctx = Ctx {
+        principal: Principal::Anonymous,
+        ip: state.gantry.client_ip(request.headers(), request.extensions()),
+        user_agent: request.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_owned),
+    };
+    let body = if json {
+        Json::<Redeem>::from_request(request, &()).await.map_err(|e| Error::invalid(e.body_text()))?.0
+    } else {
+        Form::<Redeem>::from_request(request, &()).await.map_err(|e| Error::invalid(e.body_text()))?.0
+    };
+    let (token, secret) = create_admin(&state.gantry, &ctx, &body).await?;
+    tracing::info!(token = token, "setup created the first administrator token");
+    if json {
+        return Ok((StatusCode::CREATED, Json(json!({ "id": token, "token": secret }))).into_response());
+    }
+    let shown = format!(
+        "<p>Your administrator token, shown only this once:</p><p><code>{secret}</code></p>\
+         <p>Use it as a bearer token with the management API, then create narrower tokens for everyday use.</p>"
+    );
+    Ok((StatusCode::CREATED, Html(layout(&shown))).into_response())
+}
+
+async fn create_admin(gantry: &Gantry, ctx: &Ctx, body: &Redeem) -> Result<(String, String), Error> {
+    let (id, secret) = parse_token(body.token.trim()).ok_or(Error::Unauthenticated)?;
+    let (token, hash) = gantry.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
+    if token.kind != TokenKind::Setup || !secret_matches(secret, &hash) || !token.is_usable(Utc::now(), None) {
+        return Err(Error::Unauthenticated);
+    }
+    let spend = ctx.audit(None, "setup.complete", id, json!({}));
+    // Revoking is the single use: of two requests, one revokes it.
+    if !gantry.meta.revoke_token(id, &spend).await? {
+        return Err(Error::Unauthenticated);
+    }
+    let name = body.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("admin").to_owned();
+    let new = NewToken {
+        kind: TokenKind::Api,
+        org_id: None,
+        user_id: None,
+        name,
+        description: Some("Created by first-run setup".to_owned()),
+        grants: Vec::new(),
+        instance_admin: true,
+        allowed_cidrs: Vec::new(),
+        expires_at: None,
+    };
+    let audit =
+        ctx.audit(None, "token.create", "", json!({ "name": new.name, "instance_admin": true, "source": "setup" }));
+    let (admin, full) = gantry.mint_token(new, None, audit).await?;
+    // Other replicas may have logged setup tokens of their own.
+    for other in gantry.meta.list_tokens(None).await? {
+        if other.kind == TokenKind::Setup && other.revoked_at.is_none() {
+            gantry.meta.revoke_token(&other.id, &ctx.audit(None, "setup.complete", &other.id, json!({}))).await?;
+        }
+    }
+    Ok((admin.id, full))
+}

@@ -13,6 +13,7 @@ use gantry_core::{
     model::{Org, new_id, validate_slug},
     outbound,
     service::GantryConfig,
+    session_keys::SessionKeyPolicy,
 };
 use gantry_server::{
     Settings,
@@ -81,7 +82,17 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let gantry = Arc::new(gantry);
     let cloud = cloud_mode(&args, &secrets)?;
     if let Some(token) = &secrets.bootstrap_token {
-        gantry.ensure_bootstrap_token(&token.get()).await?;
+        let expires = args.bootstrap_token_expires.as_ref().map(|e| e.from(chrono::Utc::now()));
+        gantry.ensure_bootstrap_token_until(&token.get(), expires).await?;
+    } else if cloud.is_none()
+        && let Some(token) = gantry_server::setup::issue_if_needed(&gantry).await?
+    {
+        tracing::warn!(
+            setup_url = %args.public_url.join("setup")?,
+            setup_token = %token,
+            "no administrator exists yet: open the setup URL within an hour and enter the one-time setup token to \
+             create the first instance administrator token"
+        );
     }
     if let Some(slug) = &args.default_org {
         ensure_org(&gantry, slug).await?;
@@ -90,6 +101,8 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     let listener =
         tokio::net::TcpListener::bind(args.listen).await.with_context(|| format!("binding {}", args.listen))?;
     tracing::info!(listen = %args.listen, public_url = %args.public_url, storage = storage_location, meta = metadata.location, "gantry listening");
+    let policy = SessionKeyPolicy { rotation: args.session_key_rotation.0, ..Default::default() };
+    tokio::spawn(gantry.clone().rotate_session_keys_every(policy));
     if let Ok(interval) = args.gc_interval.0.to_std()
         && !interval.is_zero()
     {

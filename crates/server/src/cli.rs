@@ -162,9 +162,20 @@ pub struct ServeArgs {
     pub gc_test_mode: bool,
 
     /// An instance administrator token from `gantry token generate`, for
-    /// automation.
+    /// automation. Without it, the first start of an empty server logs a
+    /// one-time setup URL and token instead. Revoke it once setup is done.
     #[arg(help_heading = "Authentication", long, env = "GANTRY_BOOTSTRAP_TOKEN", hide_env_values = true)]
     pub bootstrap_token: Option<SecretRef>,
+    /// When the bootstrap token expires: an RFC 3339 time, or a period like
+    /// 24h from when the token is created (its first start).
+    #[arg(help_heading = "Authentication", long, env = "GANTRY_BOOTSTRAP_TOKEN_EXPIRES")]
+    pub bootstrap_token_expires: Option<Expiry>,
+    /// How long each key signing protocol sessions (docker's bearer tokens)
+    /// signs before a new one takes over. Replaced keys verify only until the
+    /// sessions they signed expire. Replicas sharing a database rotate once,
+    /// under a lease, and pick up new keys without a restart.
+    #[arg(help_heading = "Authentication", long, env = "GANTRY_SESSION_KEY_ROTATION", default_value = "24h")]
+    pub session_key_rotation: Period,
 
     /// Base64 of a 32-byte key that encrypts stored secrets (`openssl rand
     /// -base64 32`): IdP client secrets, upstream passwords, and Gantry Cloud
@@ -225,4 +236,31 @@ pub struct ServeArgs {
     /// Artifactory or Keycloak: `10.0.0.0/8,fd00::/8`. Default: none.
     #[arg(help_heading = "Outbound requests", long, env = "GANTRY_OUTBOUND_ALLOW_CIDRS", value_delimiter = ',')]
     pub outbound_allow_cidrs: Vec<IpNet>,
+}
+
+/// An absolute expiry, or one relative to when something is created.
+#[derive(Clone, Debug)]
+pub enum Expiry {
+    At(chrono::DateTime<chrono::Utc>),
+    After(Period),
+}
+
+impl std::str::FromStr for Expiry {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        if let Ok(at) = chrono::DateTime::parse_from_rfc3339(s) {
+            return Ok(Self::At(at.into()));
+        }
+        s.parse::<Period>().map(Self::After).map_err(|_| format!("{s:?} is neither an RFC 3339 time nor a period"))
+    }
+}
+
+impl Expiry {
+    pub fn from(&self, created: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        match self {
+            Self::At(at) => *at,
+            Self::After(period) => created + period.0,
+        }
+    }
 }

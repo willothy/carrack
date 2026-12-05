@@ -43,6 +43,9 @@ pub fn gc(args: &ServeArgs) -> anyhow::Result<GcConfig> {
 /// Refuses combinations that cannot work, then reads every secret.
 pub fn check(args: &ServeArgs) -> anyhow::Result<Secrets> {
     gc(args)?;
+    if args.session_key_rotation.0 < TimeDelta::minutes(5) {
+        bail!("GANTRY_SESSION_KEY_ROTATION must be at least 5m");
+    }
     let turso_url = turso_url(args);
     if args.meta_log.is_some() && (args.database_url.is_some() || turso_url.is_some()) {
         bail!(
