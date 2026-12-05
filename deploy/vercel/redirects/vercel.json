@@ -5,47 +5,47 @@
   "outputDirectory": "public",
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "gantry.willothy.dev"
         }
       ],
-      "destination": "https://carrack.dev/:path*",
+      "destination": "https://carrack.dev/$1",
       "statusCode": 301
     },
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "console.gantry.willothy.dev"
         }
       ],
-      "destination": "https://console.carrack.dev/:path*",
+      "destination": "https://console.carrack.dev/$1",
       "statusCode": 301
     },
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "auth.gantry.willothy.dev"
         }
       ],
-      "destination": "https://auth.carrack.dev/:path*",
+      "destination": "https://auth.carrack.dev/$1",
       "statusCode": 301
     },
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "registry.gantry.willothy.dev"
         }
       ],
-      "destination": "https://registry.carrack.dev/:path*",
+      "destination": "https://registry.carrack.dev/$1",
       "statusCode": 301
     }
   ]
