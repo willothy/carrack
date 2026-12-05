@@ -4,7 +4,7 @@ import { cloudClientId, cloudRedirectUri } from './pkce'
 
 /**
  * Carrack Cloud's API (handoffs/cloud-contract.md), used by the hosted dashboard's Self-host area and company SSO setup. The browser calls
- * the cloud directly with a `gtc_` token from the cloud's own code flow; like server credentials, the token lives in
+ * the cloud directly with a `ckc_` token from the cloud's own code flow; like server credentials, the token lives in
  * this tab's sessionStorage only.
  */
 

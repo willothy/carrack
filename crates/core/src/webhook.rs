@@ -44,7 +44,7 @@ pub const EVENT_TYPES: &[&str] = &[
 pub const PING: &str = "ping";
 
 /// Prefix of signing secrets.
-pub const SECRET_PREFIX: &str = "gtw_";
+pub const SECRET_PREFIX: &str = "ckw_";
 
 /// Longest response body kept in the delivery log.
 pub const RESPONSE_SNIPPET: usize = 1024;
@@ -189,7 +189,7 @@ pub fn ping_payload(event_id: &str, at: DateTime<Utc>, org_slug: &str, webhook: 
     .to_string()
 }
 
-/// A new signing secret: `gtw_` and 40 random alphanumerics. The HMAC key
+/// A new signing secret: `ckw_` and 40 random alphanumerics. The HMAC key
 /// is the whole string.
 pub fn generate_secret() -> String {
     let random: String = rand::rng().sample_iter(Alphanumeric).take(40).map(char::from).collect();

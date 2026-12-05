@@ -143,7 +143,7 @@ function TokenStep({ onDone }: { onDone: (admin: string) => void }) {
       <CardHeader>
         <CardTitle>Setup token</CardTitle>
         <CardDescription>
-          A new server logs a one-time setup token when it starts with an empty database. It looks like <span className="font-mono">gty_…</span> and works
+          A new server logs a one-time setup token when it starts with an empty database. It looks like <span className="font-mono">cky_…</span> and works
           for an hour.
         </CardDescription>
       </CardHeader>

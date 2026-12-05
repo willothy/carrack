@@ -222,13 +222,13 @@ sso_session() {
 step "self-hosted: ada signs in through Keycloak"
 self_jar="$work/self-jar"
 ada=$(sso_session "$self" /auth/acme/login ada "$self_jar")
-[[ $ada == gtu_* ]] || fail "no session"
+[[ $ada == cku_* ]] || fail "no session"
 api "$self" "$ada" GET /me | jq -c '{email: .user.email, name: .user.name, memberships: [.memberships[] | {org: .org.slug, role}]}'
 test "$(api "$self" "$self_admin" GET /orgs/acme/teams/eng | jq -r '.members[0].source')" = idp || fail "team sync"
 
 step "self-hosted: the session creates a token that pulls"
 token=$(api "$self" "$ada" POST /orgs/acme/tokens '{"name":"ci","grants":[{"registries":"containers","actions":["read"]}]}' | jq -r .secret)
-[[ $token == gty_* ]] || fail "no token"
+[[ $token == cky_* ]] || fail "no token"
 pull_image "localhost:$self_port" "$token" acme/containers/hello:1
 echo "pulled acme/containers/hello:1 with ada's token"
 
@@ -320,7 +320,7 @@ while [[ $next != "$dashboard"* ]]; do
 done
 cloud_ada=$(curl -sf "$hosted/auth/token" -H 'content-type: application/json' \
   -d "{\"code\":\"$(param code "$next")\",\"code_verifier\":\"$verifier\"}" | jq -r .token)
-[[ $cloud_ada == gtu_* ]] || fail "no hosted session"
+[[ $cloud_ada == cku_* ]] || fail "no hosted session"
 api "$hosted" "$cloud_ada" GET /me | jq -c '{email: .user.email, session: .session}'
 
 step "cloud mode: ada creates an org; her session's token pulls"

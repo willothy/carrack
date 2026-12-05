@@ -92,7 +92,7 @@ next=$(redirect -G "$cloud/oauth/authorize" --data-urlencode response_type=code 
 cloud_token=$(curl -sf "$cloud/oauth/token" -d grant_type=authorization_code --data-urlencode "code=$(param code "$next")" \
   --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=carrack-dashboard \
   --data-urlencode "code_verifier=$verifier" | jq -r .access_token)
-[[ $cloud_token == gtc_* ]] || fail "no cloud token"
+[[ $cloud_token == ckc_* ]] || fail "no cloud token"
 capi() { curl -sf -X "$1" "$cloud/v1$2" -H "Authorization: Bearer $cloud_token" -H 'content-type: application/json' ${3:+-d "$3"}; }
 capi GET /me | jq -c '{email: .user.email, tenants}'
 
@@ -132,7 +132,7 @@ server_session() {
 step "sign ada in to both servers through the cloud"
 hosted_session=$(server_session "$hosted")
 linked_session=$(server_session "$linked")
-[[ $hosted_session == gtu_* && $linked_session == gtu_* ]] || fail "no sessions"
+[[ $hosted_session == cku_* && $linked_session == cku_* ]] || fail "no sessions"
 api() { local base=$1 cred=$2 method=$3 path=$4; curl -sf -X "$method" "$base/api/v1$path" -H "Authorization: Bearer $cred" -H 'content-type: application/json' ${5:+-d "$5"}; }
 api "$linked" "$linked_session" GET /me | jq -c '{kind, email: .user.email, memberships, session}'
 test "$(api "$linked" "$linked_session" GET /orgs | jq length)" = 0 || fail "an uninvited user sees orgs"

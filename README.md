@@ -33,7 +33,7 @@ docker run -p 8080:8080 -v carrack-data:/data \
 
 On its first start an empty server logs a setup URL and a one-time setup token, valid for an hour. Open
 `https://registry.example.com/setup`, enter the token, and keep the instance administrator token it shows
-(`export CARRACK_TOKEN=gty_…`, as the examples below use it). The dashboard's `/setup` does the same and goes on to
+(`export CARRACK_TOKEN=cky_…`, as the examples below use it). The dashboard's `/setup` does the same and goes on to
 create the first org and connect its single sign-on; the first person to sign in through it within the hour becomes
 an instance administrator. Instance administrator is a role people hold: they grant and revoke it to each other under
 Instance → Administrators (`GET /api/v1/instance/admins`, `PUT`/`DELETE /api/v1/instance/admins/{user}`, audited), and
@@ -67,7 +67,7 @@ For npm, create a registry with `"format": "npm"` and point `.npmrc` at it with 
 
 ```ini
 registry=https://registry.example.com/npm/acme/js/
-//registry.example.com/npm/acme/js/:_authToken=gty_...
+//registry.example.com/npm/acme/js/:_authToken=cky_...
 ```
 
 To send only one scope to Carrack, use `@acme:registry=https://registry.example.com/npm/acme/js/` instead of
@@ -215,7 +215,7 @@ curl -X PUT https://registry.example.com/api/v1/orgs/acme/sso/enforcement -d '{"
   -H "Authorization: Bearer $CARRACK_TOKEN" -H 'content-type: application/json'
 ```
 
-People sign in through the dashboard and get a session (`gtu_…`) that works with the API and with docker, npm,
+People sign in through the dashboard and get a session (`cku_…`) that works with the API and with docker, npm,
 and cargo. Tokens they create are bound to them and never do more than they can. For CI, add a trust policy and
 exchange the job's OIDC token instead of storing a secret:
 
@@ -231,7 +231,7 @@ curl -X POST https://registry.example.com/api/v1/orgs/acme/trust-policies \
 jwt=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
   "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://registry.example.com" | jq -r .value)
 curl -s https://registry.example.com/auth/oidc/exchange -H 'content-type: application/json' \
-  -d "{\"org\": \"acme\", \"token\": \"$jwt\"}" | jq -r .token   # a gty_ token for 15 minutes
+  -d "{\"org\": \"acme\", \"token\": \"$jwt\"}" | jq -r .token   # a cky_ token for 15 minutes
 ```
 
 ### Carrack Cloud
@@ -242,7 +242,7 @@ dashboard's Self-host area, or `POST /v1/tenants`), then start the server with i
 ```sh
 docker run -p 8080:8080 -v carrack:/data \
   -e CARRACK_PUBLIC_URL=https://registry.acme.com -e CARRACK_ENCRYPTION_KEYS="k1=$(openssl rand -base64 32)" \
-  -e CARRACK_CLOUD_URL=https://cloud.carrack.dev -e CARRACK_CLOUD_REGISTRATION_TOKEN=gtr_… carrack
+  -e CARRACK_CLOUD_URL=https://cloud.carrack.dev -e CARRACK_CLOUD_REGISTRATION_TOKEN=ckr_… carrack
 ```
 
 On startup the server registers its public URL and a public key it just made (the cloud calls it back to check it

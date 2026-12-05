@@ -350,7 +350,7 @@ function RevokeToken({ token }: { token: Token }) {
       setOpen(false)
     },
   })
-  const self = scope.credential.kind === 'token' && scope.credential.token.startsWith(`gty_${token.id}_`)
+  const self = scope.credential.kind === 'token' && scope.credential.token.startsWith(`cky_${token.id}_`)
   return (
     <ConfirmDialog
       trigger={

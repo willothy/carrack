@@ -113,7 +113,7 @@ next=$(redirect -G "$cloud/oauth/authorize" --data-urlencode response_type=code 
 cloud_token=$(curl -sf "$cloud/oauth/token" -d grant_type=authorization_code --data-urlencode "code=$(param code "$next")" \
   --data-urlencode "redirect_uri=$dashboard/cloud/callback" -d client_id=carrack-dashboard \
   --data-urlencode "code_verifier=$verifier" | jq -r .access_token)
-[[ $cloud_token == gtc_* ]] || fail "no cloud token"
+[[ $cloud_token == ckc_* ]] || fail "no cloud token"
 registration=$(curl -sf "$cloud/v1/tenants" -H "Authorization: Bearer $cloud_token" -H 'content-type: application/json' \
   -d '{"slug":"umbrella","display_name":"Umbrella"}' | jq -r .registration_token)
 linked_admin=$("$carrack" token generate)

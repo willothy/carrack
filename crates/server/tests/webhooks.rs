@@ -272,7 +272,7 @@ async fn deliveries_are_signed_and_carry_the_audit_event() {
     let published = server.audit("version.publish").await;
     let push = received.iter().find(|r| r.event == "version.publish").unwrap();
     assert!(verify_signature(&push.signature, &secret, &push.body, now(), 300), "{}", push.signature);
-    assert!(!verify_signature(&push.signature, "gtw_wrong", &push.body, now(), 300));
+    assert!(!verify_signature(&push.signature, "ckw_wrong", &push.body, now(), 300));
     let payload: Value = serde_json::from_slice(&push.body).unwrap();
     assert_eq!(payload["id"], published[0]["id"]);
     assert_eq!(push.event_id, payload["id"].as_str().unwrap());

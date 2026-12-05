@@ -91,7 +91,7 @@ test "$(sed -E 's/.*[?&]state=([^&]+).*/\1/' <<<"$next")" = dashboard-state
 
 session=$(curl -sf "$base/auth/token" -H 'content-type: application/json' \
   -d "{\"code\":\"$code\",\"code_verifier\":\"$verifier\"}" | jq -r .token)
-[[ $session == gtu_* ]] || { echo "no session"; exit 1; }
+[[ $session == cku_* ]] || { echo "no session"; exit 1; }
 if curl -sf "$base/auth/token" -H 'content-type: application/json' \
   -d "{\"code\":\"$code\",\"code_verifier\":\"$verifier\"}" >/dev/null; then
   echo "a sign-in code worked twice"; exit 1

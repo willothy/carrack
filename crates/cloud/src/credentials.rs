@@ -8,11 +8,11 @@ use carrack_core::{
 use rand::{Rng, distr::Alphanumeric};
 
 /// Browser sessions on the cloud's pages (the `carrack_cloud` cookie).
-pub const SESSION_PREFIX: &str = "gcs_";
+pub const SESSION_PREFIX: &str = "ccs_";
 /// Cloud API tokens.
-pub const TOKEN_PREFIX: &str = "gtc_";
+pub const TOKEN_PREFIX: &str = "ckc_";
 /// Tenant registration tokens.
-pub const REGISTRATION_PREFIX: &str = "gtr_";
+pub const REGISTRATION_PREFIX: &str = "ckr_";
 
 pub struct Issued {
     pub id: String,

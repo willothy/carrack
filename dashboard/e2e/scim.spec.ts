@@ -21,7 +21,7 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
     await rotate.click()
   }
   const secretInput = page.getByTestId('scim-secret')
-  await expect(secretInput).toHaveValue(/^gty_/)
+  await expect(secretInput).toHaveValue(/^cky_/)
   const secret = await secretInput.inputValue()
   await page.screenshot({ path: 'test-results/scim-token.png' })
   await page.getByRole('button', { name: 'Done' }).click()
@@ -69,7 +69,7 @@ test('provisioning: token, sync activity, and the member lifecycle', async ({ pa
   await page.goto('/acme/scim')
   await page.getByRole('button', { name: 'Rotate token' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Rotate token' }).click()
-  await expect(page.getByTestId('scim-secret')).toHaveValue(/^gty_/)
+  await expect(page.getByTestId('scim-secret')).toHaveValue(/^cky_/)
   await page.getByRole('button', { name: 'Done' }).click()
   const old = await request.get(`${carrack}/scim/v2/acme/Users`, { headers: { authorization: `Bearer ${secret}` } })
   expect(old.status()).toBe(401)

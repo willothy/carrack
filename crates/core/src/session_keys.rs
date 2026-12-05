@@ -1,4 +1,4 @@
-//! Rotating the keys that sign protocol sessions (`gts_`, OCI's bearer
+//! Rotating the keys that sign protocol sessions (`cks_`, OCI's bearer
 //! tokens). The keyring lives in the metadata store, so every replica signs
 //! and verifies with the same keys. One replica at a time, holding a lease,
 //! adds a new key once the signing key is older than the rotation period; the

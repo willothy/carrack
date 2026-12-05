@@ -431,7 +431,7 @@ async fn sign_in_provisions_users_and_syncs_teams() {
     assert_eq!(enabled("nobody").await.unwrap().json::<Value>().await.unwrap(), json!({ "enabled": false }));
 
     let (session, user) = h.sign_in().await;
-    assert!(session.starts_with("gtu_"));
+    assert!(session.starts_with("cku_"));
     assert_eq!(user["email"], "ada@acme.dev");
     let user_id = user["id"].as_str().unwrap().to_owned();
     let (status, me) = h.api(Method::GET, "/api/v1/me", &session, None).await;
@@ -883,7 +883,7 @@ async fn trusted_publishing_exchanges_ci_tokens() {
     let (status, minted) = h.exchange(ci_token(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{minted}");
     let token = minted["token"].as_str().unwrap();
-    assert!(token.starts_with("gty_") && minted["expires_at"].is_string());
+    assert!(token.starts_with("cky_") && minted["expires_at"].is_string());
     assert_eq!(h.npm_publish(token, "widgets", "1.0.0").await, StatusCode::CREATED);
     assert_eq!(
         h.push_image(token, "acme/containers/team-api").await,

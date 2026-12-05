@@ -1,11 +1,11 @@
 //! Credentials and authorization.
 //!
-//! API tokens (`gty_<id>_<secret>`) are long-lived, org-scoped credentials
+//! API tokens (`cky_<id>_<secret>`) are long-lived, org-scoped credentials
 //! with fine-grained grants. Only a SHA-256 of the secret is stored. A token
 //! may be bound to a user, and then it can never do more than that user can
-//! do right now. User sessions (`gtu_<id>_<secret>`) come from SSO sign-in,
+//! do right now. User sessions (`cku_<id>_<secret>`) come from SSO sign-in,
 //! live in the same table as tokens, and act with the user's permissions in
-//! the org that issued them. Protocol sessions (`gts_...`) are short-lived
+//! the org that issued them. Protocol sessions (`cks_...`) are short-lived
 //! HMAC-signed tokens minted for handshakes like OCI's; they point back at the
 //! credential that minted them, so revoking it revokes every session it issued.
 
@@ -25,9 +25,9 @@ use crate::{
     model::{Registry, Visibility},
 };
 
-pub const TOKEN_PREFIX: &str = "gty_";
-pub const USER_SESSION_PREFIX: &str = "gtu_";
-pub const SESSION_PREFIX: &str = "gts_";
+pub const TOKEN_PREFIX: &str = "cky_";
+pub const USER_SESSION_PREFIX: &str = "cku_";
+pub const SESSION_PREFIX: &str = "cks_";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -97,10 +97,10 @@ pub fn glob_match(pattern: &str, value: &str) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TokenKind {
-    /// An API token (`gty_`), acting with its grants.
+    /// An API token (`cky_`), acting with its grants.
     #[default]
     Api,
-    /// A user's sign-in session (`gtu_`), acting with the user's permissions.
+    /// A user's sign-in session (`cku_`), acting with the user's permissions.
     Session,
     /// A short-lived API token minted by trusted publishing.
     Exchange,
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(parse_token(&full), Some((id.as_str(), secret.as_str())));
         assert!(secret_matches(&secret, &hash_secret(&secret)));
         assert!(!secret_matches("nope", &hash_secret(&secret)));
-        assert!(parse_token("gty_short_secret").is_none());
+        assert!(parse_token("cky_short_secret").is_none());
     }
 
     #[test]
@@ -517,7 +517,7 @@ mod tests {
         let token = signer.issue(Some("abc"), Duration::from_secs(60));
         assert_eq!(signer.verify(&token).unwrap().tid.as_deref(), Some("abc"));
         assert!(SessionSigner::new(b"other".to_vec()).verify(&token).is_none());
-        let tampered = token.replacen("gts_e", "gts_f", 1);
+        let tampered = token.replacen("cks_e", "cks_f", 1);
         assert!(signer.verify(&tampered).is_none());
     }
 

@@ -369,11 +369,11 @@ so OCI, npm, and cargo accept every kind of credential without knowing which one
 
 | Credential | Looks like | Acts with |
 | --- | --- | --- |
-| API token | `gty_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
-| User-bound API token | `gty_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
-| User session | `gtu_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Carrack Cloud; 12 hours |
-| Trusted publishing token | `gty_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
-| Protocol session | `gts_…` | Whatever minted it (OCI's bearer handshake); HMAC-signed with a rotating key, 15 minutes |
+| API token | `cky_<id>_<secret>` | Its grants in its org (or the whole instance for instance tokens) |
+| User-bound API token | `cky_<id>_<secret>` | Its grants **and** its owner's current permissions in the org |
+| User session | `cku_<id>_<secret>` | Its user's current permissions in the org whose SSO issued it, or in every org they belong to when signed in through Carrack Cloud; 12 hours |
+| Trusted publishing token | `cky_<id>_<secret>` | A trust policy's grants; 15 minutes by default, at most an hour |
+| Protocol session | `cks_…` | Whatever minted it (OCI's bearer handshake); HMAC-signed with a rotating key, 15 minutes |
 
 - **Grants** are a registry glob, a package glob, and actions (`read`, `write`, `delete`, `admin`). `admin` on
   all registries makes an org administrator. Only a SHA-256 of a token's secret is stored. Tokens can expire and
@@ -430,7 +430,7 @@ sequenceDiagram
   G->>G: verify ID token, provision user, sync teams, issue a 60 s one-time code
   G->>B: redirect to redirect_uri?code&state
   D->>G: POST /auth/token {code, code_verifier}
-  G->>D: {token: gtu_…, expires_at, user}
+  G->>D: {token: cku_…, expires_at, user}
 ```
 
 - ID tokens are verified against the issuer's published keys (signature with asymmetric algorithms only, `iss`,
@@ -600,7 +600,7 @@ credentials are loaded from the metadata store on every request and never cached
 
 - **What is revoked.** Only credentials bound to the user (`tokens.user_id`): their personal (user-bound) API tokens
   and their sign-in sessions. A server-wide session from Carrack Cloud is kept when one membership is suspended (it
-  simply has no access to that org any more) and revoked when the account is. Protocol sessions (`gts_`) point at
+  simply has no access to that org any more) and revoked when the account is. Protocol sessions (`cks_`) point at
   the credential that minted them, so they die with it. Org-owned tokens (`"user_bound": false`) the person
   created, trust policies they created, and the short-lived tokens trusted publishing mints for those policies keep
   working: they belong to the org, not the person. Revocation happens in the same transaction as the suspension
@@ -730,7 +730,7 @@ sequenceDiagram
   B->>G: GET /auth/callback
   G->>C: redeem code (client secret, PKCE), verify ID token against C's keys
   G->>G: user by (cloud issuer, sub); auto-join domains; one-time code
-  G->>B: redirect to the dashboard; D redeems the code for a gtu_ session
+  G->>B: redirect to the dashboard; D redeems the code for a cku_ session
 ```
 
 ### Accounts and sign-in
@@ -743,7 +743,7 @@ provider. Each upstream account is an identity keyed by provider and subject; an
 joins the account with the same verified email, or creates one. Upstream IdPs are reached through
 `carrack_outbound` and verified with `carrack-oidc` (discovery, key rotation, PKCE, nonce), as on the servers. The
 cloud's own pages (`/login`) are server-rendered in the dashboard's theme; a browser session is an HttpOnly,
-`SameSite=Lax` cookie (`gcs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
+`SameSite=Lax` cookie (`ccs_…`, seven days), and cookie-authenticated writes must come from the cloud's origin.
 
 **Company SSO.** A company connects its IdP (`PUT /v1/companies/{id}/sso`), over OIDC or SAML 2.0 (the cloud is
 then the service provider, one per company: entity id `{cloud}/login/saml/{company}/metadata`, ACS
@@ -755,7 +755,7 @@ companies a session signed in through (`companies`) and, when one of them verifi
 domain (`sso_domains`), which servers enforcing SSO for the domain accept.
 
 **Company setup** happens on a cloud-mode org's SSO page in the hosted dashboard, which calls the cloud with the
-owner's `gtc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
+owner's `ckc_` token: SP values to copy, IdP metadata by URL or upload, domains (`PUT|DELETE
 /v1/companies/{id}/domains/{domain}`), and a SAML test sign-in (`POST /v1/companies/{id}/sso/test
 {redirect_uri}`, a dashboard page): the response is verified like a real one and the browser returns with
 `sso_test=ok` and the mapped `email`, `name`, and `name_id`, or `sso_test=error`, and nobody is signed in.
@@ -763,7 +763,7 @@ owner's `gtc_` token: SP values to copy, IdP metadata by URL or upload, domains 
 **Company enforcement.** With `PUT /v1/companies/{id}/enforcement {enforced: true}` (audited, and refused to an owner
 it would lock out), the company's SSO is the only way into Carrack Cloud for addresses at its verified domains: email
 links are refused before one is sent (the page offers company SSO instead), GitHub and Google sign-ins are refused for
-such an address or for an account it already belongs to, and browser sessions and `gtc_` tokens from any other
+such an address or for an account it already belongs to, and browser sessions and `ckc_` tokens from any other
 sign-in stop working. Servers then only ever see company-SSO sessions for those people.
 
 ### OpenID Connect provider
@@ -773,12 +773,12 @@ client), `/oauth/token`, `/oauth/userinfo`, and `/oauth/revoke`. Clients are fir
 consent. ID tokens are RS256 for ten minutes with `sub` (the cloud user id), `email`, `email_verified`, `name`,
 `picture`, and `companies`. Signing keys are sealed with the encryption key; a new one takes over every
 `CARRACK_CLOUD_KEY_ROTATION` (or on `Cloud::rotate_signing_key`) and replaced keys stay published for a day.
-Access tokens are `gtc_` rows: the dashboard's (scope `cloud`, 12 hours) reach the `/v1` API; others only
+Access tokens are `ckc_` rows: the dashboard's (scope `cloud`, 12 hours) reach the `/v1` API; others only
 `userinfo`. Codes live 60 seconds and are single-use.
 
 ### Tenants and registration
 
-A tenant maps a slug to a linked server. Its owner gets a registration token (`gtr_`, 24 hours, single use,
+A tenant maps a slug to a linked server. Its owner gets a registration token (`ckr_`, 24 hours, single use,
 rotatable). The server posts it with its public URL and a public key set to `/v1/servers/register`; before answering, the cloud calls
 `GET {public_url}/cloud/challenge?nonce=…` and requires `HMAC-SHA256(token, nonce)`, which only the token's holder
 can compute, so a tenant cannot claim a URL it does not serve. The callback goes through `carrack_outbound`, so it
@@ -904,7 +904,7 @@ duplicates by `Carrack-Event-Id`.
 | `Carrack-Event` | The event type (`ping` for a test) |
 | `Carrack-Event-Id` | The audit event's id: the same for every retry and redelivery |
 | `Carrack-Delivery` | The delivery's id |
-| `Carrack-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, keyed with the secret (the whole `gtw_…` string) |
+| `Carrack-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, keyed with the secret (the whole `ckw_…` string) |
 
 - **Retries.** A response other than 2xx, a timeout (`CARRACK_WEBHOOK_TIMEOUT`, 10 s), or a refused address is a
   failure. The next attempt waits `CARRACK_WEBHOOK_FIRST_RETRY` (10 s), doubling up to an hour, give or take 10%,
@@ -914,7 +914,7 @@ duplicates by `Carrack-Event-Id`.
   disables it (`disabled_reason: failing`) in the transaction that records the attempt, with a `webhook.disable`
   audit event (actor `system`). Disabled webhooks get no new deliveries and their pending ones wait; enabling clears
   the streak and resumes those still inside their retry window. A success ends a streak.
-- **Secrets.** A secret is `gtw_` and 40 random characters, shown once in the create or rotate answer and stored
+- **Secrets.** A secret is `ckw_` and 40 random characters, shown once in the create or rotate answer and stored
   sealed with the encryption keyring (bound to the webhook id), so webhooks need a keyring. Rotating keeps the old
   secret signing for `previous_valid_for` (default 24 h, `0s` for none): requests carry a `v1` for each.
   `carrack keys rotate` re-seals both.
@@ -1227,7 +1227,7 @@ the rotation runbooks.
   stored wrapped with `MetaStore::secret` (on the cloud, `kms_data_keys`) so replicas share one. `carrack keys
   rotate` (or `POST /api/v1/keys/rotate`) lists every sealed value (`MetaStore::sealed_secrets`) and re-seals those
   not under the active key with a compare-and-swap (`MetaStore::reseal_secret`), each audited.
-- **Session signing keys.** `gts_` sessions name their key (`kid`). Keys live in `session_keys`; the newest
+- **Session signing keys.** `cks_` sessions name their key (`kid`). Keys live in `session_keys`; the newest
   unreplaced one signs. Each replica checks every minute and, when the signing key is older than
   `CARRACK_SESSION_KEY_ROTATION`, takes the `session-keys` lease and adds one (`MetaStore::add_session_key`), which
   gives the replaced key a `verify_until` of now plus the longest session (an hour) plus the reload interval, and
@@ -1421,7 +1421,7 @@ flowchart TD
   signature badge whose tooltip names the signer or the reason; signatures and other referrers get none.
 - Org admins manage invitations (email, role, teams) and auto-join domains under Members. Both tabs appear on any
   server that answers their endpoints, so they work in full self-host too.
-- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`gtc_…`) from the cloud's own code
+- The Self-host area (`/self-host`, primary host only) uses a cloud API token (`ckc_…`) from the cloud's own code
   flow (public client `carrack-dashboard`, scope `cloud`, redirect `/cloud/callback`); someone already signed in to
   the cloud passes through without a prompt. It creates tenants, shows the one-time registration token with a
   `docker run` command (`CARRACK_PUBLIC_URL`, `CARRACK_CLOUD_URL`, `CARRACK_CLOUD_REGISTRATION_TOKEN`, a generated

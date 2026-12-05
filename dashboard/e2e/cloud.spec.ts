@@ -162,7 +162,7 @@ test.describe('hosted', () => {
     await expect(page).toHaveURL(`${hosted}/self-host/server-${slug}`)
 
     const token = await page.getByTestId('registration-token').inputValue()
-    expect(token).toMatch(/^gtr_/)
+    expect(token).toMatch(/^ckr_/)
     await page.getByLabel("Your server's public URL").fill('https://registry.example.com')
     const snippet = page.locator('pre').filter({ hasText: 'docker run' })
     await expect(snippet).toContainText(`CARRACK_CLOUD_REGISTRATION_TOKEN=${token}`)

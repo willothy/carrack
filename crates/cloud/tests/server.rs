@@ -335,7 +335,7 @@ async fn scim_through_the_cloud_provisions_and_cuts_off_access() {
     let id = user["id"].as_str().unwrap().to_owned();
     assert_eq!(location.as_deref(), Some(format!("{endpoint}/Users/{id}").as_str()), "locations name the cloud");
     assert_eq!(user["meta"]["location"], format!("{endpoint}/Users/{id}"));
-    let (status, _, body) = scim(Method::GET, "/Users", "gty_wrong", None).await;
+    let (status, _, body) = scim(Method::GET, "/Users", "cky_wrong", None).await;
     assert_eq!((status, body["status"].clone()), (StatusCode::UNAUTHORIZED, json!("401")));
     let (status, _, body) = http
         .get(format!("{}/scim/v2/srv_nobody/acme/Users", cloud.url.trim_end_matches('/')))

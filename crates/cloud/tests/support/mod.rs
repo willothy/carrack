@@ -139,7 +139,7 @@ impl TestCloud {
         assert!(browser.cookie.is_some());
     }
 
-    /// Runs the dashboard's code flow and returns its `gtc_` token.
+    /// Runs the dashboard's code flow and returns its `ckc_` token.
     pub async fn dashboard_token(&self, browser: &mut Browser) -> String {
         let (verifier, challenge) = pkce();
         let redirect = "http://localhost:3000/cloud/callback";

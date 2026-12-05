@@ -11,10 +11,10 @@ until it is closed.
 | --- | --- | --- |
 | Package content (images, tarballs, crates) | The bucket, `blobs/<alg>/<xx>/<hex>` | Integrity: what clients install and run. Confidentiality for private registries |
 | The package index (versions, tags, digests, refs, tombstones) | The metadata store | Which bytes a name and version mean; a forged row redirects installs |
-| Credentials: API tokens, sessions (`gtu_`, `gts_`), trusted publishing tokens | Metadata store (SHA-256 of the secret only); clients | Act as their holder |
+| Credentials: API tokens, sessions (`cku_`, `cks_`), trusted publishing tokens | Metadata store (SHA-256 of the secret only); clients | Act as their holder |
 | Sealed secrets: SSO client secrets, upstream passwords, webhook secrets, the cloud client key | Metadata store, AES-256-GCM under the keyring, bound to the row id | Impersonate Carrack to IdPs and upstreams; forge webhooks |
 | The encryption keyring and KMS data keys | `CARRACK_ENCRYPTION_KEY(S)`, or wrapped by AWS KMS / Vault | Unseal every secret above |
-| Session signing keys | `session_keys` | Forge `gts_` protocol sessions |
+| Session signing keys | `session_keys` | Forge `cks_` protocol sessions |
 | Audit chains | Metadata store, exported to the bucket or a SIEM | Evidence of who changed what; tamper-evident by hash chain |
 | Operator credentials: database URL and password, Turso token, bucket credentials, bootstrap token | Environment, files, workload identity | Full control of the instance |
 | Carrack Cloud: accounts, identities, OIDC signing keys, tenant registrations | The cloud's Postgres, keys sealed | Sign-in to every linked and hosted server |

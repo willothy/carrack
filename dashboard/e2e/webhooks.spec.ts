@@ -60,7 +60,7 @@ test('creates a webhook, shows its secret once, tests it, redelivers, rotates, d
 
     await expect(dialog.getByRole('heading', { name: 'Webhook created' })).toBeVisible()
     const secret = await dialog.getByTestId('webhook-secret').inputValue()
-    expect(secret).toMatch(/^gtw_/)
+    expect(secret).toMatch(/^ckw_/)
     await dialog.getByRole('button', { name: 'Done' }).click()
     await expect(page).toHaveURL(/\/acme\/webhooks\/[0-9a-z]+$/)
     const title = page.getByRole('heading', { level: 1 })

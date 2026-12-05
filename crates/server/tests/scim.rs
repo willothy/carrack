@@ -181,7 +181,7 @@ async fn scim_tokens_are_shown_once_rotated_and_scoped() {
     assert_eq!((settings["token"].clone(), settings["served_by"].clone()), (Value::Null, json!("server")));
 
     let first = server.scim_token("acme").await;
-    assert!(first.starts_with("gty_"));
+    assert!(first.starts_with("cky_"));
     server.ok(&first, Method::GET, "/Users", None).await;
     let settings = server.api(Method::GET, "/api/v1/orgs/acme/scim", None).await;
     assert!(settings["token"]["id"].is_string() && settings.get("secret").is_none());
@@ -451,7 +451,7 @@ async fn entra_provisioning_flow() {
 async fn errors_follow_rfc_7644() {
     let server = start().await;
     let token = server.scim_token("acme").await;
-    let (status, body) = server.scim("gty_nope", Method::GET, "/Users", None).await;
+    let (status, body) = server.scim("cky_nope", Method::GET, "/Users", None).await;
     assert_error(status, &body, StatusCode::UNAUTHORIZED, None);
     let response = server.http.get(format!("{}/scim/v2/acme/Users", server.base)).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

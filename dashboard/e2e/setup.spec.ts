@@ -46,7 +46,7 @@ test.beforeAll(async () => {
     let log = ''
     const read = (chunk: Buffer) => {
       log += chunk.toString()
-      const match = log.match(/setup_token=(gty_[A-Za-z0-9_]+)/)
+      const match = log.match(/setup_token=(cky_[A-Za-z0-9_]+)/)
       if (match) resolve(match[1]!)
     }
     carrack.stdout!.on('data', read)
@@ -75,12 +75,12 @@ test('sets up a fresh server, makes the first person to sign in its administrato
   await page.getByRole('link', { name: 'set up a new server' }).click()
   await expect(page).toHaveURL(`${dashboard}/setup`)
 
-  await page.getByLabel('Setup token from the server log').fill('gty_wrong_0000000000000000000000000000000000000000')
+  await page.getByLabel('Setup token from the server log').fill('cky_wrong_0000000000000000000000000000000000000000')
   await page.getByRole('button', { name: 'Continue' }).click()
   await expect(page.getByText('That setup token is not valid')).toBeVisible()
   await page.getByLabel('Setup token from the server log').fill(await setupToken)
   await page.getByRole('button', { name: 'Continue' }).click()
-  await expect(page.getByTestId('admin-token')).toHaveText(/^gty_/)
+  await expect(page.getByTestId('admin-token')).toHaveText(/^cky_/)
 
   await page.getByLabel('Name').fill('Initech')
   await page.getByRole('button', { name: 'Create organization' }).click()

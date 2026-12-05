@@ -20,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let (Ok(header), Ok(secret)) = (std::str::from_utf8(header), std::str::from_utf8(secret)) else { return };
     verify_signature(header, secret, body, now, tolerance);
 
-    let signed = signature(&[secret, "gtw_previous"], now, body);
+    let signed = signature(&[secret, "ckw_previous"], now, body);
     assert!(verify_signature(&signed, secret, body, now, 0));
     let mut other = body.to_vec();
     other.push(b'!');

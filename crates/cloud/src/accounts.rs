@@ -468,7 +468,7 @@ pub fn set_cookie(cloud: &Cloud, value: &str) -> HeaderValue {
     .expect("a valid cookie")
 }
 
-/// Issues a cloud API token (`gtc_`), recording `audit` with it.
+/// Issues a cloud API token (`ckc_`), recording `audit` with it.
 pub async fn issue_token(
     conn: &mut PgConnection,
     user_id: &str,

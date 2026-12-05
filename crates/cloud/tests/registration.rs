@@ -65,7 +65,7 @@ async fn servers_register_with_a_challenge() {
     assert_eq!(lookup.status(), StatusCode::NOT_FOUND, "pending tenants are not public");
 
     // A server that cannot answer for the token fails the challenge.
-    let impostor = challenge_server("gtr_some-other-token").await;
+    let impostor = challenge_server("ckr_some-other-token").await;
     let (status, error) = register(&cloud, &registration, &impostor).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(error["error"]["message"].as_str().unwrap().contains("does not match"), "{error}");
@@ -75,7 +75,7 @@ async fn servers_register_with_a_challenge() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{url}");
         assert!(error["error"]["message"].as_str().unwrap().contains("not a public address"), "{url}: {error}");
     }
-    let (status, _) = register(&cloud, "gtr_wrong", &impostor).await;
+    let (status, _) = register(&cloud, "ckr_wrong", &impostor).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (_, status_body) = cloud.api(Method::GET, "/v1/tenants/acme/status", &token, None).await;
     assert_eq!(status_body["state"], "pending");
@@ -170,7 +170,7 @@ async fn cloud_tokens_are_listed_and_revoked() {
 
     let (_, tokens) = cloud.api(Method::GET, "/v1/tokens", &first, None).await;
     assert_eq!(tokens.as_array().unwrap().len(), 2);
-    let second_id = second.trim_start_matches("gtc_").split('_').next().unwrap();
+    let second_id = second.trim_start_matches("ckc_").split('_').next().unwrap();
     let (status, _) = cloud.api(Method::DELETE, &format!("/v1/tokens/{second_id}"), &first, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = cloud.api(Method::GET, "/v1/me", &second, None).await;
