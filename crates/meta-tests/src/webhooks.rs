@@ -366,13 +366,15 @@ pub async fn concurrent_webhook_claims_take_each_once(meta: &dyn MetaStore) {
     let claims: Vec<String> = (0..8).map(|i| format!("claim-{i}")).collect();
     let rounds = futures::future::join_all(claims.iter().map(|claim| async move {
         let mut mine = Vec::new();
-        loop {
+        // Bounded, so a store that hands out claimed deliveries fails rather than spins.
+        for _ in 0..40 {
             let batch = meta.claim_webhook_deliveries(claim, now, TimeDelta::minutes(1), 3).await.unwrap();
             if batch.is_empty() {
-                return mine;
+                break;
             }
             mine.extend(batch.into_iter().map(|d| d.id));
         }
+        mine
     }))
     .await;
     let total: usize = rounds.iter().map(Vec::len).sum();
