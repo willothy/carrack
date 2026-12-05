@@ -143,6 +143,78 @@ pub struct SsoConnection {
     pub updated_at: DateTime<Utc>,
 }
 
+/// An org's SAML identity provider. An org has one SSO connection: this or
+/// an OIDC [`SsoConnection`].
+#[derive(Clone, Debug)]
+pub struct SamlConnection {
+    pub org_id: String,
+    /// The IdP's entity id: the issuer its assertions must name.
+    pub idp_entity_id: String,
+    /// Where the browser goes to sign in (HTTP-Redirect binding).
+    pub sso_url: String,
+    /// The IdP's signing certificates, base64 DER. Several during a key
+    /// rollover; a response signed by any of them verifies.
+    pub certificates: Vec<String>,
+    /// Where the metadata was fetched from; `None` when uploaded.
+    pub metadata_url: Option<String>,
+    /// The attribute holding the email; `None` reads the NameID.
+    pub email_attribute: Option<String>,
+    pub name_attribute: Option<String>,
+    /// The attribute listing groups, for teams that follow IdP groups.
+    pub groups_attribute: Option<String>,
+    pub allowed_domains: Vec<String>,
+    pub default_role: Role,
+    /// Whether responses the IdP sends unasked (IdP-initiated sign-in) are
+    /// accepted. They cannot be tied to a sign-in the browser started, so
+    /// they are off unless an administrator opts in.
+    pub idp_initiated: bool,
+    /// Where an IdP-initiated sign-in takes the browser: a dashboard
+    /// callback on an allowed origin.
+    pub idp_initiated_redirect_uri: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// An email domain an org proved it controls with a DNS TXT record, which
+/// SSO enforcement applies to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VerifiedDomain {
+    pub org_id: String,
+    /// Lowercased.
+    pub domain: String,
+    /// The value the TXT record must carry.
+    pub token: String,
+    /// `None` until the record was seen.
+    pub verified_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Whether people with an email at one of the org's verified domains must
+/// sign in through its SSO (its own connection, or their company's SSO at
+/// Gantry Cloud in cloud mode).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SsoPolicy {
+    pub org_id: String,
+    pub enforced: bool,
+    pub updated_at: DateTime<Utc>,
+    pub updated_by: Option<String>,
+}
+
+/// How a session was signed in, which SSO enforcement checks on every
+/// request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// `oidc` or `saml` (an org's connection), or `cloud`.
+    pub method: String,
+    /// The org connection that issued it: the OIDC issuer or the SAML IdP's
+    /// entity id. `None` for cloud sign-ins.
+    pub connection: Option<String>,
+    /// For cloud sign-ins: the user's email domain when they signed in
+    /// through the SSO of the company at Gantry Cloud that verified it.
+    #[serde(default)]
+    pub sso_domains: Vec<String>,
+}
+
 /// A sign-in waiting for the IdP's callback. `id` is a hash of the `state`
 /// parameter sent to the IdP.
 #[derive(Clone, Debug)]
@@ -159,6 +231,9 @@ pub struct SsoState {
     pub client_state: String,
     /// The dashboard's PKCE challenge, checked when it redeems the code.
     pub code_challenge: String,
+    /// A connection test: the result goes back to the dashboard and nobody
+    /// is signed in.
+    pub test: bool,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -171,7 +246,10 @@ pub struct SsoCode {
     /// (cloud mode).
     pub org_id: Option<String>,
     pub user_id: String,
+    /// Empty for an IdP-initiated sign-in, which no dashboard started.
     pub code_challenge: String,
+    /// How the user signed in, recorded on the session.
+    pub sign_in: Option<SignIn>,
     pub expires_at: DateTime<Utc>,
 }
 

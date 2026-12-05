@@ -8,8 +8,8 @@ use gantry_core::{
     auth::{Grant, Token},
     gc::{BlobCandidate, GcRun, GcStats, Period},
     identity::{
-        CloudLink, Invitation, Membership, SsoCode, SsoConnection, SsoState, Team, TeamMember, TeamSource, TrustPolicy,
-        User,
+        CloudLink, Invitation, Membership, SamlConnection, SignIn, SsoCode, SsoConnection, SsoPolicy, SsoState, Team,
+        TeamMember, TeamSource, TrustPolicy, User, VerifiedDomain,
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
     upstream::UpstreamEntry,
@@ -357,26 +357,103 @@ pub fn sso_connection(
 
 macro_rules! sso_state_cols {
     () => {
-        "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at"
+        "id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at, test"
     };
 }
-pub type SsoStateRow = (String, Option<String>, String, String, String, String, String, Ts);
+pub type SsoStateRow = (String, Option<String>, String, String, String, String, String, Ts, bool);
 
 pub fn sso_state(
-    (id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at): SsoStateRow,
+    (id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at, test): SsoStateRow,
 ) -> Result<SsoState> {
-    Ok(SsoState { id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at })
+    Ok(SsoState { id, org_id, nonce, idp_verifier, redirect_uri, client_state, code_challenge, expires_at, test })
 }
 
 macro_rules! sso_code_cols {
     () => {
-        "id, org_id, user_id, code_challenge, expires_at"
+        "id, org_id, user_id, code_challenge, expires_at, sign_in"
     };
 }
-pub type SsoCodeRow = (String, Option<String>, String, String, Ts);
+pub type SsoCodeRow = (String, Option<String>, String, String, Ts, Option<Json<SignIn>>);
 
-pub fn sso_code((id, org_id, user_id, code_challenge, expires_at): SsoCodeRow) -> Result<SsoCode> {
-    Ok(SsoCode { id, org_id, user_id, code_challenge, expires_at })
+pub fn sso_code((id, org_id, user_id, code_challenge, expires_at, sign_in): SsoCodeRow) -> Result<SsoCode> {
+    Ok(SsoCode { id, org_id, user_id, code_challenge, expires_at, sign_in: sign_in.map(|s| s.0) })
+}
+
+macro_rules! saml_connection_cols {
+    () => {
+        "org_id, idp_entity_id, sso_url, certificates, metadata_url, email_attribute, name_attribute, \
+         groups_attribute, allowed_domains, default_role, idp_initiated, idp_initiated_redirect_uri, created_at, \
+         updated_at"
+    };
+}
+pub type SamlConnectionRow = (
+    String,
+    String,
+    String,
+    Json<Vec<String>>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Json<Vec<String>>,
+    String,
+    bool,
+    Option<String>,
+    Ts,
+    Ts,
+);
+
+pub fn saml_connection(
+    (
+        org_id,
+        idp_entity_id,
+        sso_url,
+        certificates,
+        metadata_url,
+        email_attribute,
+        name_attribute,
+        groups_attribute,
+        allowed_domains,
+        default_role,
+        idp_initiated,
+        idp_initiated_redirect_uri,
+        created_at,
+        updated_at,
+    ): SamlConnectionRow,
+) -> Result<SamlConnection> {
+    Ok(SamlConnection {
+        org_id,
+        idp_entity_id,
+        sso_url,
+        certificates: certificates.0,
+        metadata_url,
+        email_attribute,
+        name_attribute,
+        groups_attribute,
+        allowed_domains: allowed_domains.0,
+        default_role: default_role.parse()?,
+        idp_initiated,
+        idp_initiated_redirect_uri,
+        created_at,
+        updated_at,
+    })
+}
+
+macro_rules! verified_domain_cols {
+    () => {
+        "org_id, domain, token, verified_at, created_at"
+    };
+}
+pub type VerifiedDomainRow = (String, String, String, Option<Ts>, Ts);
+
+pub fn verified_domain((org_id, domain, token, verified_at, created_at): VerifiedDomainRow) -> VerifiedDomain {
+    VerifiedDomain { org_id, domain, token, verified_at, created_at }
+}
+
+pub type SsoPolicyRow = (String, bool, Ts, Option<String>);
+
+pub fn sso_policy((org_id, enforced, updated_at, updated_by): SsoPolicyRow) -> SsoPolicy {
+    SsoPolicy { org_id, enforced, updated_at, updated_by }
 }
 
 macro_rules! trust_policy_cols {

@@ -9,8 +9,8 @@ use gantry_core::{
     encryption::{SealedKind, SealedSecret},
     gc::{BlobCandidate, GcRun, RetentionPolicy, RetentionVersion},
     identity::{
-        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SsoCode, SsoConnection, SsoState, Team, TeamMember,
-        TeamSource, TrustPolicy, User, UserIdentity,
+        AutoJoinDomain, CloudLink, Invitation, Membership, Role, SamlConnection, SignIn, SsoCode, SsoConnection,
+        SsoPolicy, SsoState, Team, TeamMember, TeamSource, TrustPolicy, User, UserIdentity, VerifiedDomain,
     },
     meta::MetaStore,
     model::{
@@ -47,6 +47,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (5, include_str!("../migrations/0005_tombstones.sql")),
     (6, include_str!("../migrations/0006_keys.sql")),
     (7, include_str!("../migrations/0007_webhooks.sql")),
+    (9, include_str!("../migrations/0009_saml.sql")),
 ];
 
 pub struct PostgresMeta {
@@ -1341,7 +1342,13 @@ impl MetaStore for PostgresMeta {
     }
 
     async fn put_sso_connection(&self, connection: &SsoConnection, audit: &AuditRecord) -> Result<()> {
-        let query = sqlx::query(
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query("DELETE FROM saml_connections WHERE org_id = $1")
+            .bind(&connection.org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(
             "INSERT INTO sso_connections (org_id, issuer, client_id, client_secret, scopes, groups_claim, \
              allowed_domains, default_role, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (org_id) DO UPDATE SET issuer = excluded.issuer, client_id = excluded.client_id, \
@@ -1358,9 +1365,12 @@ impl MetaStore for PostgresMeta {
         .bind(Json(&connection.allowed_domains))
         .bind(connection.default_role.as_str())
         .bind(connection.created_at)
-        .bind(connection.updated_at);
-        self.audited(query, audit).await?;
-        Ok(())
+        .bind(connection.updated_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
     }
 
     async fn delete_sso_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool> {
@@ -1378,7 +1388,7 @@ impl MetaStore for PostgresMeta {
         sqlx::query(concat!(
             "INSERT INTO sso_states (",
             sso_state_cols!(),
-            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
         ))
         .bind(&state.id)
         .bind(&state.org_id)
@@ -1388,6 +1398,7 @@ impl MetaStore for PostgresMeta {
         .bind(&state.client_state)
         .bind(&state.code_challenge)
         .bind(state.expires_at)
+        .bind(state.test)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
@@ -1407,12 +1418,13 @@ impl MetaStore for PostgresMeta {
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
-        sqlx::query(concat!("INSERT INTO sso_codes (", sso_code_cols!(), ") VALUES ($1, $2, $3, $4, $5)"))
+        sqlx::query(concat!("INSERT INTO sso_codes (", sso_code_cols!(), ") VALUES ($1, $2, $3, $4, $5, $6)"))
             .bind(&code.id)
             .bind(&code.org_id)
             .bind(&code.user_id)
             .bind(&code.code_challenge)
             .bind(code.expires_at)
+            .bind(code.sign_in.as_ref().map(Json))
             .execute(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -1423,6 +1435,168 @@ impl MetaStore for PostgresMeta {
         let sql = concat!("DELETE FROM sso_codes WHERE id = $1 RETURNING ", sso_code_cols!());
         let code = sqlx::query_as(sql).bind(id).fetch_optional(&self.pool).await.map_err(db_err)?.map(rows::sso_code);
         Ok(code.transpose()?.filter(|c| c.expires_at > Utc::now()))
+    }
+
+    async fn saml_connection(&self, org_id: &str) -> Result<Option<SamlConnection>> {
+        let sql = concat!("SELECT ", saml_connection_cols!(), " FROM saml_connections WHERE org_id = $1");
+        sqlx::query_as(sql)
+            .bind(org_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(rows::saml_connection)
+            .transpose()
+    }
+
+    async fn put_saml_connection(&self, connection: &SamlConnection, audit: &AuditRecord) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query("DELETE FROM sso_connections WHERE org_id = $1")
+            .bind(&connection.org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query(concat!(
+            "INSERT INTO saml_connections (",
+            saml_connection_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             ON CONFLICT (org_id) DO UPDATE SET idp_entity_id = excluded.idp_entity_id, \
+             sso_url = excluded.sso_url, certificates = excluded.certificates, \
+             metadata_url = excluded.metadata_url, email_attribute = excluded.email_attribute, \
+             name_attribute = excluded.name_attribute, groups_attribute = excluded.groups_attribute, \
+             allowed_domains = excluded.allowed_domains, default_role = excluded.default_role, \
+             idp_initiated = excluded.idp_initiated, \
+             idp_initiated_redirect_uri = excluded.idp_initiated_redirect_uri, updated_at = excluded.updated_at"
+        ))
+        .bind(&connection.org_id)
+        .bind(&connection.idp_entity_id)
+        .bind(&connection.sso_url)
+        .bind(Json(&connection.certificates))
+        .bind(&connection.metadata_url)
+        .bind(&connection.email_attribute)
+        .bind(&connection.name_attribute)
+        .bind(&connection.groups_attribute)
+        .bind(Json(&connection.allowed_domains))
+        .bind(connection.default_role.as_str())
+        .bind(connection.idp_initiated)
+        .bind(&connection.idp_initiated_redirect_uri)
+        .bind(connection.created_at)
+        .bind(connection.updated_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn delete_saml_connection(&self, org_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let query = sqlx::query("DELETE FROM saml_connections WHERE org_id = $1").bind(org_id);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn record_saml_assertion(&self, issuer: &str, id: &str, expires_at: DateTime<Utc>) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query("DELETE FROM saml_assertions WHERE expires_at <= $1")
+            .bind(Utc::now())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let inserted = sqlx::query(
+            "INSERT INTO saml_assertions (issuer, id, expires_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(issuer)
+        .bind(id)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .rows_affected();
+        tx.commit().await.map_err(db_err)?;
+        Ok(inserted > 0)
+    }
+
+    async fn verified_domains(&self, org_id: &str) -> Result<Vec<VerifiedDomain>> {
+        let sql =
+            concat!("SELECT ", verified_domain_cols!(), " FROM verified_domains WHERE org_id = $1 ORDER BY domain");
+        let rows: Vec<rows::VerifiedDomainRow> =
+            sqlx::query_as(sql).bind(org_id).fetch_all(&self.pool).await.map_err(db_err)?;
+        Ok(rows.into_iter().map(rows::verified_domain).collect())
+    }
+
+    async fn put_verified_domain(&self, domain: &VerifiedDomain, audit: &AuditRecord) -> Result<()> {
+        let query = sqlx::query(concat!(
+            "INSERT INTO verified_domains (",
+            verified_domain_cols!(),
+            ") VALUES ($1, $2, $3, $4, $5) ON CONFLICT (org_id, domain) DO UPDATE SET \
+             token = excluded.token, verified_at = excluded.verified_at"
+        ))
+        .bind(&domain.org_id)
+        .bind(&domain.domain)
+        .bind(&domain.token)
+        .bind(domain.verified_at)
+        .bind(domain.created_at);
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn delete_verified_domain(&self, org_id: &str, domain: &str, audit: &AuditRecord) -> Result<bool> {
+        let query =
+            sqlx::query("DELETE FROM verified_domains WHERE org_id = $1 AND domain = $2").bind(org_id).bind(domain);
+        Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn sso_policy(&self, org_id: &str) -> Result<Option<SsoPolicy>> {
+        let row: Option<rows::SsoPolicyRow> =
+            sqlx::query_as("SELECT org_id, enforced, updated_at, updated_by FROM sso_policies WHERE org_id = $1")
+                .bind(org_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        Ok(row.map(rows::sso_policy))
+    }
+
+    async fn put_sso_policy(&self, policy: &SsoPolicy, audit: &AuditRecord) -> Result<()> {
+        let query = sqlx::query(
+            "INSERT INTO sso_policies (org_id, enforced, updated_at, updated_by) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (org_id) DO UPDATE SET enforced = excluded.enforced, updated_at = excluded.updated_at, \
+             updated_by = excluded.updated_by",
+        )
+        .bind(&policy.org_id)
+        .bind(policy.enforced)
+        .bind(policy.updated_at)
+        .bind(&policy.updated_by);
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn put_session_sign_in(&self, token_id: &str, sign_in: &SignIn) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        sqlx::query(
+            "DELETE FROM session_sign_ins WHERE token_id IN \
+             (SELECT id FROM tokens WHERE expires_at IS NOT NULL AND expires_at <= $1)",
+        )
+        .bind(Utc::now())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query(
+            "INSERT INTO session_sign_ins (token_id, sign_in) VALUES ($1, $2) \
+             ON CONFLICT (token_id) DO UPDATE SET sign_in = excluded.sign_in",
+        )
+        .bind(token_id)
+        .bind(Json(sign_in))
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn session_sign_in(&self, token_id: &str) -> Result<Option<SignIn>> {
+        let row: Option<(Json<SignIn>,)> = sqlx::query_as("SELECT sign_in FROM session_sign_ins WHERE token_id = $1")
+            .bind(token_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|(sign_in,)| sign_in.0))
     }
 
     async fn create_trust_policy(&self, policy: &TrustPolicy, audit: &AuditRecord) -> Result<()> {
