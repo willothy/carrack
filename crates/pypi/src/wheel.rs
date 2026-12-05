@@ -17,7 +17,7 @@ const LOCAL: u32 = 0x0403_4b50;
 /// A central directory larger than this is refused.
 const MAX_DIRECTORY: u64 = 64 << 20;
 /// A METADATA file larger than this is refused.
-const MAX_METADATA: u64 = 16 << 20;
+pub(crate) const MAX_METADATA: u64 = 16 << 20;
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
@@ -102,7 +102,8 @@ async fn read_metadata(zip: &impl Ranges, size: u64, dist_info: &str) -> Result<
     if count == u64::from(u16::MAX) || directory_offset == u64::from(u32::MAX) {
         let locator = eocd.checked_sub(20).filter(|&at| u32_at(&tail, at) == Some(ZIP64_LOCATOR));
         let at = locator.and_then(|at| u64_at(&tail, at + 8)).ok_or("its ZIP64 directory is missing")?;
-        let record = read(at..(at + 56).min(size)).await?;
+        let end = at.checked_add(56).filter(|end| *end <= size).ok_or("its ZIP64 directory is out of bounds")?;
+        let record = read(at..end).await?;
         if u32_at(&record, 0) != Some(ZIP64_EOCD) {
             return Err("its ZIP64 directory is corrupt".into());
         }
@@ -110,15 +111,18 @@ async fn read_metadata(zip: &impl Ranges, size: u64, dist_info: &str) -> Result<
         directory_size = u64_at(&record, 40).ok_or("its ZIP64 directory is truncated")?;
         directory_offset = u64_at(&record, 48).ok_or("its ZIP64 directory is truncated")?;
     }
-    if directory_size > MAX_DIRECTORY || directory_offset.saturating_add(directory_size) > size {
-        return Err("its central directory is too large or out of bounds".into());
-    }
-    let directory = read(directory_offset..directory_offset + directory_size).await?;
+    let directory_end = directory_offset
+        .checked_add(directory_size)
+        .filter(|end| directory_size <= MAX_DIRECTORY && *end <= size)
+        .ok_or("its central directory is too large or out of bounds")?;
+    let directory = read(directory_offset..directory_end).await?;
     let entries = entries(&directory, count)?;
     let wanted = format!("{dist_info}/METADATA");
-    let entry = match entries.iter().find(|e| e.name == wanted) {
-        Some(entry) => entry,
-        None => {
+    let mut named = entries.iter().filter(|e| e.name == wanted);
+    let entry = match (named.next(), named.next()) {
+        (Some(_), Some(_)) => return Err(format!("it has several {wanted} entries")),
+        (Some(entry), None) => entry,
+        (None, _) => {
             let mut found = entries.iter().filter(|e| {
                 e.name.strip_suffix(".dist-info/METADATA").is_some_and(|dir| !dir.is_empty() && !dir.contains('/'))
             });
@@ -137,17 +141,17 @@ async fn read_metadata(zip: &impl Ranges, size: u64, dist_info: &str) -> Result<
     if entry.uncompressed > MAX_METADATA || entry.compressed > MAX_METADATA {
         return Err(format!("its {} is larger than {} MiB", entry.name, MAX_METADATA >> 20));
     }
-    let header = read(entry.offset..(entry.offset + 30).min(size)).await?;
+    let out_of_bounds = || format!("{} is out of bounds", entry.name);
+    let header_end = entry.offset.checked_add(30).filter(|end| *end <= size).ok_or_else(out_of_bounds)?;
+    let header = read(entry.offset..header_end).await?;
     if u32_at(&header, 0) != Some(LOCAL) {
         return Err(format!("the local header of {} is corrupt", entry.name));
     }
     let name_len = u64::from(u16_at(&header, 26).ok_or("a local header is truncated")?);
     let extra_len = u64::from(u16_at(&header, 28).ok_or("a local header is truncated")?);
-    let start = entry.offset + 30 + name_len + extra_len;
-    if start.saturating_add(entry.compressed) > size {
-        return Err(format!("{} runs past the end of the file", entry.name));
-    }
-    let data = read(start..start + entry.compressed).await?;
+    let start = header_end.checked_add(name_len + extra_len).ok_or_else(out_of_bounds)?;
+    let end = start.checked_add(entry.compressed).filter(|end| *end <= size).ok_or_else(out_of_bounds)?;
+    let data = read(start..end).await?;
     let content = match entry.method {
         0 => data,
         8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&data, MAX_METADATA as usize)
@@ -288,9 +292,18 @@ pub(crate) mod tests {
         assert!(find(&none, "demo-1.0.dist-info").await.unwrap_err().contains("no demo-1.0.dist-info/METADATA"));
         let two = zip(&[("a-1.dist-info/METADATA", b"", false), ("b-1.dist-info/METADATA", b"", false)]);
         assert!(find(&two, "demo-1.0.dist-info").await.is_err());
+        let twice = zip(&[
+            ("demo-1.0.dist-info/METADATA", b"Name: a", false),
+            ("demo-1.0.dist-info/METADATA", b"Name: b", false),
+        ]);
+        assert!(find(&twice, "demo-1.0.dist-info").await.unwrap_err().contains("several"));
         let nested = zip(&[("x/demo-1.0.dist-info/METADATA", b"", false)]);
         assert!(find(&nested, "demo-1.0.dist-info").await.is_err());
         assert_eq!(find(b"not a zip at all, not even close", "x").await.unwrap_err(), "it is not a zip file");
+        let mut far = stored.clone();
+        let directory = u32::from_le_bytes(far[far.len() - 6..far.len() - 2].try_into().unwrap()) as usize;
+        far[directory + 42..directory + 46].copy_from_slice(&0xffff_ff00u32.to_le_bytes());
+        assert!(find(&far, "demo-1.0.dist-info").await.is_err(), "an entry offset past the end is refused");
         let mut cut = wheel.clone();
         cut.drain(10..40);
         assert!(find(&cut, "demo-1.0.dist-info").await.is_err());
