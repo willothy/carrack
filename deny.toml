@@ -46,6 +46,12 @@ exceptions = [
   # File-level copyleft, unmodified, through turso_core's tantivy: distributing binaries is fine; changes to its
   # files would have to be published.
   { allow = ["MPL-2.0"], crate = "htmlescape" },
+  # The same, unmodified, for passkeys in gantry-cloud (webauthn-rs and the crates it is built from).
+  { allow = ["MPL-2.0"], crate = "webauthn-rs" },
+  { allow = ["MPL-2.0"], crate = "webauthn-rs-core" },
+  { allow = ["MPL-2.0"], crate = "webauthn-rs-proto" },
+  { allow = ["MPL-2.0"], crate = "webauthn-attestation-ca" },
+  { allow = ["MPL-2.0"], crate = "crypto-glue" },
 ]
 
 [licenses.private]
