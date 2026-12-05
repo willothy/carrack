@@ -33,6 +33,33 @@ test.describe('target resolution', () => {
 })
 
 test.describe('hosted', () => {
+  test('sign-in offers the methods the cloud has configured, and no API token form', async ({ browser }) => {
+    const page = await browser.newPage(fresh)
+    const { methods } = (await (await page.request.get(`${cloudApi}/v1/sign-in`)).json()) as { methods: string[] }
+    await page.goto(`${hosted}/sign-in`)
+    await expect(page.getByRole('heading', { name: 'Sign in or create your account' })).toBeVisible()
+    const labels: Record<string, string> = {
+      github: 'Continue with GitHub',
+      google: 'Continue with Google',
+      email: 'Continue with email',
+      sso: 'Sign in with SSO',
+    }
+    for (const [method, label] of Object.entries(labels)) {
+      await expect(page.getByRole('button', { name: label })).toHaveCount(methods.includes(method) ? 1 : 0)
+    }
+    await expect(page.getByText(/API token/)).toHaveCount(0)
+    await expect(page.getByRole('textbox')).toHaveCount(0)
+
+    // Continue with email goes straight to the cloud's email form.
+    await expect(async () => {
+      if (new URL(page.url()).pathname === '/sign-in') await page.getByRole('button', { name: 'Continue with email' }).click({ timeout: 1000 })
+      await expect(page).toHaveURL(new RegExp(`^${cloudApi}/login\\?`), { timeout: 3000 })
+    }).toPass()
+    await expect(page.getByRole('heading', { name: 'Continue with email' })).toBeVisible()
+    await expect(page.getByLabel('Email', { exact: true })).toBeFocused()
+    await page.close()
+  })
+
   test('one sign-in covers every org, and switching orgs never signs in again', async ({ page }) => {
     await cloudSignIn(page, hosted)
     await expect(page.getByRole('heading', { name: 'Choose an organization' })).toBeVisible()

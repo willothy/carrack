@@ -127,9 +127,19 @@ pub struct ServeArgs {
     /// Create this org on startup if it does not exist.
     #[arg(help_heading = "Server", long, env = "GANTRY_DEFAULT_ORG")]
     pub default_org: Option<String>,
-    /// Use X-Forwarded-For for client IPs. Enable only behind a trusted proxy.
+    /// Take client IPs from the last X-Forwarded-For entry, the one the proxy
+    /// in front added. Enable only behind a trusted proxy that every request
+    /// passes; GANTRY_CLIENT_IP_HEADER chooses another source.
     #[arg(help_heading = "Server", long, env = "GANTRY_TRUST_PROXY_HEADERS", default_value_t = false, action = clap::ArgAction::Set)]
     pub trust_proxy_headers: bool,
+    /// Where client IPs (rate limits, token CIDRs, audit events) come from: a
+    /// header the proxy in front sets itself (Fly-Client-IP,
+    /// CF-Connecting-IP, X-Real-IP), x-forwarded-for for its last entry, or
+    /// peer for the TCP connection. Default: Fly-Client-IP on Fly.io
+    /// (FLY_APP_NAME is set), else x-forwarded-for with
+    /// GANTRY_TRUST_PROXY_HEADERS, else peer.
+    #[arg(help_heading = "Server", long, env = "GANTRY_CLIENT_IP_HEADER")]
+    pub client_ip_header: Option<gantry_core::client_ip::ClientIp>,
     /// Comma-separated dashboard origins allowed to call /api and /auth from
     /// browsers and to receive SSO sign-in results.
     #[arg(help_heading = "Server", long, env = "GANTRY_DASHBOARD_ORIGINS", value_delimiter = ',')]

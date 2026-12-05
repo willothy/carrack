@@ -21,6 +21,7 @@ use futures::stream::BoxStream;
 use gantry_core::{
     Gantry,
     blob::{BlobStore, Bucket},
+    client_ip::ClientIp,
     limits::{BodyLimits, UploadSlots},
     meta::MetaStore,
     service::GantryConfig,
@@ -118,6 +119,7 @@ struct Options {
     limits: Limits,
     body_limits: BodyLimits,
     upload_concurrency: usize,
+    client_ip: ClientIp,
 }
 
 async fn start(options: Options) -> Server {
@@ -134,7 +136,8 @@ async fn start_with(options: Options, guard: Box<dyn std::any::Any + Send + Sync
     let blobs = BlobStore::new(Bucket::new(Arc::new(InstrumentedStore::new(bucket.clone())), ""));
     let meta = Arc::new(InstrumentedMeta::new(meta, "test"));
     let gantry = Gantry::new(meta, blobs, config).await.unwrap();
-    let gantry = Arc::new(gantry.with_limits(options.body_limits, UploadSlots::new(options.upload_concurrency)));
+    let gantry = gantry.with_limits(options.body_limits, UploadSlots::new(options.upload_concurrency));
+    let gantry = Arc::new(gantry.with_client_ip(options.client_ip));
     gantry_server::health::mark(gantry.blobs.bucket()).await.unwrap();
     let admin = gantry_core::auth::generate_token().2;
     gantry.ensure_bootstrap_token(&admin).await.unwrap();
@@ -379,6 +382,45 @@ async fn failed_authentication_is_rate_limited_in_each_format() {
         let series = format!(r#"gantry_rate_limited_total{{format="{format}",limit="auth_failures"}}"#);
         assert!(text.contains(&series), "no {series}");
         assert!(text.contains(&format!(r#"gantry_auth_failures_total{{format="{format}"}}"#)));
+    }
+}
+
+/// Behind a proxy, a client's own X-Forwarded-For entries neither reset its
+/// failed-authentication limit nor show up in audit events: only the entry
+/// the proxy added (or a header it sets, such as Fly-Client-IP) counts.
+#[tokio::test]
+async fn spoofed_forwarded_for_neither_dodges_limits_nor_fakes_audit_ips() {
+    let shapes = [(ClientIp::ForwardedFor, "x-forwarded-for"), ("fly-client-ip".parse().unwrap(), "fly-client-ip")];
+    for (client_ip, header) in shapes {
+        let limits = Limits { auth_failure_rate: Some("3/1m".parse().unwrap()), ..Default::default() };
+        let server = start(Options { limits, client_ip, ..Default::default() }).await;
+        let from = |request: reqwest::RequestBuilder, spoofed: &str, client: &str| match header {
+            "x-forwarded-for" => request.header("x-forwarded-for", format!("{spoofed}, {client}")),
+            _ => request.header("x-forwarded-for", spoofed).header(header, client),
+        };
+        let url = format!("{}/api/v1/orgs", server.base);
+        let attempt = |i: u32, client: &str| {
+            let request = server.http.get(&url).basic_auth("ci", Some(format!("wrong-{i}")));
+            from(request, &format!("198.51.100.{i}"), client).send()
+        };
+        for i in 0..3 {
+            assert_eq!(attempt(i, "203.0.113.7").await.unwrap().status(), StatusCode::UNAUTHORIZED, "{header}");
+        }
+        assert_eq!(attempt(3, "203.0.113.7").await.unwrap().status(), StatusCode::TOO_MANY_REQUESTS, "{header}");
+        assert_eq!(
+            attempt(4, "203.0.113.8").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED,
+            "{header}: another client"
+        );
+
+        let request = server.http.post(format!("{}/api/v1/orgs/acme/tokens", server.base)).bearer_auth(&server.admin);
+        let request =
+            from(request, "6.6.6.6", "203.0.113.9").json(&json!({ "name": "ci", "grants": [{ "actions": ["read"] }] }));
+        assert!(request.send().await.unwrap().status().is_success(), "{header}");
+        let audit = server.http.get(format!("{}/api/v1/orgs/acme/audit?action=token.create", server.base));
+        let events: Value = audit.bearer_auth(&server.admin).send().await.unwrap().json().await.unwrap();
+        let events = events.as_array().or_else(|| events["events"].as_array()).unwrap_or_else(|| panic!("{events}"));
+        assert_eq!(events[0]["ip"], "203.0.113.9", "{header}: {events:?}");
     }
 }
 

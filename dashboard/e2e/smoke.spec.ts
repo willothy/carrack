@@ -96,3 +96,9 @@ test('signs in with single sign-on through Dex and stays in the org that issued 
   await page.goto('/globex')
   await expect(page).toHaveURL(/\/sign-in\?org=globex/)
 })
+
+test('readyz answers once the target resolves', async ({ request }) => {
+  const response = await request.get('/readyz')
+  expect(response.status()).toBe(200)
+  expect(await response.json()).toEqual({ status: 'ready', mode: 'self-hosted' })
+})
