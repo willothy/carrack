@@ -208,7 +208,8 @@ impl Signatures {
         let trust = match Trust::new(policy, self.root.as_ref()) {
             Ok(trust) => trust,
             Err(err) => {
-                return Ok((VerdictStatus::Invalid, json!({ "errors": [format!("the policy is unusable: {err}")] })));
+                let error = format!("the policy is unusable: {err}");
+                return Ok((VerdictStatus::Invalid, json!({ "errors": [{ "error": error }] })));
             }
         };
         let mut notes = Vec::new();
