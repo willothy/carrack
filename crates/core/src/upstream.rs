@@ -16,7 +16,10 @@ use std::{
     any::Any,
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -90,6 +93,8 @@ pub struct Upstreams {
     pub(crate) key: Option<EncryptionKey>,
     tokens: Mutex<HashMap<String, (String, Instant)>>,
     flights: Arc<Mutex<HashMap<String, Flight>>>,
+    /// How many requests have joined a fetch another request started.
+    joined: AtomicU64,
 }
 
 impl Upstreams {
@@ -98,7 +103,13 @@ impl Upstreams {
             .user_agent(concat!("gantry/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60));
-        Self { http: outbound.client(builder, true), key, tokens: Mutex::default(), flights: Arc::default() }
+        Self {
+            http: outbound.client(builder, true),
+            key,
+            tokens: Mutex::default(),
+            flights: Arc::default(),
+            joined: AtomicU64::new(0),
+        }
     }
 
     fn key(&self) -> Result<&EncryptionKey> {
@@ -132,6 +143,13 @@ impl Upstreams {
         tokens.insert(key.to_owned(), (token.to_owned(), now + ttl));
     }
 
+    /// How many requests have joined a fetch already running instead of
+    /// starting their own, so a test can tell that concurrent requests all
+    /// wait on one fetch before letting it finish.
+    pub fn joined(&self) -> u64 {
+        self.joined.load(Ordering::SeqCst)
+    }
+
     /// Joins the fetch running under `key`, or starts one with `start` as a
     /// task of its own. Returns whether this call started it, and the result.
     pub fn single_flight<T, F>(
@@ -145,7 +163,10 @@ impl Upstreams {
     {
         let mut flights = self.flights.lock().expect("flight map poisoned");
         let (leader, flight) = match flights.get(&key) {
-            Some(flight) if flight.peek().is_none() => (false, flight.clone()),
+            Some(flight) if flight.peek().is_none() => {
+                self.joined.fetch_add(1, Ordering::SeqCst);
+                (false, flight.clone())
+            }
             _ => {
                 let fetch = start();
                 let (registry, done) = (self.flights.clone(), key.clone());
