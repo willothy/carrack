@@ -137,6 +137,11 @@ keycloak_login() {
   fi
   grep -q 'name="SAMLResponse"' "$work/page.html" || fail "Keycloak did not post a response: $(head -c 600 "$work/page.html")"
   cp "$work/page.html" "$work/post.html"
+  # SAML_CAPTURE=<dir> keeps each response and the IdP metadata, for test vectors.
+  if [[ -n ${SAML_CAPTURE:-} ]]; then
+    hidden SAMLResponse "$work/post.html" | openssl base64 -d -A >"$SAML_CAPTURE/response-$(date +%s).xml"
+    curl -sf "$idp_metadata" >"$SAML_CAPTURE/idp-metadata.xml"
+  fi
   grep -oE '<form[^>]*action="[^"]*"' "$work/post.html" | head -n1 | sed -E 's/.*action="([^"]*)"/\1/' | html
 }
 
