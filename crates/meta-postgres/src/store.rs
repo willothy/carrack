@@ -19,7 +19,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -3043,6 +3043,31 @@ impl MetaStore for PostgresMeta {
     async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
         let query = sqlx::query("DELETE FROM instance_admins WHERE user_id = $1").bind(user_id);
         Ok(self.audited(query, audit).await? > 0)
+    }
+
+    async fn revoke_instance_admin_unless_last(&self, user_id: &str, audit: &AuditRecord) -> Result<AdminRevoke> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // Locking every holder makes a concurrent revoke wait, then count
+        // what this one left.
+        let holders: Vec<String> = sqlx::query_scalar("SELECT user_id FROM instance_admins FOR UPDATE")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let outcome = if !holders.iter().any(|h| h == user_id) {
+            AdminRevoke::NotAdmin
+        } else if holders.len() == 1 {
+            AdminRevoke::Last
+        } else {
+            sqlx::query("DELETE FROM instance_admins WHERE user_id = $1")
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            insert_audit(&mut tx, audit).await?;
+            AdminRevoke::Revoked
+        };
+        tx.commit().await.map_err(db_err)?;
+        Ok(outcome)
     }
 
     async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>> {

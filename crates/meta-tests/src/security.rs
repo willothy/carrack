@@ -4,7 +4,7 @@ use gantry_core::{
     auth::{Token, TokenKind},
     meta::MetaStore,
     model::new_id,
-    security::OrgSecurity,
+    security::{AdminRevoke, OrgSecurity},
 };
 
 use crate::support::{actions, audit, events, org, setup, user};
@@ -39,6 +39,35 @@ pub async fn instance_admins_grant_once_and_revoke(meta: &dyn MetaStore) {
         ["instance_admin.grant", "instance_admin.grant", "instance_admin.revoke"],
         "one event per change"
     );
+}
+
+pub async fn the_last_instance_admin_keeps_the_role(meta: &dyn MetaStore) {
+    let acme = org(meta, "acme").await;
+    let revoke = |user: &str| {
+        let audit = audit(None, "instance_admin.revoke");
+        let user = user.to_owned();
+        async move { meta.revoke_instance_admin_unless_last(&user, &audit).await.unwrap() }
+    };
+    let cy = user(meta, &acme, "cy@acme.dev").await;
+    assert_eq!(revoke(&cy.id).await, AdminRevoke::NotAdmin);
+    meta.grant_instance_admin(&cy.id, None, &audit(None, "instance_admin.grant")).await.unwrap();
+    assert_eq!(revoke(&cy.id).await, AdminRevoke::Last);
+    assert!(meta.is_instance_admin(&cy.id).await.unwrap());
+
+    // Two holders revoked at once: one goes, the other stays.
+    for round in 0..5 {
+        let other = user(meta, &acme, &format!("admin{round}@acme.dev")).await;
+        meta.grant_instance_admin(&other.id, None, &audit(None, "instance_admin.grant")).await.unwrap();
+        let holders: Vec<String> = meta.instance_admins().await.unwrap().into_iter().map(|a| a.user.id).collect();
+        assert_eq!(holders.len(), 2);
+        let (a, b) = tokio::join!(revoke(&holders[0]), revoke(&holders[1]));
+        let mut outcomes = [a, b];
+        outcomes.sort_by_key(|o| *o == AdminRevoke::Last);
+        assert_eq!(outcomes, [AdminRevoke::Revoked, AdminRevoke::Last], "round {round}");
+        assert_eq!(meta.instance_admins().await.unwrap().len(), 1);
+    }
+    let revoked = actions(&events(meta, None).await).into_iter().filter(|a| *a == "instance_admin.revoke").count();
+    assert_eq!(revoked, 5, "audited only when revoked");
 }
 
 pub async fn org_security_replaces_per_org(meta: &dyn MetaStore) {

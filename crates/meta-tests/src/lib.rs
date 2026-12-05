@@ -111,6 +111,7 @@ macro_rules! suite {
             signature_verdicts_follow_their_versions,
             manifest_parents_are_the_indexes_listing_a_manifest,
             instance_admins_grant_once_and_revoke,
+            the_last_instance_admin_keeps_the_role,
             org_security_replaces_per_org,
             user_tokens_cover_every_org,
         );

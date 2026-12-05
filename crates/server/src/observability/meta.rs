@@ -20,7 +20,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -219,6 +219,7 @@ instrumented! {
     is_instance_admin(user_id: &str) -> bool;
     grant_instance_admin(user_id: &str, granted_by: Option<&str>, audit: &AuditRecord) -> bool;
     revoke_instance_admin(user_id: &str, audit: &AuditRecord) -> bool;
+    revoke_instance_admin_unless_last(user_id: &str, audit: &AuditRecord) -> AdminRevoke;
     org_security(org_id: &str) -> Option<OrgSecurity>;
     put_org_security(security: &OrgSecurity, audit: &AuditRecord) -> ();
     user_tokens(user_id: &str) -> Vec<Token>;

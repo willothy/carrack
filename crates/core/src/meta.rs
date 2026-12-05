@@ -22,7 +22,7 @@ use crate::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{AttemptOutcome, AttemptRecorded, Webhook, WebhookAttempt, WebhookDelivery},
@@ -491,6 +491,10 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Revokes the role. Returns false, unaudited, when the user did not
     /// hold it.
     async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool>;
+    /// Revokes the role unless the user is the last one holding it, as one
+    /// atomic step: of two concurrent revokes of the last two holders, one
+    /// is refused. Audited only when revoked.
+    async fn revoke_instance_admin_unless_last(&self, user_id: &str, audit: &AuditRecord) -> Result<AdminRevoke>;
     async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>>;
     /// Creates or replaces the org's sign-in rules.
     async fn put_org_security(&self, security: &OrgSecurity, audit: &AuditRecord) -> Result<()>;

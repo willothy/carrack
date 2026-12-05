@@ -27,7 +27,7 @@ use gantry_core::{
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
-    security::{InstanceAdmin, OrgSecurity},
+    security::{AdminRevoke, InstanceAdmin, OrgSecurity},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
     webhook::{self, AttemptOutcome, AttemptRecorded, DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
@@ -2976,6 +2976,22 @@ impl MetaStore for TursoMeta {
 
     async fn revoke_instance_admin(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
         Ok(self.audited("DELETE FROM instance_admins WHERE user_id = ?", params![user_id], audit).await? > 0)
+    }
+
+    async fn revoke_instance_admin_unless_last(&self, user_id: &str, audit: &AuditRecord) -> Result<AdminRevoke> {
+        // One statement in one write transaction: Turso serializes writers.
+        let revoked = self
+            .audited(
+                "DELETE FROM instance_admins WHERE user_id = ? AND (SELECT count(*) FROM instance_admins) > 1",
+                params![user_id],
+                audit,
+            )
+            .await?;
+        Ok(match (revoked > 0, self.is_instance_admin(user_id).await?) {
+            (true, _) => AdminRevoke::Revoked,
+            (false, true) => AdminRevoke::Last,
+            (false, false) => AdminRevoke::NotAdmin,
+        })
     }
 
     async fn org_security(&self, org_id: &str) -> Result<Option<OrgSecurity>> {
