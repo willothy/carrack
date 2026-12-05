@@ -1,7 +1,7 @@
 # Releasing
 
-Gantry has one version: `[workspace.package] version` in `Cargo.toml`, which every crate inherits, repeated in
-`dashboard/package.json` and the Helm chart's `version` and `appVersion` (`deploy/helm/gantry/Chart.yaml`). The
+Carrack has one version: `[workspace.package] version` in `Cargo.toml`, which every crate inherits, repeated in
+`dashboard/package.json` and the Helm chart's `version` and `appVersion` (`deploy/helm/carrack/Chart.yaml`). The
 release workflow refuses to run when they disagree or when the tag is not `v<version>`.
 
 ## Cutting a release
@@ -29,14 +29,14 @@ not in the file. A version with a hyphen (`v0.2.0-rc.1`) publishes a prerelease.
 | Job | Output |
 | --- | --- |
 | `prepare` | Checks the versions, writes the release notes (`git cliff --latest`) |
-| `images` | `ghcr.io/willothy/{gantry,gantry-cloud,gantry-dashboard}` for linux/amd64 and linux/arm64, tagged `<version>`, `<major>.<minor>`, `<major>` (from 1.0), `latest` (not for prereleases), and `sha-<commit>`; BuildKit SBOM and provenance attestations; a cosign keyless signature and a GitHub build provenance attestation on each digest. The `gantry` job also exports the glibc binaries |
+| `images` | `ghcr.io/willothy/{carrack,carrack-cloud,carrack-dashboard}` for linux/amd64 and linux/arm64, tagged `<version>`, `<major>.<minor>`, `<major>` (from 1.0), `latest` (not for prereleases), and `sha-<commit>`; BuildKit SBOM and provenance attestations; a cosign keyless signature and a GitHub build provenance attestation on each digest. The `carrack` job also exports the glibc binaries |
 | `musl` | Static `x86_64` and `aarch64` musl binaries |
 | `macos` | `aarch64-apple-darwin` binaries |
-| `chart` | Lints and renders the chart for every metadata backend, then pushes it to `oci://ghcr.io/willothy/charts/gantry`, signs it with cosign (keyless), and attests its build provenance |
+| `chart` | Lints and renders the chart for every metadata backend, then pushes it to `oci://ghcr.io/willothy/charts/carrack`, signs it with cosign (keyless), and attests its build provenance |
 | `release` | `SHA256SUMS` over the archives, signed with cosign (`SHA256SUMS.sigstore.json`); an SPDX SBOM of the source (the Rust workspace and the dashboard); build provenance and an SBOM attestation for every archive; the GitHub release with the notes and every file |
 
-Release archives are one per binary and target: `gantry-<version>-<target>.tar.gz` and
-`gantry-cloud-<version>-<target>.tar.gz`, for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+Release archives are one per binary and target: `carrack-<version>-<target>.tar.gz` and
+`carrack-cloud-<version>-<target>.tar.gz`, for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
 `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, and `aarch64-apple-darwin`. The glibc builds need glibc
 2.36 or newer (Debian 12, Ubuntu 24.04, RHEL 10, or later); the musl builds are static and run on any Linux.
 
@@ -46,14 +46,14 @@ The root `Dockerfile` builds Rust on the build machine's own platform and cross-
 with Debian's cross toolchains, so a multi-platform build never runs a compiler under emulation; only the final
 `COPY` into each platform's distroless image is per platform. [cargo-chef](https://github.com/LukeMathWalker/cargo-chef)
 cooks dependencies into their own layer, which the workflow caches in the GitHub Actions cache, so a release that
-changes only Gantry's crates rebuilds only those. The `binaries` and `binaries-musl` targets export the same
+changes only Carrack's crates rebuilds only those. The `binaries` and `binaries-musl` targets export the same
 builds as files; musl links with Zig (`cargo zigbuild`). The dashboard's image builds its JavaScript once and copies
 it onto each platform's distroless Node.
 
 ```sh
-docker buildx build --platform linux/amd64,linux/arm64 -t gantry .                              # the server
-docker buildx build --platform linux/amd64,linux/arm64 --target gantry-cloud -t gantry-cloud .   # the cloud
-docker buildx build --platform linux/amd64,linux/arm64 -t gantry-dashboard dashboard
+docker buildx build --platform linux/amd64,linux/arm64 -t carrack .                              # the server
+docker buildx build --platform linux/amd64,linux/arm64 --target carrack-cloud -t carrack-cloud .   # the cloud
+docker buildx build --platform linux/amd64,linux/arm64 -t carrack-dashboard dashboard
 docker buildx build --platform linux/amd64,linux/arm64 --target binaries --output dist .         # glibc binaries
 docker buildx build --target binaries-musl --output dist .                                       # static binaries
 ```
@@ -72,15 +72,15 @@ unchecked). Every other run builds everything and publishes nothing:
 
 A dry run keeps the would-be release (archives, checksums, SBOM, notes) as the `release-dry-run` artifact.
 [act](https://github.com/nektos/act) runs the Linux jobs locally, from a plain clone (not a `git worktree`):
-`act workflow_dispatch -W .github/workflows/release.yml -j images --matrix image:gantry`.
+`act workflow_dispatch -W .github/workflows/release.yml -j images --matrix image:carrack`.
 
 ### What covers what
 
 | Artifact | Signature | Provenance | SBOM |
 | --- | --- | --- | --- |
-| Images (`gantry`, `gantry-cloud`, `gantry-dashboard`) | cosign, keyless | BuildKit SLSA provenance (`mode=max`) and a GitHub attestation | BuildKit SBOM attestation per platform; the Rust binaries carry their dependency tree (cargo-auditable), so the SBOM and image scanners list the crates |
+| Images (`carrack`, `carrack-cloud`, `carrack-dashboard`) | cosign, keyless | BuildKit SLSA provenance (`mode=max`) and a GitHub attestation | BuildKit SBOM attestation per platform; the Rust binaries carry their dependency tree (cargo-auditable), so the SBOM and image scanners list the crates |
 | Binary archives | cosign over `SHA256SUMS` | GitHub attestation per archive | The release's SPDX file, attested to each archive; the glibc binaries are built by cargo-auditable too |
-| Helm chart (`oci://ghcr.io/willothy/charts/gantry`) | cosign, keyless | GitHub attestation | None (templates only) |
+| Helm chart (`oci://ghcr.io/willothy/charts/carrack`) | cosign, keyless | GitHub attestation | None (templates only) |
 
 Builds are not yet bit-for-bit reproducible (archive and image timestamps, cargo's embedded paths); see gap G10 in
 [security.md](security.md#known-gaps). Base images are pinned by digest and the Rust toolchain by
@@ -93,30 +93,30 @@ Actions' OIDC identity. Pin both, or a signature from any other workflow would p
 
 ```sh
 # Images: the signature and the GitHub attestation both name this repository's release workflow.
-cosign verify ghcr.io/willothy/gantry:0.1.0 \
-  --certificate-identity-regexp '^https://github.com/willothy/gantry/.github/workflows/release.yml@refs/tags/v' \
+cosign verify ghcr.io/willothy/carrack:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/willothy/carrack/.github/workflows/release.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/willothy/gantry:0.1.0 --repo willothy/gantry
-docker buildx imagetools inspect ghcr.io/willothy/gantry:0.1.0 --format '{{ json .SBOM }}'
+gh attestation verify oci://ghcr.io/willothy/carrack:0.1.0 --repo willothy/carrack
+docker buildx imagetools inspect ghcr.io/willothy/carrack:0.1.0 --format '{{ json .SBOM }}'
 
 # Binaries: check the checksums file's signature, then the archives against it.
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/willothy/gantry/.github/workflows/release.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/willothy/carrack/.github/workflows/release.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify gantry-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/gantry
-gh attestation verify gantry-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/gantry \
+gh attestation verify carrack-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/carrack
+gh attestation verify carrack-0.1.0-x86_64-unknown-linux-musl.tar.gz --repo willothy/carrack \
   --predicate-type https://spdx.dev/Document/v2.3                                  # the SBOM attestation
 
 # The Helm chart.
-cosign verify ghcr.io/willothy/charts/gantry:0.1.0 \
-  --certificate-identity-regexp '^https://github.com/willothy/gantry/.github/workflows/release.yml@refs/tags/v' \
+cosign verify ghcr.io/willothy/charts/carrack:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/willothy/carrack/.github/workflows/release.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/willothy/charts/gantry:0.1.0 --repo willothy/gantry
+gh attestation verify oci://ghcr.io/willothy/charts/carrack:0.1.0 --repo willothy/carrack
 
 # The crates inside a binary, for an advisory check of exactly what shipped.
-cargo audit bin gantry
+cargo audit bin carrack
 ```
 
 `gh attestation verify --format json` prints the provenance itself (the workflow run, commit, and inputs), and
-`--signer-workflow willothy/gantry/.github/workflows/release.yml` narrows it to the release workflow.
+`--signer-workflow willothy/carrack/.github/workflows/release.yml` narrows it to the release workflow.
