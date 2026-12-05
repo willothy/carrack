@@ -48,6 +48,9 @@ pub struct KeyringArgs {
     /// service account token, instead of a Vault token.
     #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_KUBERNETES_ROLE")]
     pub vault_kubernetes_role: Option<String>,
+    /// Where Vault's Kubernetes auth method is mounted.
+    #[arg(help_heading = "Encryption", long, env = "GANTRY_VAULT_KUBERNETES_MOUNT", default_value = "kubernetes")]
+    pub vault_kubernetes_mount: String,
 }
 
 fn load(reference: &Option<SecretRef>, setting: &str) -> anyhow::Result<Option<Secret>> {
@@ -69,6 +72,7 @@ impl KeyringArgs {
                     endpoint: self.kms_endpoint.clone(),
                     vault_token: load(&self.vault_token, "GANTRY_VAULT_TOKEN")?,
                     vault_kubernetes_role: self.vault_kubernetes_role.clone(),
+                    vault_kubernetes_mount: self.vault_kubernetes_mount.clone(),
                 };
                 Some(Kms::new(keys, options)?)
             }

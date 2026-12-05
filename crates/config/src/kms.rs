@@ -58,6 +58,17 @@ impl std::fmt::Display for KmsKey {
     }
 }
 
+impl Default for KmsOptions {
+    fn default() -> Self {
+        Self {
+            endpoint: None,
+            vault_token: None,
+            vault_kubernetes_role: None,
+            vault_kubernetes_mount: "kubernetes".into(),
+        }
+    }
+}
+
 impl KmsKey {
     /// The keyring id of the data key this key wraps: stable across
     /// replicas and restarts, and free of the key's own name.
@@ -73,12 +84,14 @@ impl KmsKey {
 }
 
 /// How to reach the KMS behind the configured keys.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct KmsOptions {
     /// The Vault address or AWS KMS endpoint.
     pub endpoint: Option<Url>,
     pub vault_token: Option<Secret>,
     pub vault_kubernetes_role: Option<String>,
+    /// Where Vault's Kubernetes auth method is mounted (`kubernetes`).
+    pub vault_kubernetes_mount: String,
 }
 
 pub struct Kms {
@@ -240,7 +253,7 @@ impl Vault {
         let auth = match (&options.vault_kubernetes_role, &options.vault_token) {
             (Some(role), _) => VaultAuth::Kubernetes {
                 role: role.clone(),
-                mount: std::env::var("GANTRY_VAULT_KUBERNETES_MOUNT").unwrap_or_else(|_| "kubernetes".to_owned()),
+                mount: options.vault_kubernetes_mount.clone(),
                 jwt: SERVICE_ACCOUNT_TOKEN.into(),
                 token: Mutex::new(None),
             },

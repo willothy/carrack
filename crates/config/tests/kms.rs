@@ -79,7 +79,7 @@ async fn vault_transit_wraps_data_keys() {
     let options = || KmsOptions {
         endpoint: Some(addr.parse().unwrap()),
         vault_token: Some(SecretRef::Literal(root.clone()).load("GANTRY_VAULT_TOKEN").unwrap()),
-        vault_kubernetes_role: None,
+        ..Default::default()
     };
     shares_one_wrapped_data_key("vault:gantry", options).await;
 }
@@ -103,11 +103,8 @@ path "transit/decrypt/gantry" { capabilities = ["update"] }"#;
     std::fs::write(&path, &first).unwrap();
     let secret = SecretRef::File(path.clone()).load_every("GANTRY_VAULT_TOKEN", Duration::from_millis(50)).unwrap();
     let key: KmsKey = "vault:gantry".parse().unwrap();
-    let options = KmsOptions {
-        endpoint: Some(addr.parse().unwrap()),
-        vault_token: Some(secret.clone()),
-        vault_kubernetes_role: None,
-    };
+    let options =
+        KmsOptions { endpoint: Some(addr.parse().unwrap()), vault_token: Some(secret.clone()), ..Default::default() };
     let kms = Kms::new(vec![key.clone()], options).unwrap();
     let wrapped = kms.wrap(&key, b"0123456789abcdef0123456789abcdef").await.unwrap();
 

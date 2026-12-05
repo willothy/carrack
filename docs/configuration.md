@@ -158,6 +158,7 @@ rotate each kind.
 | `kms_endpoint` | `GANTRY_KMS_ENDPOINT` |  | The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS). |
 | `vault_token` | `GANTRY_VAULT_TOKEN` |  | A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at Vault Agent's sink file with `file:`; it reloads. Secret: takes `file:` and `env:` references, or `GANTRY_VAULT_TOKEN_FILE`. |
 | `vault_kubernetes_role` | `GANTRY_VAULT_KUBERNETES_ROLE` |  | Sign in to Vault with Kubernetes auth as this role, using the pod's service account token, instead of a Vault token. |
+| `vault_kubernetes_mount` | `GANTRY_VAULT_KUBERNETES_MOUNT` | `kubernetes` | Where Vault's Kubernetes auth method is mounted. |
 
 ### `[cloud]`
 
@@ -212,6 +213,7 @@ rotate each kind.
 | `kms_endpoint` | `GANTRY_KMS_ENDPOINT` |  | The KMS endpoint: the Vault address (default VAULT_ADDR), or an AWS KMS endpoint such as LocalStack's (default AWS_ENDPOINT_URL_KMS). |
 | `vault_token` | `GANTRY_VAULT_TOKEN` |  | A Vault token (default VAULT_TOKEN, then ~/.vault-token). Point it at Vault Agent's sink file with `file:`; it reloads. Secret: takes `file:` and `env:` references, or `GANTRY_VAULT_TOKEN_FILE`. |
 | `vault_kubernetes_role` | `GANTRY_VAULT_KUBERNETES_ROLE` |  | Sign in to Vault with Kubernetes auth as this role, using the pod's service account token, instead of a Vault token. |
+| `vault_kubernetes_mount` | `GANTRY_VAULT_KUBERNETES_MOUNT` | `kubernetes` | Where Vault's Kubernetes auth method is mounted. |
 
 ### `[login]`
 
