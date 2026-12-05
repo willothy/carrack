@@ -6,6 +6,7 @@
 //! authority: logs and timestamps are checked offline from what the signature
 //! carries, against a Sigstore trusted root.
 
+mod artifacts;
 mod crypto;
 mod gate;
 mod rekor;
@@ -36,21 +37,10 @@ use self::{
 
 pub(crate) const SIMPLE_SIGNING: &str = "application/vnd.dev.cosign.simplesigning.v1+json";
 pub(crate) const BUNDLE_PREFIX: &str = "application/vnd.dev.sigstore.bundle";
-/// Layer media types of manifests that describe another manifest
-/// (signatures, attestations, SBOMs) rather than being an image.
-const ARTIFACT_LAYERS: &[&str] = &[
-    SIMPLE_SIGNING,
-    BUNDLE_PREFIX,
-    "application/vnd.dsse.envelope.v1+json",
-    "application/vnd.in-toto+json",
-    "application/vnd.oci.empty.v1+json",
-    "text/spdx",
-    "application/spdx+json",
-    "application/vnd.cyclonedx",
-    "application/vnd.syft+json",
-];
 /// The largest signature layer read; cosign's are a few KiB.
-pub(crate) const LAYER_LIMIT: i64 = 1024 * 1024;
+pub(crate) const LAYER_LIMIT: usize = 1024 * 1024;
+/// The most violations remembered for rate-limiting their audit events.
+const AUDIT_MEMO: usize = 10_000;
 /// How long a denied or violating pull is not audited again for the same
 /// caller, manifest, and policy revision, so retry loops do not flood the log.
 const AUDIT_EVERY: Duration = Duration::from_secs(60);
@@ -90,8 +80,16 @@ impl Signatures {
     pub(crate) fn audit_due(&self, key: String) -> bool {
         let now = Instant::now();
         let mut audited = self.audited.lock().expect("audit memo poisoned");
-        if audited.len() > 10_000 {
+        if audited.len() >= AUDIT_MEMO {
             audited.retain(|_, at| now.duration_since(*at) < AUDIT_EVERY);
+        }
+        if audited.len() >= AUDIT_MEMO {
+            // A flood of distinct callers or manifests: forget the older
+            // half, so memory stays bounded and they are audited again.
+            let mut times: Vec<Instant> = audited.values().copied().collect();
+            times.sort_unstable();
+            let cutoff = times[times.len() / 2];
+            audited.retain(|_, at| *at > cutoff);
         }
         match audited.get(&key) {
             Some(at) if now.duration_since(*at) < AUDIT_EVERY => false,
@@ -164,8 +162,7 @@ impl Signatures {
             {
                 return Ok(cached);
             }
-            let (status, details) =
-                self.evaluate(gantry, registry, policy, package, version, &digest, through_indexes).await?;
+            let (status, details) = self.evaluate(gantry, registry, policy, package, &digest, through_indexes).await?;
             let verdict = SignatureVerdict {
                 registry_id: registry.id.clone(),
                 package_id: package.id.clone(),
@@ -183,28 +180,23 @@ impl Signatures {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn evaluate(
         &self,
         gantry: &Arc<Gantry>,
         registry: &Registry,
         policy: &SignaturePolicy,
         package: &Package,
-        version: &Version,
         digest: &Digest,
         through_indexes: bool,
     ) -> Result<(VerdictStatus, Value)> {
-        if version.metadata.get("subject").is_some_and(|s| !s.is_null()) {
-            return Ok((VerdictStatus::Exempt, json!({ "reason": "the manifest is a referrer of another manifest" })));
-        }
-        let document: Value = serde_json::from_slice(&gantry.blobs.read(digest).await?)
+        let document =
+            read_bounded(gantry, digest, crate::manifests::MANIFEST_LIMIT).await?.map_err(Error::internal)?;
+        let document: Value = serde_json::from_slice(&document)
             .map_err(|e| Error::internal(format!("stored manifest {digest} is not JSON: {e}")))?;
-        if is_artifact(&document) {
-            return Ok((
-                VerdictStatus::Exempt,
-                json!({ "reason": "the manifest is a signature, attestation, or SBOM" }),
-            ));
+        if let Some(reason) = artifacts::exemption(gantry, package, &document).await? {
+            return Ok((VerdictStatus::Exempt, json!({ "reason": reason })));
         }
+        let repositories = repositories(gantry, registry, package).await?;
         let trust = match Trust::new(policy, self.root.as_ref()) {
             Ok(trust) => trust,
             Err(err) => {
@@ -228,7 +220,7 @@ impl Signatures {
                     continue;
                 }
             };
-            match verify::verify(&candidate, digest, &trust) {
+            match verify::verify(&candidate, digest, &repositories, &trust) {
                 Ok(signer) => return Ok((VerdictStatus::Signed, json!({ "source": source, "signer": signer }))),
                 Err(err) => errors.push(json!({ "source": source, "error": err })),
             }
@@ -285,16 +277,15 @@ async fn parents(gantry: &Gantry, registry: &Registry, package: &Package, digest
 /// lists a manifest.
 const INDEXES_READ: usize = 20;
 
-/// Whether a manifest describes another one (a legacy signature, an
-/// attestation, an SBOM) rather than being an image: every layer has one of
-/// those media types.
-fn is_artifact(document: &Value) -> bool {
-    let layers = document.get("layers").and_then(Value::as_array).cloned().unwrap_or_default();
-    !layers.is_empty()
-        && layers.iter().all(|layer| {
-            let media_type = layer.get("mediaType").and_then(Value::as_str).unwrap_or_default();
-            ARTIFACT_LAYERS.iter().any(|prefix| media_type.starts_with(prefix))
-        })
+/// The names a signature's `docker-reference` may give the repository: its
+/// name in Gantry, and for a pull-through cache, its name upstream.
+async fn repositories(gantry: &Gantry, registry: &Registry, package: &Package) -> Result<Vec<String>> {
+    let org = gantry.meta.org_by_id(&registry.org_id).await?.ok_or_else(|| Error::not_found("org"))?;
+    let mut names = vec![format!("{}/{}/{}", org.slug, registry.slug, package.name)];
+    if let Some(upstream) = &registry.upstream {
+        names.push(crate::upstream::locate(&upstream.url, &package.name)?.1);
+    }
+    Ok(names)
 }
 
 /// The legacy tag cosign stores an image's signatures under.
@@ -353,18 +344,39 @@ async fn candidates(
 
 /// A signature layer's content, or why it cannot be read.
 async fn read_layer(gantry: &Gantry, layer: &Value) -> Result<std::result::Result<Vec<u8>, String>> {
-    let size = layer.get("size").and_then(Value::as_i64).unwrap_or_default();
-    if size > LAYER_LIMIT {
-        return Ok(Err(format!("the signature layer is larger than {LAYER_LIMIT} bytes")));
-    }
     let Some(digest) = layer.get("digest").and_then(Value::as_str).and_then(|d| d.parse::<Digest>().ok()) else {
         return Ok(Err("the signature layer has no valid digest".to_owned()));
     };
-    match gantry.blobs.read(&digest).await {
-        Ok(bytes) => Ok(Ok(bytes.to_vec())),
-        Err(Error::NotFound(_)) => Ok(Err(format!("the signature layer {digest} is not stored"))),
-        Err(err) => Err(err),
+    read_bounded(gantry, &digest, LAYER_LIMIT).await
+}
+
+/// A stored blob of at most `limit` bytes, or why not: refused by the size
+/// the store reports before anything is read, and the read stops at the
+/// limit whatever the store sends.
+pub(crate) async fn read_bounded(
+    gantry: &Gantry,
+    digest: &Digest,
+    limit: usize,
+) -> Result<std::result::Result<Vec<u8>, String>> {
+    use futures::TryStreamExt;
+    let read = match gantry.blobs.get(digest, None).await {
+        Ok(read) => read,
+        Err(Error::NotFound(_)) => return Ok(Err(format!("{digest} is not stored"))),
+        Err(err) => return Err(err),
+    };
+    let too_large = || Ok(Err(format!("{digest} is larger than {limit} bytes")));
+    if read.size > limit as u64 {
+        return too_large();
     }
+    let mut stream = read.stream;
+    let mut bytes = Vec::with_capacity(read.size as usize);
+    while let Some(chunk) = stream.try_next().await? {
+        if bytes.len() + chunk.len() > limit {
+            return too_large();
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Ok(bytes))
 }
 
 impl Candidate {
