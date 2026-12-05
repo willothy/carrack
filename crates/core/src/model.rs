@@ -180,12 +180,13 @@ pub struct Tag {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A version number that was unpublished and may not be published again
-/// (npm's rule), kept by registry and package name so it outlives the package.
+/// A deleted version number of a hosted npm or cargo registry, which may never
+/// be published again, kept by registry and package name so it outlives the
+/// package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VersionTombstone {
     pub version: String,
-    pub unpublished_at: DateTime<Utc>,
+    pub deleted_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Debug, Serialize)]

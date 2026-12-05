@@ -113,7 +113,7 @@ impl Handler<'_> {
     /// unpublished, since their numbers cannot be published again.
     pub(crate) async fn missing(&self, name: &str) -> Result<NpmError> {
         let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
-        let Some(last) = tombstones.iter().map(|t| t.unpublished_at).max() else {
+        let Some(last) = tombstones.iter().map(|t| t.deleted_at).max() else {
             return Ok(NpmError::not_found(name));
         };
         let numbers: Vec<&str> = tombstones.iter().map(|t| t.version.as_str()).collect();
@@ -209,7 +209,7 @@ impl Handler<'_> {
         // clients their numbers are taken.
         for tombstone in self.gantry.meta.version_tombstones(&self.registry.id, name).await? {
             time.entry(tombstone.version)
-                .or_insert_with(|| json!(tombstone.unpublished_at.to_rfc3339_opts(SecondsFormat::Millis, true)));
+                .or_insert_with(|| json!(tombstone.deleted_at.to_rfc3339_opts(SecondsFormat::Millis, true)));
         }
         let latest = dist_tags.get("latest").and_then(Value::as_str).and_then(|v| documents.get(v));
         let description = latest.and_then(|m| m.get("description")).cloned().unwrap_or(Value::Null);
@@ -236,7 +236,7 @@ impl Handler<'_> {
                     StatusCode::NOT_FOUND,
                     format!(
                         "{name}@{spec} was unpublished on {}",
-                        t.unpublished_at.to_rfc3339_opts(SecondsFormat::Secs, true)
+                        t.deleted_at.to_rfc3339_opts(SecondsFormat::Secs, true)
                     ),
                 ),
                 None => NpmError::not_found(format!("{name}@{spec}")),
@@ -357,7 +357,7 @@ impl Handler<'_> {
         self.require(name, Action::Delete)?;
         self.edit(name, rev, async |current| {
             let audit = self.audit("package.delete", name, json!({}));
-            Ok(self.gantry.meta.unpublish_package(&current.package.id, &audit).await?)
+            Ok(self.gantry.meta.delete_package(&current.package.id, &audit).await?)
         })
         .await?;
         Ok(Json(json!({ "ok": true })).into_response())
@@ -367,7 +367,7 @@ impl Handler<'_> {
     /// tarball.
     pub(crate) async fn unpublish_version(&self, name: &str, package: &Package, version: &Version) -> Result<()> {
         let audit = self.audit("version.delete", &format!("{name}@{}", version.version), json!({}));
-        self.gantry.meta.unpublish_version(&version.id, &audit).await?;
+        self.gantry.meta.delete_version(&version.id, &audit).await?;
         if let Some(digest) = &version.digest {
             let audit = self.audit("blob.delete", &format!("{name}@{digest}"), json!({ "version": version.version }));
             self.gantry.meta.unlink_blob(&package.id, digest, &audit).await?;

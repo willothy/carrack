@@ -192,6 +192,30 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
     Ok(package)
 }
 
+/// Records a tombstone for each version `filter` selects (over versions `v`
+/// and packages `p`, with one parameter) that is in a hosted npm or cargo
+/// registry: those formats never let a deleted version number be published
+/// again. OCI versions are digests, and pull-through caches follow their
+/// upstream.
+async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
+    let sql = format!(
+        "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
+         JOIN registries r ON r.id = p.registry_id \
+         WHERE {filter} AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL"
+    );
+    let at = Utc::now().timestamp_millis();
+    for row in query(conn, &sql, params![id]).await? {
+        conn.execute(
+            "INSERT INTO version_tombstones (registry_id, package_name, version, deleted_at) VALUES (?, ?, ?, ?) \
+             ON CONFLICT DO NOTHING",
+            params![rows::text(&row, 0)?, rows::text(&row, 1)?, rows::text(&row, 2)?, at],
+        )
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
 async fn version_in(conn: &Connection, package_id: &str, version: &str) -> Result<Option<Version>> {
     let sql = format!("SELECT {} FROM versions v WHERE v.package_id = ? AND v.version = ?", rows::VERSION_COLS);
     query(conn, &sql, params![package_id, version]).await?.into_iter().next().map(|r| rows::version(&r)).transpose()
@@ -688,8 +712,12 @@ impl MetaStore for TursoMeta {
     }
 
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited("DELETE FROM packages WHERE id = ?", params![package_id], audit).await?;
-        Ok(())
+        let tx = self.begin().await?;
+        bury(&tx, "p.id = ?", package_id).await?;
+        if tx.execute("DELETE FROM packages WHERE id = ?", params![package_id]).await.map_err(db_err)? > 0 {
+            insert_audit(&tx, audit).await?;
+        }
+        tx.commit().await
     }
 
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
@@ -750,6 +778,18 @@ impl MetaStore for TursoMeta {
                 )));
             }
             None => {
+                let tombstone = query(
+                    &tx,
+                    "SELECT 1 FROM version_tombstones WHERE registry_id = ? AND package_name = ? AND version = ?",
+                    params![publish.registry_id.clone(), publish.package_name.clone(), publish.version.clone()],
+                )
+                .await?;
+                if !tombstone.is_empty() {
+                    return Err(Error::conflict(format!(
+                        "{}@{} was deleted, and its version number cannot be published again",
+                        publish.package_name, publish.version
+                    )));
+                }
                 let digests: Vec<String> = publish
                     .digest
                     .iter()
@@ -839,52 +879,9 @@ impl MetaStore for TursoMeta {
     }
 
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited("DELETE FROM versions WHERE id = ?", params![version_id], audit).await?;
-        Ok(())
-    }
-
-    async fn unpublish_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
         let tx = self.begin().await?;
-        let found = query(
-            &tx,
-            "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id WHERE v.id = ?",
-            params![version_id],
-        )
-        .await?;
-        let Some(row) = found.first() else {
-            return Ok(());
-        };
-        tx.execute(
-            "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) VALUES (?, ?, ?, ?) \
-             ON CONFLICT DO NOTHING",
-            params![rows::text(row, 0)?, rows::text(row, 1)?, rows::text(row, 2)?, Utc::now().timestamp_millis()],
-        )
-        .await
-        .map_err(db_err)?;
-        tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)?;
-        insert_audit(&tx, audit).await?;
-        tx.commit().await
-    }
-
-    async fn unpublish_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
-        let tx = self.begin().await?;
-        let found = query(
-            &tx,
-            "SELECT p.registry_id, p.name, v.version FROM packages p JOIN versions v ON v.package_id = p.id WHERE p.id = ?",
-            params![package_id],
-        )
-        .await?;
-        let at = Utc::now().timestamp_millis();
-        for row in &found {
-            tx.execute(
-                "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) \
-                 VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                params![rows::text(row, 0)?, rows::text(row, 1)?, rows::text(row, 2)?, at],
-            )
-            .await
-            .map_err(db_err)?;
-        }
-        if tx.execute("DELETE FROM packages WHERE id = ?", params![package_id]).await.map_err(db_err)? > 0 {
+        bury(&tx, "v.id = ?", version_id).await?;
+        if tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)? > 0 {
             insert_audit(&tx, audit).await?;
         }
         tx.commit().await
@@ -892,10 +889,10 @@ impl MetaStore for TursoMeta {
 
     async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>> {
         self.read_all(
-            "SELECT version, unpublished_at FROM version_tombstones WHERE registry_id = ? AND package_name = ? \
+            "SELECT version, deleted_at FROM version_tombstones WHERE registry_id = ? AND package_name = ? \
              ORDER BY version",
             params![registry_id, package_name],
-            |row| Ok(VersionTombstone { version: rows::text(row, 0)?, unpublished_at: rows::ts(row, 1)? }),
+            |row| Ok(VersionTombstone { version: rows::text(row, 0)?, deleted_at: rows::ts(row, 1)? }),
         )
         .await
     }
@@ -1680,6 +1677,7 @@ impl MetaStore for TursoMeta {
         if !tagged.is_empty() || !referenced.is_empty() {
             return Ok(false);
         }
+        bury(&tx, "v.id = ?", version_id).await?;
         tx.execute("DELETE FROM versions WHERE id = ?", params![version_id]).await.map_err(db_err)?;
         insert_audit(&tx, audit).await?;
         tx.commit().await?;

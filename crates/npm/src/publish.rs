@@ -81,7 +81,7 @@ impl Handler<'_> {
             return Err(NpmError::forbidden(format!(
                 "Cannot publish over previously published version \"{version}\": {name}@{version} was unpublished on {}, \
                  and unpublished version numbers cannot be reused",
-                tombstone.unpublished_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+                tombstone.deleted_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
             )));
         }
         let mut tags = Vec::new();

@@ -127,6 +127,28 @@ async fn package_for_write(conn: &mut PgConnection, registry_id: &str, name: &st
     Ok(package)
 }
 
+/// The statement that records a tombstone for each version `$filter`
+/// selects (over versions `v` and packages `p`, with the parameter `$1`) in a
+/// hosted npm or cargo registry: those formats never let a deleted version
+/// number be published again. OCI versions are digests, and pull-through
+/// caches follow their upstream.
+macro_rules! bury {
+    ($filter:literal) => {
+        concat!(
+            "INSERT INTO version_tombstones (registry_id, package_name, version, deleted_at) \
+             SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
+             JOIN registries r ON r.id = p.registry_id WHERE ",
+            $filter,
+            " AND r.format IN ('npm', 'cargo') AND r.upstream_url IS NULL ON CONFLICT DO NOTHING"
+        )
+    };
+}
+
+async fn bury(conn: &mut PgConnection, sql: &'static str, id: &str) -> Result<()> {
+    sqlx::query(sql).bind(id).bind(Utc::now()).execute(conn).await.map_err(db_err)?;
+    Ok(())
+}
+
 async fn version_in(conn: &mut PgConnection, package_id: &str, version: &str) -> Result<Option<Version>> {
     let sql = concat!("SELECT ", version_cols!(), " FROM versions v WHERE v.package_id = $1 AND v.version = $2");
     sqlx::query_as(sql)
@@ -490,8 +512,25 @@ impl MetaStore for PostgresMeta {
     }
 
     async fn delete_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited(sqlx::query("DELETE FROM packages WHERE id = $1").bind(package_id), audit).await?;
-        Ok(())
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        // A publish updates its package row first, so locking it keeps a
+        // concurrent version from being deleted without a tombstone.
+        sqlx::query("SELECT id FROM packages WHERE id = $1 FOR UPDATE")
+            .bind(package_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        bury(&mut tx, bury!("p.id = $1"), package_id).await?;
+        let deleted = sqlx::query("DELETE FROM packages WHERE id = $1")
+            .bind(package_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+        if deleted > 0 {
+            insert_audit(&mut tx, audit).await?;
+        }
+        tx.commit().await.map_err(db_err)
     }
 
     async fn link_blob(&self, registry_id: &str, package_name: &str, blob: &BlobLink) -> Result<Package> {
@@ -580,6 +619,22 @@ impl MetaStore for PostgresMeta {
                 )));
             }
             None => {
+                let tombstoned: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM version_tombstones \
+                     WHERE registry_id = $1 AND package_name = $2 AND version = $3)",
+                )
+                .bind(&publish.registry_id)
+                .bind(&publish.package_name)
+                .bind(&publish.version)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+                if tombstoned {
+                    return Err(Error::conflict(format!(
+                        "{}@{} was deleted, and its version number cannot be published again",
+                        publish.package_name, publish.version
+                    )));
+                }
                 if let Some(claimed) = claimed_blob(&mut tx, &digests).await? {
                     return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
                 }
@@ -682,22 +737,8 @@ impl MetaStore for PostgresMeta {
     }
 
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
-        self.audited(sqlx::query("DELETE FROM versions WHERE id = $1").bind(version_id), audit).await?;
-        Ok(())
-    }
-
-    async fn unpublish_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        sqlx::query(
-            "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) \
-             SELECT p.registry_id, p.name, v.version, $2 FROM versions v JOIN packages p ON p.id = v.package_id \
-             WHERE v.id = $1 ON CONFLICT DO NOTHING",
-        )
-        .bind(version_id)
-        .bind(Utc::now())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
+        bury(&mut tx, bury!("v.id = $1"), version_id).await?;
         let deleted = sqlx::query("DELETE FROM versions WHERE id = $1")
             .bind(version_id)
             .execute(&mut *tx)
@@ -710,40 +751,9 @@ impl MetaStore for PostgresMeta {
         tx.commit().await.map_err(db_err)
     }
 
-    async fn unpublish_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()> {
-        let mut tx = self.pool.begin().await.map_err(db_err)?;
-        // A publish updates its package row first, so locking it keeps a
-        // concurrent version from being deleted without a tombstone.
-        sqlx::query("SELECT id FROM packages WHERE id = $1 FOR UPDATE")
-            .bind(package_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        sqlx::query(
-            "INSERT INTO version_tombstones (registry_id, package_name, version, unpublished_at) \
-             SELECT p.registry_id, p.name, v.version, $2 FROM packages p JOIN versions v ON v.package_id = p.id \
-             WHERE p.id = $1 ON CONFLICT DO NOTHING",
-        )
-        .bind(package_id)
-        .bind(Utc::now())
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let deleted = sqlx::query("DELETE FROM packages WHERE id = $1")
-            .bind(package_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?
-            .rows_affected();
-        if deleted > 0 {
-            insert_audit(&mut tx, audit).await?;
-        }
-        tx.commit().await.map_err(db_err)
-    }
-
     async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>> {
         let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT version, unpublished_at FROM version_tombstones WHERE registry_id = $1 AND package_name = $2 \
+            "SELECT version, deleted_at FROM version_tombstones WHERE registry_id = $1 AND package_name = $2 \
              ORDER BY version",
         )
         .bind(registry_id)
@@ -751,7 +761,7 @@ impl MetaStore for PostgresMeta {
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
-        Ok(rows.into_iter().map(|(version, unpublished_at)| VersionTombstone { version, unpublished_at }).collect())
+        Ok(rows.into_iter().map(|(version, deleted_at)| VersionTombstone { version, deleted_at }).collect())
     }
 
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()> {
@@ -1632,6 +1642,7 @@ impl MetaStore for PostgresMeta {
         if tagged || referenced {
             return Ok(false);
         }
+        bury(&mut tx, bury!("v.id = $1"), version_id).await?;
         sqlx::query("DELETE FROM versions WHERE id = $1").bind(version_id).execute(&mut *tx).await.map_err(db_err)?;
         insert_audit(&mut tx, audit).await?;
         tx.commit().await.map_err(db_err)?;

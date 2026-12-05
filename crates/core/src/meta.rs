@@ -85,22 +85,22 @@ pub trait MetaStore: Send + Sync + 'static {
     /// digest under the same version is a conflict. Creating a version also
     /// fails with `Error::Conflict` when its digest or a ref names a blob that
     /// garbage collection has claimed, or a `manifest` ref names no version of
-    /// the package.
+    /// the package, or its version number has a tombstone.
     async fn publish(&self, publish: &Publish, audit: &AuditRecord) -> Result<Published>;
     async fn version(&self, package_id: &str, version: &str) -> Result<Option<Version>>;
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
+    /// Deletes a version. In a hosted npm or cargo registry, whose version
+    /// numbers may never be reused, it also records a tombstone for the number
+    /// in the same transaction, as `delete_package` does for each of its
+    /// versions and `delete_version_if_unreferenced` for the version it
+    /// deletes; `publish` then refuses the number. OCI registries (versions
+    /// are digests) and pull-through caches keep none.
     async fn delete_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
     async fn set_yanked(&self, version_id: &str, yanked: bool, audit: &AuditRecord) -> Result<()>;
-    /// Deletes a version as `delete_version` does and, in the same
-    /// transaction, records a tombstone for its number under the registry and
-    /// package name, for formats that never let a removed version number be
-    /// published again (npm). A missing version changes nothing.
-    async fn unpublish_version(&self, version_id: &str, audit: &AuditRecord) -> Result<()>;
-    /// Deletes a package as `delete_package` does, recording a tombstone for
-    /// each of its versions in the same transaction.
-    async fn unpublish_package(&self, package_id: &str, audit: &AuditRecord) -> Result<()>;
-    /// The tombstones of a package name in a registry, ordered by version.
-    /// They outlive the package; deleting the registry deletes them.
+    /// The tombstones of a package name in a registry, ordered by version: the
+    /// numbers of its deleted versions, for hosted npm and cargo registries
+    /// (see `delete_version`). They outlive the package; deleting the registry
+    /// deletes them.
     async fn version_tombstones(&self, registry_id: &str, package_name: &str) -> Result<Vec<VersionTombstone>>;
     /// Replaces a version's format metadata, for changes a format allows after
     /// publishing such as an npm deprecation message. Content stays immutable.
