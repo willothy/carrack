@@ -396,7 +396,7 @@ mod tests {
             "userName": " Ada@Example.com ",
             "externalId": "00u1",
             "active": "False",
-            "password": "hunter2",
+            "password": "ignored",
             "name": { "givenName": "Ada", "familyName": "Lovelace" },
             "emails": [{ "value": "a@home.org" }, { "value": "Ada.L@Example.com", "primary": true }],
             "title": "Engineer",
