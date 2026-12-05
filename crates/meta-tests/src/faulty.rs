@@ -1,13 +1,12 @@
-//! An object store that fails or delays writes on demand, for crash and race
+//! An object store that fails or holds writes on demand, for crash and race
 //! tests of bucket-logged stores.
 
 use std::{
     fmt,
     sync::{
-        Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
     },
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -16,6 +15,7 @@ use object_store::{
     CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
     PutOptions, PutPayload, PutResult, Result, path::Path,
 };
+use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -27,25 +27,48 @@ pub enum Fault {
     LandThenFail,
 }
 
+/// A snapshot upload stopped at its PUT until the test releases it.
+#[derive(Debug, Default)]
+pub struct SnapshotHold {
+    reached: Notify,
+    released: Notify,
+}
+
+impl SnapshotHold {
+    /// Waits until the held snapshot's PUT has started.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Lets the held PUT write.
+    pub fn release(&self) {
+        self.released.notify_one();
+    }
+}
+
 #[derive(Debug)]
 pub struct Faulty {
     inner: Arc<dyn ObjectStore>,
     fault: AtomicU8,
-    /// Milliseconds each snapshot PUT waits before writing.
-    snapshot_delay_ms: AtomicU64,
+    /// Stops the next snapshot PUT before it writes.
+    snapshot_hold: Mutex<Option<Arc<SnapshotHold>>>,
 }
 
 impl Faulty {
     pub fn new(inner: Arc<dyn ObjectStore>) -> Arc<Self> {
-        Arc::new(Self { inner, fault: AtomicU8::new(Fault::None as u8), snapshot_delay_ms: AtomicU64::new(0) })
+        Arc::new(Self { inner, fault: AtomicU8::new(Fault::None as u8), snapshot_hold: Mutex::default() })
     }
 
     pub fn set(&self, fault: Fault) {
         self.fault.store(fault as u8, Ordering::SeqCst);
     }
 
-    pub fn delay_snapshots(&self, delay: Duration) {
-        self.snapshot_delay_ms.store(delay.as_millis() as u64, Ordering::SeqCst);
+    /// Holds the next snapshot upload at its PUT until the returned hold is
+    /// released.
+    pub fn hold_next_snapshot(&self) -> Arc<SnapshotHold> {
+        let hold = Arc::new(SnapshotHold::default());
+        *self.snapshot_hold.lock().expect("hold poisoned") = Some(hold.clone());
+        hold
     }
 
     fn fault(&self) -> Fault {
@@ -70,9 +93,13 @@ impl fmt::Display for Faulty {
 #[async_trait]
 impl ObjectStore for Faulty {
     async fn put_opts(&self, location: &Path, payload: PutPayload, opts: PutOptions) -> Result<PutResult> {
-        let delay = self.snapshot_delay_ms.load(Ordering::SeqCst);
-        if delay > 0 && location.as_ref().ends_with(".snap") {
-            tokio::time::sleep(Duration::from_millis(delay)).await;
+        let hold = match location.as_ref().ends_with(".snap") {
+            true => self.snapshot_hold.lock().expect("hold poisoned").take(),
+            false => None,
+        };
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            hold.released.notified().await;
         }
         match self.fault() {
             Fault::None => self.inner.put_opts(location, payload, opts).await,

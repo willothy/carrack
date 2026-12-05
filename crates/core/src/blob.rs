@@ -4,15 +4,20 @@
 //! every registry, so identical layers or tarballs are stored once. Uploads are
 //! written as numbered parts under `uploads/<id>/` and only become blobs once
 //! their digest is verified.
+//!
+//! With a [`Presigner`], downloads can be redirected to short-lived presigned
+//! URLs so clients fetch blob content from the bucket instead of through Gantry.
 
-use std::{collections::HashMap, fmt::Display, ops::Range, sync::Arc, sync::Mutex};
+use std::{collections::HashMap, fmt::Display, ops::Range, sync::Arc, sync::Mutex, time::Duration};
 
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt, TryStreamExt, stream::BoxStream};
 use object_store::{
     GetOptions, GetRange, ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, WriteMultipart,
-    path::Path,
+    path::Path, signer::Signer,
 };
+use reqwest::Method;
+use url::Url;
 
 use crate::{
     Digest, Error, Result,
@@ -76,17 +81,37 @@ pub struct BlobRead {
     pub stream: BoxStream<'static, Result<Bytes>>,
 }
 
+/// Signs blob downloads for the bucket's own credentials, so a client can
+/// fetch one object for a short time without holding any.
+#[derive(Clone, Debug)]
+pub struct Presigner {
+    pub signer: Arc<dyn Signer>,
+    /// How long a presigned URL stays valid.
+    pub ttl: Duration,
+    /// A CDN in front of the bucket: presigned URLs get its scheme, host, and
+    /// port, and its path before theirs. The query, which carries the
+    /// signature, is kept.
+    pub public_base_url: Option<Url>,
+}
+
 pub struct BlobStore {
     bucket: Bucket,
     /// Running SHA-256 state of in-progress uploads, keyed by upload id, so
     /// finalizing does not re-read the parts. Lost on restart, in which case
     /// finalize hashes the parts from storage instead.
     hashes: Mutex<HashMap<String, (Hasher, u64)>>,
+    presigner: Option<Presigner>,
 }
 
 impl BlobStore {
     pub fn new(bucket: Bucket) -> Self {
-        Self { bucket, hashes: Mutex::default() }
+        Self { bucket, hashes: Mutex::default(), presigner: None }
+    }
+
+    /// Redirects downloads to presigned URLs (see [`BlobStore::download_url`]).
+    pub fn with_presigner(mut self, presigner: Presigner) -> Self {
+        self.presigner = Some(presigner);
+        self
     }
 
     pub fn bucket(&self) -> &Bucket {
@@ -117,6 +142,27 @@ impl BlobStore {
             range: result.range.clone(),
             stream: result.into_stream().map_err(Error::from).boxed(),
         })
+    }
+
+    /// A presigned URL that downloads the whole blob from the bucket, when
+    /// downloads are redirected. Callers authorize the request first: the URL
+    /// grants a GET of this one object, to anyone holding it, until the TTL
+    /// runs out. `None` means serve the blob directly, including when signing
+    /// fails (such as a credential refresh error), which is logged.
+    pub async fn download_url(&self, digest: &Digest) -> Option<Url> {
+        let presigner = self.presigner.as_ref()?;
+        let url = match presigner.signer.signed_url(Method::GET, &self.blob_path(digest), presigner.ttl).await {
+            Ok(url) => url,
+            Err(err) => {
+                tracing::warn!(%digest, error = %err, "presigning a blob download failed; serving it directly");
+                return None;
+            }
+        };
+        let Some(base) = &presigner.public_base_url else { return Some(url) };
+        let mut public = base.clone();
+        public.set_path(&format!("{}{}", base.path().trim_end_matches('/'), url.path()));
+        public.set_query(url.query());
+        Some(public)
     }
 
     pub async fn read(&self, digest: &Digest) -> Result<Bytes> {
@@ -406,6 +452,49 @@ mod tests {
         assert!(matches!(blobs.finalize("u2", 1, 3, &wrong).await, Err(Error::DigestMismatch { .. })));
         blobs.finalize("u2", 1, 3, &Digest::sha256(b"abc")).await.unwrap();
         assert_eq!(blobs.size(&Digest::sha256(b"abc")).await.unwrap(), Some(3));
+    }
+
+    #[derive(Debug)]
+    struct FakeSigner {
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Signer for FakeSigner {
+        async fn signed_url(&self, method: Method, path: &Path, expires_in: Duration) -> object_store::Result<Url> {
+            if self.fail {
+                return Err(object_store::Error::Generic { store: "fake", source: "no credentials".into() });
+            }
+            Ok(format!("https://bucket.example/{path}?method={method}&expires={}", expires_in.as_secs())
+                .parse()
+                .unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn download_urls() {
+        let digest = Digest::sha256(b"x");
+        let hex = digest.hex();
+        let key = format!("test/blobs/sha256/{}/{hex}", &hex[..2]);
+        assert_eq!(store().download_url(&digest).await, None);
+
+        let presigner = Presigner {
+            signer: Arc::new(FakeSigner { fail: false }),
+            ttl: Duration::from_secs(300),
+            public_base_url: None,
+        };
+        let blobs = store().with_presigner(presigner.clone());
+        let url = blobs.download_url(&digest).await.unwrap();
+        assert_eq!(url.as_str(), format!("https://bucket.example/{key}?method=GET&expires=300"));
+
+        for base in ["http://cdn.example:8080/mirror/", "http://cdn.example:8080/mirror"] {
+            let cdn = Presigner { public_base_url: Some(base.parse().unwrap()), ..presigner.clone() };
+            let url = store().with_presigner(cdn).download_url(&digest).await.unwrap();
+            assert_eq!(url.as_str(), format!("http://cdn.example:8080/mirror/{key}?method=GET&expires=300"));
+        }
+
+        let failing = Presigner { signer: Arc::new(FakeSigner { fail: true }), ..presigner };
+        assert_eq!(store().with_presigner(failing).download_url(&digest).await, None);
     }
 
     #[tokio::test]

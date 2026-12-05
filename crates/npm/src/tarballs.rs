@@ -39,6 +39,14 @@ impl Handler<'_> {
         let version = self.gantry.meta.version(&package.id, version).await?.ok_or_else(|| NpmError::not_found(file))?;
         let digest = version.digest.ok_or_else(|| NpmError::not_found(file))?;
         self.gantry.meta.package_blob(&package.id, &digest).await?.ok_or_else(|| NpmError::not_found(file))?;
+        if let Some(url) = self.gantry.blobs.download_url(&digest).await {
+            return Ok(Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(header::LOCATION, url.as_str())
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .expect("valid response"));
+        }
         let read = self.gantry.blobs.get(&digest, None).await?;
         Ok(Response::builder()
             .status(StatusCode::OK)

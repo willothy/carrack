@@ -45,6 +45,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 gantry-meta-tests.workspace = true

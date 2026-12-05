@@ -7,7 +7,7 @@ use anyhow::{Context, bail};
 use gantry_core::{
     Gantry,
     audit::{Actor, AuditRecord},
-    blob::{BlobStore, Bucket},
+    blob::{BlobStore, Bucket, Presigner},
     encryption::EncryptionKey,
     gc::Collector,
     model::{Org, new_id, validate_slug},
@@ -24,7 +24,7 @@ use crate::{
     cli::ServeArgs,
     meta,
     settings::{self, Secrets},
-    storage,
+    storage::{self, Storage},
 };
 
 /// How long a fenced server waits for in-flight requests before exiting.
@@ -36,6 +36,8 @@ pub struct Opened {
     pub metadata: meta::Metadata,
     pub bucket: Bucket,
     pub storage_location: String,
+    /// Presigns blob downloads, with GANTRY_STORAGE_REDIRECTS=on.
+    pub presigner: Option<Presigner>,
     pub encryption_key: Option<EncryptionKey>,
 }
 
@@ -60,20 +62,38 @@ pub async fn open(args: &ServeArgs) -> anyhow::Result<Opened> {
         Some(url) => url.clone(),
         None => format!("file://{}", std::path::absolute(args.data_dir.join("objects"))?.display()),
     };
-    let (bucket, storage_location) = storage::open(&storage_url)?;
+    let Storage { bucket, location: storage_location, signer } = storage::open(&storage_url)?;
+    let presigner = match (settings::redirect_ttl(args)?, signer) {
+        (None, _) => None,
+        (Some(_), None) => bail!(
+            "GANTRY_STORAGE_REDIRECTS=on needs a store that presigns URLs (s3://, gs://, az://); {storage_location} cannot"
+        ),
+        (Some(ttl), Some(signer)) => {
+            Some(Presigner { signer, ttl, public_base_url: args.storage_public_base_url.clone() })
+        }
+    };
     let metadata = meta::open(args, &secrets, (&bucket, &storage_location)).await?;
     let store = metadata.store.clone();
     let encryption_key =
         std::mem::take(&mut secrets.keyring).open(async |name: &str, init| Ok(store.secret(name, init).await?)).await?;
-    Ok(Opened { secrets, metadata, bucket, storage_location, encryption_key })
+    Ok(Opened { secrets, metadata, bucket, storage_location, presigner, encryption_key })
 }
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     init_logs(args.log_json, false);
     let gc = settings::gc(&args)?;
-    let Opened { secrets, metadata, bucket, storage_location, encryption_key } = open(&args).await?;
+    let Opened { secrets, metadata, bucket, storage_location, presigner, encryption_key } = open(&args).await?;
     let config = GantryConfig { public_url: args.public_url.clone(), trust_proxy_headers: args.trust_proxy_headers };
-    let mut gantry = Gantry::new(metadata.store.clone(), BlobStore::new(bucket), config)
+    let mut blobs = BlobStore::new(bucket);
+    if let Some(presigner) = presigner {
+        tracing::info!(
+            ttl = %args.storage_redirect_ttl,
+            public_base_url = presigner.public_base_url.as_ref().map(|url| url.as_str()),
+            "redirecting blob downloads to presigned URLs"
+        );
+        blobs = blobs.with_presigner(presigner);
+    }
+    let mut gantry = Gantry::new(metadata.store.clone(), blobs, config)
         .await?
         .with_outbound(outbound::Policy::new(args.outbound_allow_cidrs.clone()));
     if let Some(key) = &encryption_key {

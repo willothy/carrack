@@ -27,7 +27,7 @@ use gantry_core::{
 use serde_json::Value;
 use url::Url;
 
-use crate::{CargoError, Result, names, registry::Access};
+use crate::{CargoError, Result, download, names, registry::Access};
 
 /// Fetches `path` below the upstream index, sending the registry's token
 /// (cargo's bare `Authorization` header) when it has one.
@@ -205,16 +205,7 @@ pub async fn download(access: &Access, name: &str, version: &str) -> Result<Resp
             }
             Ok(response.body(Body::from_stream(body)).expect("valid response"))
         }
-        Fetched::Stored => {
-            let read = access.gantry.blobs.get(&expected, None).await?;
-            Ok(Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/gzip")
-                .header(header::CONTENT_LENGTH, read.size)
-                .header(CACHE_HEADER, CacheStatus::Miss.as_str())
-                .body(Body::from_stream(read.stream))
-                .expect("valid response"))
-        }
+        Fetched::Stored => Ok(with_status(download::serve(access, &expected).await?, CacheStatus::Miss)),
     }
 }
 
