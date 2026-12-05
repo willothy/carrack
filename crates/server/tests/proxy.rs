@@ -582,3 +582,52 @@ async fn unverified_content_never_arrives_whole() {
         }
     }
 }
+
+#[tokio::test]
+async fn npm_pull_through_versions_search_and_audits() {
+    let fake = Fake::start(None).await;
+    let server = start().await;
+    server.proxy("npmjs", "npm", json!({ "url": fake.base, "ttl": "1h" })).await;
+    let token = server.token().await;
+    let one = b"tarball one".as_slice();
+    let doc = packument(&fake, "left-pad", &[("1.0.0", one, json!({ "integrity": integrity(one) }))]);
+    fake.put("/left-pad", "application/json", doc.to_string());
+
+    let response = server.get("/npm/acme/npmjs/left-pad/latest", &token, &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let manifest: Value = response.json().await.unwrap();
+    assert_eq!(manifest["version"], "1.0.0");
+    assert_eq!(manifest["dist"]["tarball"], format!("{}/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", server.base));
+    assert_eq!(server.get("/npm/acme/npmjs/left-pad/9.9.9", &token, &[]).await.status(), StatusCode::NOT_FOUND);
+
+    let results = json!({
+        "objects": [{ "package": { "name": "left-pad", "version": "1.0.0" } }, { "package": { "name": "secret" } }],
+        "total": 2,
+        "time": "now",
+    });
+    fake.put("/-/v1/search", "application/json", results.to_string());
+    let body =
+        json!({ "name": "narrow", "grants": [{ "registries": "npmjs", "packages": "left-*", "actions": ["read"] }] });
+    let narrow =
+        server.api(Method::POST, "/api/v1/orgs/acme/tokens", body).await["secret"].as_str().unwrap().to_owned();
+    let response = server.get("/npm/acme/npmjs/-/v1/search?text=pad&size=5", &narrow, &[]).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let found: Value = response.json().await.unwrap();
+    assert_eq!(found["objects"], json!([{ "package": { "name": "left-pad", "version": "1.0.0" } }]));
+    assert_eq!(fake.hits("GET /-/v1/search"), 1);
+
+    let advisories = json!({ "left-pad": [{ "id": 1, "severity": "high", "vulnerable_versions": "<2.0.0" }] });
+    fake.put("/-/npm/v1/security/advisories/bulk", "application/json", advisories.to_string());
+    let response = server
+        .http
+        .post(format!("{}/npm/acme/npmjs/-/npm/v1/security/advisories/bulk", server.base))
+        .bearer_auth(&token)
+        .header("content-type", "application/json")
+        .body(json!({ "left-pad": ["1.0.0"] }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap(), advisories);
+    assert_eq!(fake.hits("POST /-/npm/v1/security/advisories/bulk"), 1);
+}

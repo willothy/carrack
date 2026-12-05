@@ -184,6 +184,20 @@ pub async fn publish(access: Access, body: Body) -> Result<Json<Value>> {
         }
     }
 
+    // As on crates.io, a deleted version's number is never reused.
+    let tombstones = meta.version_tombstones(&access.registry.id, &new.name).await?;
+    let deleted = tombstones
+        .iter()
+        .find(|t| semver::Version::parse(&t.version).is_ok_and(|v| v.cmp_precedence(&version) == Ordering::Equal));
+    if let Some(deleted) = deleted {
+        return Err(CargoError::conflict(format!(
+            "crate `{}@{}` was deleted on {}; a deleted version cannot be published again",
+            new.name,
+            deleted.version,
+            deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")
+        )));
+    }
+
     let size = crate_file.len() as i64;
     let digest = access.gantry.blobs.put_bytes(crate_file, Algorithm::Sha256).await?;
     let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/gzip".to_owned()) };

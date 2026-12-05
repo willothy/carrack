@@ -76,6 +76,14 @@ impl Handler<'_> {
             }
             has_latest = self.gantry.meta.tag(&package.id, "latest").await?.is_some();
         }
+        let tombstones = self.gantry.meta.version_tombstones(&self.registry.id, name).await?;
+        if let Some(tombstone) = tombstones.iter().find(|t| t.version == version) {
+            return Err(NpmError::forbidden(format!(
+                "Cannot publish over previously published version \"{version}\": {name}@{version} was unpublished on {}, \
+                 and unpublished version numbers cannot be reused",
+                tombstone.deleted_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            )));
+        }
         let mut tags = Vec::new();
         for (tag, target) in doc.get("dist-tags").and_then(Value::as_object).into_iter().flatten() {
             if target.as_str() != Some(version.as_str()) {
@@ -93,6 +101,12 @@ impl Handler<'_> {
         dist.entry("integrity").or_insert_with(|| json!(format!("sha512-{}", B64.encode(Sha512::digest(&tarball)))));
         dist.entry("shasum").or_insert_with(|| json!(hex::encode(Sha1::digest(&tarball))));
         dist.remove("tarball");
+        // As npmjs does, record who published the version.
+        match (self.ctx.principal.actor().name, manifest.as_object_mut()) {
+            (Some(publisher), Some(fields)) => fields.insert("_npmUser".into(), json!({ "name": publisher })),
+            (None, Some(fields)) => fields.remove("_npmUser"),
+            (_, None) => None,
+        };
         let size = tarball.len() as i64;
         let digest = self.gantry.blobs.put_bytes(Bytes::from(tarball), Algorithm::Sha512).await?;
         let link = BlobLink { digest: digest.clone(), size, media_type: Some("application/octet-stream".to_owned()) };

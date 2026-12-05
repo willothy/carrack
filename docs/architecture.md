@@ -70,7 +70,8 @@ Formats are crates implementing `Format`, registered in `gantry_server::app`.
 Deleting a version, unlinking an OCI blob, or unpublishing an npm version only changes metadata. Garbage
 collection (GC) deletes what nothing reaches any more, and retention policies decide which versions to delete
 in the first place. Both live in `gantry_core::gc`; the server runs them every `GANTRY_GC_INTERVAL` and on
-request.
+request. A version retention deletes from a hosted npm or cargo registry leaves a tombstone, so its number is
+never published again (see [Version tombstones](#version-tombstones)).
 
 ### Reachability
 
@@ -520,16 +521,55 @@ sent, minus `dist.tarball`; dist-tags are tags. Tarballs are sha512 blobs linked
 the manifest's `integrity` and `shasum` before anything is recorded.
 
 - Packuments are built from the versions and tags on each read, with tarball URLs under `GANTRY_PUBLIC_URL`;
-  `Accept: application/vnd.npm.install-v1+json` gets the abbreviated form.
-- Republishing a version is refused (403) like npmjs, rather than treated as a tag move.
+  `Accept: application/vnd.npm.install-v1+json` gets the abbreviated form. `GET /{name}/{version}` returns one
+  version's manifest, by number or dist-tag. Publishing records who published as `_npmUser`, as npmjs does.
+- Republishing a version is refused (403) like npmjs, rather than treated as a tag move. Version numbers are never
+  reused either (see [Version tombstones](#version-tombstones)): publishing an unpublished or otherwise deleted
+  number gets npmjs's 403, `Cannot publish over previously published version`. Unpublished versions stay in the
+  packument's `time`, and the 404 for a fully unpublished package says when it was unpublished.
 - `npm deprecate` and `npm unpublish name@version` send back an edited packument; Gantry diffs it against the
   stored versions and tags. A changed `deprecated` message is written to the version's metadata
-  (`MetaStore::set_version_metadata`), a missing version is deleted and its tarball unlinked, and changed
-  dist-tags move. Other edits to published versions are ignored. `_rev` is reported but not checked.
-- Permissions: `read` for packuments and tarballs, `write` for publish, dist-tags, and deprecation, `delete` for
-  unpublishing a version or a whole package.
+  (`MetaStore::set_version_metadata`), a missing version is unpublished and its tarball unlinked, and changed
+  dist-tags move. Other edits to published versions are ignored.
+- **`_rev`**: full packuments carry `_rev`, `<versions>-<hash>` over every version (id and manifest) and dist-tag,
+  so any change to the package changes it and reading never does. An edit that names a revision (the document's
+  `_rev`, or `/-rev/{rev}` in the path, as npm sends for unpublish and tarball deletes) is refused with 409 unless
+  it is the current one. Each edit of a package (packument `PUT`, package `DELETE`, tarball `DELETE`) holds the
+  lease `npm-edit/<registry id>/<name>` (`MetaStore::acquire_lease`, 60 s if its process dies) from the check
+  through its writes, so of two clients editing at once one applies and the other gets 409; a second edit that
+  finds the lease held also gets 409. Edits that send no revision apply to the current state.
+- Permissions: `read` for packuments, tarballs, search, and audits, `write` for publish, dist-tags, and
+  deprecation, `delete` for unpublishing a version or a whole package.
+- **Search** (`GET /-/v1/search?text=&size=&from=`, `npm search`) answers in npmjs's shape from the package name
+  index (see "Listings, search, and sizes"): names containing every word of `text`, ignoring case and treating
+  `-` and `_` alike, narrowed by `scope:`, ordered by name, and only packages the caller can read. Other npmjs
+  qualifiers are ignored, every result scores 1, and `total` counts every readable match. `size` is at most 250
+  and `from` at most 10 000.
+- **Audits**: `POST /-/npm/v1/security/advisories/bulk` (what `npm audit` and `npm install` ask) and the quick
+  audit npm falls back to (`/-/npm/v1/security/audits/quick`). A hosted registry has no advisory database and
+  answers that nothing is vulnerable, so audits stay quiet; a pull-through cache sends the request (still gzipped,
+  as npm sends it) to its upstream with the upstream's credentials and returns its answer. Caches also pass
+  search to the upstream, dropping results the caller's grants exclude.
 - `/-/whoami` returns the token's name. `npm login` and `npm adduser` get a 501 explaining how to configure a
   token from the management API.
+- There are no npm owners, collaborators, teams, or stars: publish rights come from grants. `npm owner`, `npm
+  access` (except `get status`, which the registry's visibility answers), `npm star`, and `npm stars` get a 400
+  that says so (npm retries a 5xx for over a minute). A packument `PUT` carrying `users` (a star) or
+  `maintainers` is refused the same way.
+
+## Version tombstones
+
+npm and cargo never let a version number be published twice: a lockfile pinning `1.2.3` must always get the same
+content. So in a hosted `npm` or `cargo` registry, every version delete records a **tombstone** for the number,
+in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
+retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
+caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
+(`Error::Conflict`); the formats check `version_tombstones` first to answer in their client's terms.
+
+Tombstones (`version_tombstones`: registry, package name, version, `deleted_at`) are keyed by name rather than
+package id, so they outlive the package; deleting the registry deletes them. OCI registries keep none (versions
+are digests), and neither do pull-through caches, which follow their upstream and must be able to cache a
+version again after retention removed it.
 
 ## Cargo mapping
 
@@ -541,7 +581,8 @@ from cargo's publish metadata at publish time (renamed dependencies, `features2`
 
 - Crate names match ignoring case and treating `-` and `_` alike, as on crates.io; the package keeps the
   name it was first published under, and publishing a differently spelled name is refused.
-- Versions are immutable: republishing one, even with different build metadata, is refused. Yanking and
+- Versions are immutable: republishing one, even with different build metadata, is refused, and so is
+  publishing the number of a deleted version (see [Version tombstones](#version-tombstones)). Yanking and
   unyanking need `write`; yanked versions stay downloadable for existing lockfiles.
 - `config.json` sets `auth-required` for private registries, so cargo sends its token (the bare
   `Authorization` header) on index and download requests; anonymous requests get 401.
