@@ -270,7 +270,7 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
 }
 
 /// Records a tombstone for each version `filter` selects (over versions `v`
-/// and packages `p`, with one parameter) that is in a hosted npm or cargo
+/// and packages `p`, with one parameter) that is in a hosted npm, cargo, or PyPI
 /// registry: those formats never let a deleted version number be published
 /// again. OCI versions are digests, and pull-through caches follow their
 /// upstream.
