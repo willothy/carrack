@@ -234,6 +234,16 @@ pub struct SignIn {
     /// through the SSO of the company at Gantry Cloud that verified it.
     #[serde(default)]
     pub sso_domains: Vec<String>,
+    /// For cloud sign-ins: how the person signed in to the cloud, from the ID
+    /// token's `amr`: `github`, `google`, `email`, or `sso` (company SSO),
+    /// then `mfa` once they passed a second factor. Org sign-in rules check it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amr: Vec<String>,
+    /// For cloud sign-ins: the cloud session that signed in (the ID token's
+    /// `sid`). While it is set, the session here lasts only as long as that
+    /// one does (see [`crate::security::CloudSessions`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_session: Option<String>,
 }
 
 /// A sign-in waiting for the IdP's callback. `id` is a hash of the `state`

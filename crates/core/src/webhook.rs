@@ -37,6 +37,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "member.reactivate",
     "sso.update",
     "sso.delete",
+    "org.security.update",
 ];
 
 /// The type of the test event `POST .../ping` sends.
