@@ -153,6 +153,21 @@ pub async fn token(
     let ttl = if scopes.contains(&"cloud") { CLOUD_TOKEN_TTL } else { USERINFO_TOKEN_TTL };
 
     let mut tx = cloud.db.begin().await.map_err(db_err)?;
+    // The session that signed in must still be live. `FOR SHARE` holds off a
+    // concurrent revoke until this token exists, so the revoke sees it and
+    // revokes it too.
+    if let Some(session) = &session_id {
+        let live: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > now() FOR SHARE",
+        )
+        .bind(session)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if live.is_none() {
+            return invalid_grant("the session the code was issued to has ended");
+        }
+    }
     let (token_id, access_token) =
         accounts::issue_token(&mut tx, &user.id, Some(client.id()), &scope, &companies.0, ttl).await?;
     sqlx::query("UPDATE api_tokens SET session_id = $2 WHERE id = $1")
