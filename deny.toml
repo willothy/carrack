@@ -5,7 +5,8 @@
 all-features = true
 
 [advisories]
-# Vulnerabilities always fail. Unmaintained and unsound crates fail too unless listed here.
+# Vulnerabilities always fail. Unmaintained and unsound crates fail too unless listed here (and in
+# osv-scanner.toml, which Scorecard reads).
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
