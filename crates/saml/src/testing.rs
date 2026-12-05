@@ -266,3 +266,36 @@ impl ResponseTemplate {
 pub fn encode(xml: &str) -> String {
     B64.encode(xml)
 }
+
+/// GANT-30 differential harness: the octets this crate digests for the
+/// element whose `ID` is `id` (without its `ds:Signature` child, with the
+/// reference transform's PrefixList) and signs for that signature's
+/// `SignedInfo` (with the CanonicalizationMethod's PrefixList).
+pub fn canonical_forms(xml: &str, id: &str) -> (Vec<u8>, Vec<u8>) {
+    let doc = parse(xml, 1_000_000).expect("XML");
+    let element = find(&doc, id);
+    let signature = element.children().find(|c| is(*c, DSIG_NS, "Signature")).expect("a Signature child");
+    let prefixes = |node: roxmltree::Node| -> Vec<String> {
+        node.children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "InclusiveNamespaces")
+            .flat_map(|c| {
+                c.attribute("PrefixList").unwrap_or_default().split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let info = signature.children().find(|c| is(*c, DSIG_NS, "SignedInfo")).expect("SignedInfo");
+    let method = info.children().find(|c| is(*c, DSIG_NS, "CanonicalizationMethod")).expect("method");
+    let transform = info.descendants().rfind(|c| is(*c, DSIG_NS, "Transform")).expect("a transform");
+    let reference = c14n::canonicalize(element, Some(signature), &prefixes(transform)).expect("c14n");
+    let signed_info = c14n::canonicalize(info, None, &prefixes(method)).expect("c14n");
+    (reference, signed_info)
+}
+
+/// GANT-30 differential harness: verifies the enveloped signature of the
+/// element whose `ID` is `id` exactly as a response's would be.
+pub fn verify_enveloped(xml: &str, id: &str, certificates: &[Certificate]) -> crate::Result<()> {
+    let doc = parse(xml, 1_000_000)?;
+    let element = find(&doc, id);
+    let signature = element.children().find(|c| is(*c, DSIG_NS, "Signature")).expect("a Signature child");
+    crate::dsig::verify(element, signature, certificates)
+}
