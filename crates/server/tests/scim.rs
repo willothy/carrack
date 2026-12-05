@@ -9,6 +9,7 @@ use gantry_core::{
     audit::{Actor, AuditRecord},
     auth::{Action, Grant, TokenKind},
     blob::{BlobStore, Bucket},
+    identity::UserIdentity,
     service::{GantryConfig, NewToken},
 };
 use object_store::memory::InMemory;
@@ -141,6 +142,26 @@ impl Server {
             user_agent: None,
         };
         self.gantry.mint_token(new, None, audit).await.unwrap().1
+    }
+
+    /// Links the user to an identity, as their first sign-in does.
+    async fn sign_in(&self, user_id: &str) {
+        let identity = UserIdentity {
+            issuer: "https://idp.test".into(),
+            subject: user_id.into(),
+            user_id: user_id.into(),
+            created_at: chrono::Utc::now(),
+        };
+        let audit = AuditRecord {
+            org_id: None,
+            actor: Actor::system(),
+            action: "user.link".into(),
+            target: user_id.into(),
+            details: json!({}),
+            ip: None,
+            user_agent: None,
+        };
+        self.gantry.meta.add_user_identity(&identity, &audit).await.unwrap();
     }
 }
 
@@ -724,7 +745,11 @@ async fn instance_admins_suspend_and_delete_users() {
     let token = server.scim_token("acme").await;
     let user = server.ok(&token, Method::POST, "/Users", Some(fixture("okta/create-user", &[]))).await;
     let id = user["id"].as_str().unwrap().to_owned();
-    server.api(Method::PUT, &format!("/api/v1/orgs/other/members/{id}"), Some(json!({ "role": "member" }))).await;
+    let adopt = format!("/api/v1/orgs/other/members/{id}");
+    let (status, _) = server.request(Method::PUT, &adopt, &server.admin, Some(json!({ "role": "member" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a pending user belongs to the org that provisioned them");
+    server.sign_in(&id).await;
+    server.api(Method::PUT, &adopt, Some(json!({ "role": "member" }))).await;
     let api = server.credential(&id, TokenKind::Api).await;
 
     let org_admin = json!({ "name": "admin", "user_bound": false, "grants": [{ "actions": ["admin"] }] });

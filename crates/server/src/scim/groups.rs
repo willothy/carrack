@@ -21,14 +21,15 @@ use serde_json::{Map, Value, json};
 
 use super::{
     ListParams, Projection, Scim, ScimAuth, ScimError, body, filter::key, location, patch, reference, require_schema,
-    schemas,
+    schemas, users::resource_id,
 };
 use crate::api::ApiState;
 
 struct GroupInput {
     display_name: String,
     external_id: Option<String>,
-    /// The member user ids, when the body lists members.
+    /// The members' resource ids (`super::users::resource_id`), when the body
+    /// lists members.
     members: Option<BTreeSet<String>>,
 }
 
@@ -82,7 +83,7 @@ fn slug(name: &str, teams: &[Team]) -> String {
     (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|s| !taken(s)).expect("a free slug")
 }
 
-/// A team as a SCIM Group; `members` as (user id, email), when loaded.
+/// A team as a SCIM Group; `members` as (resource id, email), when loaded.
 fn resource(team: &Team, group: Option<&ScimGroup>, members: Option<&[(String, String)]>, base: &str) -> Value {
     let mut object = Map::new();
     object.insert("schemas".into(), json!([schemas::GROUP]));
@@ -107,8 +108,20 @@ fn resource(team: &Team, group: Option<&ScimGroup>, members: Option<&[(String, S
     Value::Object(object)
 }
 
-async fn members(state: &ApiState, team_id: &str) -> Result<Vec<(String, String)>, ScimError> {
-    Ok(state.gantry.meta.team_members(team_id).await?.into_iter().map(|m| (m.user.id, m.user.email)).collect())
+/// Each org member's resource id, by user id.
+async fn resource_ids(state: &ApiState, org_id: &str) -> Result<HashMap<String, String>, ScimError> {
+    let members = state.gantry.meta.scim_members(org_id, &ScimMemberFilter::All).await?;
+    Ok(members.iter().map(|m| (m.user.id.clone(), resource_id(m).to_owned())).collect())
+}
+
+/// A team's members as (resource id, email).
+async fn members(
+    state: &ApiState,
+    ids: &HashMap<String, String>,
+    team_id: &str,
+) -> Result<Vec<(String, String)>, ScimError> {
+    let members = state.gantry.meta.team_members(team_id).await?;
+    Ok(members.into_iter().map(|m| (ids.get(&m.user.id).cloned().unwrap_or(m.user.id), m.user.email)).collect())
 }
 
 async fn find(state: &ApiState, org_id: &str, id: &str) -> Result<(Team, Option<ScimGroup>), ScimError> {
@@ -127,7 +140,11 @@ async fn respond(
     projection: &Projection,
 ) -> Result<Response, ScimError> {
     let (team, group) = find(state, &auth.org.id, id).await?;
-    let members = if projection.wants("members") { Some(members(state, id).await?) } else { None };
+    let members = if projection.wants("members") {
+        Some(members(state, &resource_ids(state, &auth.org.id).await?, id).await?)
+    } else {
+        None
+    };
     let mut resource = resource(&team, group.as_ref(), members.as_deref(), &auth.base);
     projection.apply(&mut resource);
     let mut response = Scim(status, resource).into_response();
@@ -145,10 +162,13 @@ pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListPa
     let meta = &state.gantry.meta;
     let groups: HashMap<String, ScimGroup> =
         meta.scim_groups(&auth.org.id).await?.into_iter().map(|g| (g.team_id.clone(), g)).collect();
-    let load_members = params.projection.wants("members");
+    let ids = if params.projection.wants("members") { Some(resource_ids(state, &auth.org.id).await?) } else { None };
     let mut resources = Vec::new();
     for team in meta.list_teams(&auth.org.id).await? {
-        let members = if load_members { Some(members(state, &team.id).await?) } else { None };
+        let members = match &ids {
+            Some(ids) => Some(members(state, ids, &team.id).await?),
+            None => None,
+        };
         let resource = resource(&team, groups.get(&team.id), members.as_deref(), &auth.base);
         if filter.as_ref().is_none_or(|f| f.matches(&resource)) {
             resources.push((team.created_at, team.id.clone(), resource));
@@ -180,17 +200,29 @@ pub(super) async fn show(
     respond(&state, &auth, &id, StatusCode::OK, &projection).await
 }
 
-/// Refuses member ids that are not org members, before anything changes.
-async fn check_members(state: &ApiState, auth: &ScimAuth, input: &GroupInput) -> Result<(), ScimError> {
-    let Some(wanted) = &input.members else { return Ok(()) };
+/// The user ids of the members a body lists, refusing ids that are not org
+/// members before anything changes.
+async fn user_ids(
+    state: &ApiState,
+    auth: &ScimAuth,
+    input: &GroupInput,
+) -> Result<Option<BTreeSet<String>>, ScimError> {
+    let Some(wanted) = &input.members else { return Ok(None) };
     if wanted.is_empty() {
-        return Ok(());
+        return Ok(Some(BTreeSet::new()));
     }
     let members = state.gantry.meta.scim_members(&auth.org.id, &ScimMemberFilter::All).await?;
-    if let Some(stranger) = wanted.iter().find(|id| !members.iter().any(|m| &m.user.id == *id)) {
-        return Err(ScimError::invalid_value(format!("member {stranger} is not a user of this org")));
-    }
-    Ok(())
+    wanted
+        .iter()
+        .map(|id| {
+            members
+                .iter()
+                .find(|m| resource_id(m) == id)
+                .map(|m| m.user.id.clone())
+                .ok_or_else(|| ScimError::invalid_value(format!("member {id} is not a user of this org")))
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// Refuses a display name another team has, ignoring case.
@@ -215,7 +247,7 @@ async fn sync_members(
     wanted: &BTreeSet<String>,
 ) -> Result<(), ScimError> {
     let meta = &state.gantry.meta;
-    let current: BTreeSet<String> = members(state, &team.id).await?.into_iter().map(|(id, _)| id).collect();
+    let current: BTreeSet<String> = meta.team_members(&team.id).await?.into_iter().map(|m| m.user.id).collect();
     let target = format!("{}/{}", auth.org.slug, team.slug);
     for id in wanted.difference(&current) {
         let details = json!({ "user_id": id, "source": TeamSource::Scim });
@@ -264,7 +296,7 @@ pub(super) async fn create(
     require_schema(&body, schemas::GROUP)?;
     let input = parse(&body)?;
     let teams = check_name(&state, &auth, &input.display_name, None).await?;
-    check_members(&state, &auth, &input).await?;
+    let wanted = user_ids(&state, &auth, &input).await?;
     let now = Utc::now();
     let team = Team {
         id: new_id(),
@@ -280,7 +312,7 @@ pub(super) async fn create(
     let audit = auth.ctx.audit(Some(&auth.org.id), "team.create", format!("{}/{}", auth.org.slug, team.slug), details);
     state.gantry.meta.create_team(&team, &audit).await?;
     put_external_id(&state, &auth, &team, None, input.external_id).await?;
-    if let Some(wanted) = &input.members {
+    if let Some(wanted) = &wanted {
         sync_members(&state, &auth, &team, wanted).await?;
     }
     respond(&state, &auth, &team.id, StatusCode::CREATED, &projection).await
@@ -296,7 +328,7 @@ async fn apply(
     group: Option<ScimGroup>,
     input: GroupInput,
 ) -> Result<(), ScimError> {
-    check_members(state, auth, &input).await?;
+    let wanted = user_ids(state, auth, &input).await?;
     if team.name != input.display_name {
         check_name(state, auth, &input.display_name, Some(&team.id)).await?;
         team.name = input.display_name.clone();
@@ -311,7 +343,7 @@ async fn apply(
             .await?;
     }
     put_external_id(state, auth, &team, group.as_ref(), input.external_id).await?;
-    if let Some(wanted) = &input.members {
+    if let Some(wanted) = &wanted {
         sync_members(state, auth, &team, wanted).await?;
     }
     Ok(())
@@ -340,7 +372,7 @@ pub(super) async fn update(
 ) -> Result<Response, ScimError> {
     let operations = patch::operations(&body(&bytes)?)?;
     let (team, group) = find(&state, &auth.org.id, &id).await?;
-    let current = members(&state, &id).await?;
+    let current = members(&state, &resource_ids(&state, &auth.org.id).await?, &id).await?;
     let mut patched = resource(&team, group.as_ref(), Some(&current), &auth.base);
     patch::apply(&mut patched, &operations)?;
     if key(patched.as_object().expect("a resource is an object"), "displayName").is_none() {

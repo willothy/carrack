@@ -1,8 +1,11 @@
 //! `/Users`: org members. A member's SCIM record keeps what the client sent;
 //! `active` is the membership's suspension. Creating a user adds the person
 //! with that email if one is already known through an issuer the org trusts
-//! (`super::trusted_issuers`), and otherwise provisions a pending user who is
-//! linked at their first sign-in.
+//! (`super::trusted_issuers`), and otherwise provisions a pending user that
+//! belongs to this org alone until the person signs in with that email
+//! verified and claims it (`crate::auth::provision`). A member is addressed
+//! by their record's id, which stays when the pending user is merged into the
+//! person.
 
 use std::collections::HashMap;
 
@@ -125,7 +128,7 @@ fn resource(member: &ScimMember, groups: &[(String, String)], base: &str) -> Val
         schemas.push(schemas::ENTERPRISE_USER);
     }
     object.insert("schemas".into(), json!(schemas));
-    object.insert("id".into(), user.id.clone().into());
+    object.insert("id".into(), resource_id(member).into());
     if let Some(id) = member.scim.as_ref().and_then(|s| s.external_id.clone()) {
         object.insert("externalId".into(), id.into());
     }
@@ -142,17 +145,22 @@ fn resource(member: &ScimMember, groups: &[(String, String)], base: &str) -> Val
             "resourceType": "User",
             "created": member.membership.created_at,
             "lastModified": modified,
-            "location": location(base, "Users", &user.id),
+            "location": location(base, "Users", resource_id(member)),
         }),
     );
     Value::Object(object)
+}
+
+/// The id the org's SCIM client knows a member by.
+pub(super) fn resource_id(member: &ScimMember) -> &str {
+    member.scim.as_ref().map_or(&member.user.id, |s| &s.id)
 }
 
 async fn member(state: &ApiState, org_id: &str, id: &str) -> Result<ScimMember, ScimError> {
     state
         .gantry
         .meta
-        .scim_members(org_id, &ScimMemberFilter::UserId(id.to_owned()))
+        .scim_members(org_id, &ScimMemberFilter::ResourceId(id.to_owned()))
         .await?
         .pop()
         .ok_or_else(|| ScimError::not_found(format!("user {id} not found")))
@@ -168,7 +176,7 @@ async fn respond(
 ) -> Result<Response, ScimError> {
     let member = member(state, &auth.org.id, id).await?;
     let teams = memberships(state, &auth.org.id).await?;
-    let mut resource = resource(&member, teams.get(id).map_or(&[][..], Vec::as_slice), &auth.base);
+    let mut resource = resource(&member, teams.get(&member.user.id).map_or(&[][..], Vec::as_slice), &auth.base);
     projection.apply(&mut resource);
     let mut response = Scim(status, resource).into_response();
     if status == StatusCode::CREATED
@@ -188,7 +196,7 @@ pub(super) async fn resources(state: &ApiState, auth: &ScimAuth, params: &ListPa
             f.equality("userName")
                 .map(|v| ScimMemberFilter::UserName(v.to_owned()))
                 .or_else(|| f.equality("externalId").map(|v| ScimMemberFilter::ExternalId(v.to_owned())))
-                .or_else(|| f.equality("id").map(|v| ScimMemberFilter::UserId(v.to_owned())))
+                .or_else(|| f.equality("id").map(|v| ScimMemberFilter::ResourceId(v.to_owned())))
         })
         .unwrap_or(ScimMemberFilter::All);
     let members = state.gantry.meta.scim_members(&auth.org.id, &lookup).await?;
@@ -242,11 +250,8 @@ pub(super) async fn create(
     }
     let known = meta.users_by_email(&input.email).await?;
     let trusted = super::trusted_issuers(&state, org).await?;
-    let existing = known
-        .iter()
-        .find(|(_, issuers)| issuers.iter().any(|i| trusted.contains(i)))
-        .or_else(|| known.iter().find(|(_, issuers)| state.settings.cloud.is_some() && issuers.is_empty()))
-        .map(|(user, _)| user.clone());
+    let existing =
+        known.iter().find(|(_, issuers)| issuers.iter().any(|i| trusted.contains(i))).map(|(user, _)| user.clone());
     let now = Utc::now();
     let (user, create_user) = match existing {
         Some(user) => (user, false),
@@ -263,6 +268,7 @@ pub(super) async fn create(
         ),
     };
     let scim = ScimUser {
+        id: user.id.clone(),
         org_id: org.id.clone(),
         user_id: user.id.clone(),
         user_name: input.user_name.clone(),
@@ -283,11 +289,12 @@ pub(super) async fn create(
     let audit = auth.ctx.audit(Some(&org.id), "member.add", &user.id, details);
     let member = NewScimMember { user: user.clone(), create_user, role: Role::Member, suspended: !input.active, scim };
     meta.create_scim_member(&member, &audit).await?;
-    respond(&state, &auth, &user.id, StatusCode::CREATED, &projection).await
+    respond(&state, &auth, &member.scim.id, StatusCode::CREATED, &projection).await
 }
 
 /// Makes a member match a user body: their SCIM record, their profile if
-/// they are pending, and their suspension.
+/// they are pending (a pending user belongs to this org alone), and their
+/// suspension.
 async fn apply(state: &ApiState, auth: &ScimAuth, member: &ScimMember, input: UserInput) -> Result<(), ScimError> {
     let meta = &state.gantry.meta;
     let org = &auth.org;
@@ -302,6 +309,7 @@ async fn apply(state: &ApiState, auth: &ScimAuth, member: &ScimMember, input: Us
     if !unchanged {
         let now = Utc::now();
         let scim = ScimUser {
+            id: resource_id(member).to_owned(),
             org_id: org.id.clone(),
             user_id: user.id.clone(),
             user_name: input.user_name.clone(),
@@ -356,7 +364,7 @@ pub(super) async fn update(
     let operations = patch::operations(&body(&bytes)?)?;
     let member = member(&state, &auth.org.id, &id).await?;
     let teams = memberships(&state, &auth.org.id).await?;
-    let current = resource(&member, teams.get(&id).map_or(&[][..], Vec::as_slice), &auth.base);
+    let current = resource(&member, teams.get(&member.user.id).map_or(&[][..], Vec::as_slice), &auth.base);
     let mut patched = current.clone();
     patch::apply(&mut patched, &operations)?;
     if key(patched.as_object().expect("a resource is an object"), "groups").and_then(|k| patched.get(&k))
@@ -377,9 +385,10 @@ pub(super) async fn remove(
     Path((_, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ScimError> {
     let member = member(&state, &auth.org.id, &id).await?;
+    let user_id = &member.user.id;
     let details = json!({ "email": member.user.email, "source": "scim" });
-    let audit = auth.ctx.audit(Some(&auth.org.id), "member.remove", &id, details);
-    if !state.gantry.meta.remove_membership(&auth.org.id, &id, &audit).await? {
+    let audit = auth.ctx.audit(Some(&auth.org.id), "member.remove", user_id, details);
+    if !state.gantry.meta.remove_membership(&auth.org.id, user_id, &audit).await? {
         return Err(ScimError::not_found(format!("user {id} not found")));
     }
     Ok(StatusCode::NO_CONTENT)

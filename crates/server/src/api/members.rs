@@ -83,7 +83,9 @@ struct SetMember {
     role: Role,
 }
 
-/// Adds an existing user to the org or changes their role.
+/// Adds an existing user to the org or changes their role. A pending user
+/// (provisioned by another org's SCIM, not signed in yet) belongs to that org
+/// alone and cannot be added; once they sign in they can.
 async fn set(
     State(state): State<ApiState>,
     Auth(ctx): Auth,
@@ -94,6 +96,11 @@ async fn set(
     let meta = &state.gantry.meta;
     let user = meta.user(&user_id).await?.ok_or_else(|| Error::not_found(format!("user {user_id}")))?;
     let existing = meta.membership(&org.id, &user.id).await?;
+    if existing.is_none()
+        && meta.users_by_email(&user.email).await?.iter().any(|(u, issuers)| u.id == user.id && issuers.is_empty())
+    {
+        return Err(Error::conflict(format!("user {user_id} has not signed in yet")).into());
+    }
     let action = if existing.is_some() { "member.update" } else { "member.add" };
     let details = json!({ "email": user.email, "role": body.role, "previous_role": existing.as_ref().map(|m| m.role) });
     meta.set_membership(&org.id, &user.id, body.role, &ctx.audit(Some(&org.id), action, &user.id, details)).await?;
