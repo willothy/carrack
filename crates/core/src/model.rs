@@ -184,7 +184,7 @@ pub struct Tag {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A deleted version number of a hosted npm or cargo registry, which may never
+/// A deleted version number of a hosted npm, cargo, or Go registry, which may never
 /// be published again, kept by registry and package name so it outlives the
 /// package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
