@@ -4,6 +4,7 @@ use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::Utc;
 use gantry_core::{Result, auth::hash_secret};
+use serde_json::Value;
 use sqlx::types::Json;
 use url::Url;
 
@@ -15,8 +16,9 @@ pub const DASHBOARD: &str = "gantry-dashboard";
 pub enum Client {
     /// The dashboard: public, PKCE only, may ask for the `cloud` scope.
     Dashboard,
-    /// A registry server, authenticating with its secret.
-    Server { id: String, secret_hash: String, redirect_uris: Vec<String> },
+    /// A registry server, authenticating with its key (`jwks`) or, if
+    /// registered before keys and not rolled since, its secret.
+    Server { id: String, secret_hash: Option<String>, jwks: Option<Value>, redirect_uris: Vec<String> },
 }
 
 impl Client {
@@ -48,14 +50,20 @@ pub async fn find(cloud: &Cloud, id: &str) -> Result<Option<Client>> {
     if id == DASHBOARD {
         return Ok(Some(Client::Dashboard));
     }
-    let row: Option<(Option<String>, Json<Vec<String>>)> =
-        sqlx::query_as("SELECT secret_hash, redirect_uris FROM oauth_clients WHERE id = $1")
+    let row: Option<(Option<String>, Option<Json<Value>>, Json<Vec<String>>)> =
+        sqlx::query_as("SELECT secret_hash, jwks, redirect_uris FROM oauth_clients WHERE id = $1")
             .bind(id)
             .fetch_optional(&cloud.db)
             .await
             .map_err(db_err)?;
-    Ok(row.and_then(|(secret_hash, redirect_uris)| {
-        Some(Client::Server { id: id.to_owned(), secret_hash: secret_hash?, redirect_uris: redirect_uris.0 })
+    Ok(row.and_then(|(secret_hash, jwks, redirect_uris)| {
+        let jwks = jwks.map(|j| j.0);
+        (secret_hash.is_some() || jwks.is_some()).then(|| Client::Server {
+            id: id.to_owned(),
+            secret_hash,
+            jwks,
+            redirect_uris: redirect_uris.0,
+        })
     }))
 }
 
@@ -105,6 +113,7 @@ pub fn credentials_from(
 pub fn authenticates(client: &Client, secret: Option<&str>) -> bool {
     match client {
         Client::Dashboard => true,
-        Client::Server { secret_hash, .. } => secret.is_some_and(|s| credentials::matches(s, secret_hash)),
+        Client::Server { secret_hash: Some(hash), .. } => secret.is_some_and(|s| credentials::matches(s, hash)),
+        Client::Server { secret_hash: None, .. } => false,
     }
 }
