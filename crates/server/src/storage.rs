@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use gantry_core::blob::Bucket;
+use gantry_server::observability::InstrumentedStore;
 use object_store::{
     ObjectStore, aws::AmazonS3Builder, azure::MicrosoftAzureBuilder, gcp::GoogleCloudStorageBuilder,
     local::LocalFileSystem, memory::InMemory, signer::Signer,
@@ -47,6 +48,7 @@ pub fn open(url: &str) -> anyhow::Result<Storage> {
             (Bucket::new(store, prefix), Some(signer))
         }
     };
+    let bucket = Bucket::new(Arc::new(InstrumentedStore::new(bucket.store)), bucket.prefix);
     parsed.set_query(None);
     let _ = parsed.set_password(None);
     Ok(Storage { bucket, location: parsed.to_string(), signer })
