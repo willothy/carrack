@@ -17,6 +17,7 @@ use gantry_core::{
         BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob,
         VersionTombstone, new_id,
     },
+    scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
     signing::{SignaturePolicy, SignatureVerdict, VerdictStatus},
     upstream::UpstreamEntry,
@@ -49,8 +50,70 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (6, include_str!("../migrations/0006_keys.sql")),
     (7, include_str!("../migrations/0007_webhooks.sql")),
     (8, include_str!("../migrations/0008_signatures.sql")),
-    (9, include_str!("../migrations/0009_saml.sql")),
+    (9, include_str!("../migrations/0009_lifecycle.sql")),
+    (10, include_str!("../migrations/0010_saml.sql")),
 ];
+
+/// Revokes the API tokens and sessions bound to `user_id` (in `org_id`, or
+/// everywhere), recording a `token.revoke` event for each with `cause`'s
+/// actor (see `MetaStore`, "User lifecycle").
+async fn revoke_user_tokens(
+    conn: &mut PgConnection,
+    user_id: &str,
+    org_id: Option<&str>,
+    cause: &AuditRecord,
+) -> Result<()> {
+    let revoked: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "UPDATE tokens SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL \
+         AND ($3::text IS NULL OR org_id = $3) RETURNING id, org_id, kind",
+    )
+    .bind(Utc::now())
+    .bind(user_id)
+    .bind(org_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let mut revoked = revoked;
+    revoked.sort();
+    for (id, token_org, kind) in revoked {
+        let record = AuditRecord {
+            org_id: token_org,
+            action: "token.revoke".to_owned(),
+            target: id,
+            details: serde_json::json!({ "reason": cause.action, "user_id": user_id, "kind": kind }),
+            ..cause.clone()
+        };
+        insert_audit(conn, &record).await?;
+    }
+    Ok(())
+}
+
+/// Creates or replaces a member's SCIM record; another member's user name is
+/// a conflict.
+async fn insert_scim_user(conn: &mut PgConnection, scim: &ScimUser) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO scim_users (org_id, user_id, user_name, user_name_key, external_id, attributes, created_at, \
+         updated_at, id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org_id, user_id) DO UPDATE SET \
+         user_name = excluded.user_name, user_name_key = excluded.user_name_key, external_id = excluded.external_id, \
+         attributes = excluded.attributes, updated_at = excluded.updated_at",
+    )
+    .bind(&scim.org_id)
+    .bind(&scim.user_id)
+    .bind(&scim.user_name)
+    .bind(scim.user_name.to_ascii_lowercase())
+    .bind(&scim.external_id)
+    .bind(Json(&scim.attributes))
+    .bind(scim.created_at)
+    .bind(scim.updated_at)
+    .bind(&scim.id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| match db_err(e) {
+        Error::Conflict(_) => Error::conflict(format!("another member has the user name {:?}", scim.user_name)),
+        e => e,
+    })?;
+    Ok(())
+}
 
 pub struct PostgresMeta {
     pool: PgPool,
@@ -1198,6 +1261,12 @@ impl MetaStore for PostgresMeta {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
+        sqlx::query("DELETE FROM scim_users WHERE org_id = $1 AND user_id = $2")
+            .bind(org_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
         let changed = sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2")
             .bind(org_id)
             .bind(user_id)
@@ -1207,6 +1276,7 @@ impl MetaStore for PostgresMeta {
             .rows_affected();
         if changed > 0 {
             insert_audit(&mut tx, audit).await?;
+            revoke_user_tokens(&mut tx, user_id, Some(org_id), audit).await?;
         }
         tx.commit().await.map_err(db_err)?;
         Ok(changed > 0)
@@ -2116,6 +2186,343 @@ impl MetaStore for PostgresMeta {
                 .await
                 .map_err(db_err)?;
         rows.into_iter().map(|(org_id, role)| Ok((org_id, role.parse()?))).collect()
+    }
+
+    async fn list_users(&self) -> Result<Vec<User>> {
+        let sql = concat!("SELECT ", user_cols!(), " FROM users u ORDER BY u.email, u.id");
+        sqlx::query_as(sql).fetch_all(&self.pool).await.map_err(db_err)?.into_iter().map(rows::user).collect()
+    }
+
+    async fn users_by_email(&self, email: &str) -> Result<Vec<(User, Vec<String>)>> {
+        let sql = concat!(
+            "SELECT ",
+            user_cols!(),
+            ", coalesce((SELECT array_agg(i.issuer ORDER BY i.issuer) FROM user_identities i WHERE i.user_id = u.id), \
+             '{}') FROM users u WHERE u.email = $1 ORDER BY u.id"
+        );
+        let found: Vec<(
+            String,
+            String,
+            Option<String>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+            Vec<String>,
+        )> = sqlx::query_as(sql).bind(email).fetch_all(&self.pool).await.map_err(db_err)?;
+        found
+            .into_iter()
+            .map(|(id, email, name, created_at, last_login_at, suspended_at, issuers)| {
+                Ok((rows::user((id, email, name, created_at, last_login_at, suspended_at))?, issuers))
+            })
+            .collect()
+    }
+
+    async fn add_user_identity(&self, identity: &UserIdentity, audit: &AuditRecord) -> Result<()> {
+        let query =
+            sqlx::query("INSERT INTO user_identities (issuer, subject, user_id, created_at) VALUES ($1, $2, $3, $4)")
+                .bind(&identity.issuer)
+                .bind(&identity.subject)
+                .bind(&identity.user_id)
+                .bind(identity.created_at);
+        self.audited(query, audit).await?;
+        Ok(())
+    }
+
+    async fn merge_pending_user(&self, pending_id: &str, into: &str, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(pending_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let linked: Option<i32> = sqlx::query_scalar("SELECT 1 FROM user_identities WHERE user_id = $1 LIMIT 1")
+            .bind(pending_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if linked.is_some() {
+            return Err(Error::conflict(format!("user {pending_id} has signed in; it is not pending")));
+        }
+        let memberships: Vec<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT org_id, suspended_at FROM org_members WHERE user_id = $1 ORDER BY org_id COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(pending_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for (org_id, suspended_at) in memberships {
+            let target: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+                "SELECT suspended_at FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE",
+            )
+            .bind(&org_id)
+            .bind(into)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            match target {
+                None => {
+                    sqlx::query("UPDATE org_members SET user_id = $1 WHERE org_id = $2 AND user_id = $3")
+                        .bind(into)
+                        .bind(&org_id)
+                        .bind(pending_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                }
+                Some(current) => {
+                    if suspended_at.is_some() && current.is_none() {
+                        sqlx::query("UPDATE org_members SET suspended_at = $1 WHERE org_id = $2 AND user_id = $3")
+                            .bind(suspended_at)
+                            .bind(&org_id)
+                            .bind(into)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(db_err)?;
+                    }
+                    sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2")
+                        .bind(&org_id)
+                        .bind(pending_id)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(db_err)?;
+                }
+            }
+            let scim: Option<i32> = sqlx::query_scalar("SELECT 1 FROM scim_users WHERE org_id = $1 AND user_id = $2")
+                .bind(&org_id)
+                .bind(into)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            let query = if scim.is_none() {
+                sqlx::query("UPDATE scim_users SET user_id = $1 WHERE org_id = $2 AND user_id = $3").bind(into)
+            } else {
+                sqlx::query("DELETE FROM scim_users WHERE org_id = $1 AND user_id = $2")
+            };
+            query.bind(&org_id).bind(pending_id).execute(&mut *tx).await.map_err(db_err)?;
+            insert_audit(&mut tx, &AuditRecord { org_id: Some(org_id), ..audit.clone() }).await?;
+        }
+        sqlx::query(
+            "INSERT INTO team_members (team_id, user_id, source, created_at) \
+             SELECT team_id, $1, source, created_at FROM team_members WHERE user_id = $2 ON CONFLICT DO NOTHING",
+        )
+        .bind(into)
+        .bind(pending_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        for sql in ["DELETE FROM team_members WHERE user_id = $1", "DELETE FROM users WHERE id = $1"] {
+            sqlx::query(sql).bind(pending_id).execute(&mut *tx).await.map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn set_user_suspended(&self, user_id: &str, suspended: bool, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let current: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT suspended_at FROM users WHERE id = $1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let Some(current) = current else { return Ok(false) };
+        if current.is_some() != suspended {
+            sqlx::query("UPDATE users SET suspended_at = $1 WHERE id = $2")
+                .bind(suspended.then(Utc::now))
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            insert_audit(&mut tx, audit).await?;
+            if suspended {
+                revoke_user_tokens(&mut tx, user_id, None, audit).await?;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn delete_user(&self, user_id: &str, audit: &AuditRecord) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let email: Option<String> = sqlx::query_scalar("SELECT email FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(email) = email else { return Ok(false) };
+        insert_audit(&mut tx, audit).await?;
+        revoke_user_tokens(&mut tx, user_id, None, audit).await?;
+        let orgs: Vec<String> =
+            sqlx::query_scalar("SELECT org_id FROM org_members WHERE user_id = $1 ORDER BY org_id COLLATE \"C\"")
+                .bind(user_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        for org_id in orgs {
+            let record = AuditRecord {
+                org_id: Some(org_id),
+                action: "member.remove".to_owned(),
+                target: user_id.to_owned(),
+                details: serde_json::json!({ "email": email, "reason": audit.action }),
+                ..audit.clone()
+            };
+            insert_audit(&mut tx, &record).await?;
+        }
+        for sql in [
+            "DELETE FROM team_members WHERE user_id = $1",
+            "DELETE FROM scim_users WHERE user_id = $1",
+            "DELETE FROM org_members WHERE user_id = $1",
+            "DELETE FROM user_identities WHERE user_id = $1",
+            "DELETE FROM sso_codes WHERE user_id = $1",
+            "DELETE FROM users WHERE id = $1",
+        ] {
+            sqlx::query(sql).bind(user_id).execute(&mut *tx).await.map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn set_member_suspended(
+        &self,
+        org_id: &str,
+        user_id: &str,
+        suspended: bool,
+        audit: &AuditRecord,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let current: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT suspended_at FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE")
+                .bind(org_id)
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let Some(current) = current else { return Ok(false) };
+        if current.is_some() != suspended {
+            sqlx::query("UPDATE org_members SET suspended_at = $1 WHERE org_id = $2 AND user_id = $3")
+                .bind(suspended.then(Utc::now))
+                .bind(org_id)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            insert_audit(&mut tx, audit).await?;
+            if suspended {
+                revoke_user_tokens(&mut tx, user_id, Some(org_id), audit).await?;
+            }
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    async fn scim_members(&self, org_id: &str, filter: &ScimMemberFilter) -> Result<Vec<ScimMember>> {
+        let (condition, value) = match filter {
+            ScimMemberFilter::All => ("", None),
+            ScimMemberFilter::UserId(id) => (" AND m.user_id = $2", Some(id.clone())),
+            ScimMemberFilter::ResourceId(id) => (" AND coalesce(s.id, m.user_id) = $2", Some(id.clone())),
+            ScimMemberFilter::UserName(name) => {
+                (" AND coalesce(s.user_name_key, u.email) = $2", Some(name.to_ascii_lowercase()))
+            }
+            ScimMemberFilter::ExternalId(id) => (" AND s.external_id = $2", Some(id.clone())),
+            ScimMemberFilter::Email(email) => (" AND u.email = $2", Some(email.clone())),
+        };
+        let sql = format!(
+            "SELECT {}, {}, {}, EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id) \
+             FROM org_members m JOIN users u ON u.id = m.user_id \
+             LEFT JOIN scim_users s ON s.org_id = m.org_id AND s.user_id = m.user_id \
+             WHERE m.org_id = $1{condition} ORDER BY m.created_at, m.user_id COLLATE \"C\"",
+            membership_cols!(),
+            user_cols!(),
+            scim_user_cols!()
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(org_id);
+        if let Some(value) = value {
+            query = query.bind(value);
+        }
+        query.fetch_all(&self.pool).await.map_err(db_err)?.into_iter().map(rows::scim_member).collect()
+    }
+
+    async fn create_scim_member(&self, member: &NewScimMember, audit: &AuditRecord) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let user = &member.user;
+        if member.create_user {
+            sqlx::query(
+                "INSERT INTO users (id, email, name, created_at, last_login_at, suspended_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&user.id)
+            .bind(&user.email)
+            .bind(&user.name)
+            .bind(user.created_at)
+            .bind(user.last_login_at)
+            .bind(user.suspended_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        }
+        let scim = &member.scim;
+        sqlx::query(
+            "INSERT INTO org_members (org_id, user_id, role, created_at, suspended_at) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&scim.org_id)
+        .bind(&user.id)
+        .bind(member.role.as_str())
+        .bind(scim.created_at)
+        .bind(member.suspended.then_some(scim.created_at))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| match db_err(e) {
+            Error::Conflict(_) => Error::conflict(format!("{} is already a member", user.email)),
+            e => e,
+        })?;
+        insert_scim_user(&mut tx, scim).await?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn put_scim_user(&self, scim: &ScimUser, audit: &AuditRecord) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let member: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE")
+                .bind(&scim.org_id)
+                .bind(&scim.user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if member.is_none() {
+            return Err(Error::not_found(format!("member {}", scim.user_id)));
+        }
+        insert_scim_user(&mut tx, scim).await?;
+        insert_audit(&mut tx, audit).await?;
+        tx.commit().await.map_err(db_err)
+    }
+
+    async fn scim_groups(&self, org_id: &str) -> Result<Vec<ScimGroup>> {
+        let found: Vec<rows::ScimGroupRow> = sqlx::query_as(
+            "SELECT team_id, org_id, external_id, created_at, updated_at FROM scim_groups WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        found.into_iter().map(rows::scim_group).collect()
+    }
+
+    async fn put_scim_group(&self, group: &ScimGroup, audit: &AuditRecord) -> Result<()> {
+        let query = sqlx::query(
+            "INSERT INTO scim_groups (team_id, org_id, external_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (team_id) DO UPDATE SET external_id = excluded.external_id, updated_at = excluded.updated_at",
+        )
+        .bind(&group.team_id)
+        .bind(&group.org_id)
+        .bind(&group.external_id)
+        .bind(group.created_at)
+        .bind(group.updated_at);
+        self.audited(query, audit).await?;
+        Ok(())
     }
 
     async fn cloud_link(&self) -> Result<Option<CloudLink>> {

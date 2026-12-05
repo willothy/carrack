@@ -61,7 +61,8 @@ async fn list(
     }
     let mut views = Vec::new();
     for token in state.gantry.meta.list_tokens(Some(&org.id)).await? {
-        if token.kind != TokenKind::Session && (admin || token.user_id.as_deref() == user_id) {
+        if !matches!(token.kind, TokenKind::Session | TokenKind::Scim) && (admin || token.user_id.as_deref() == user_id)
+        {
             views.push(TokenView::new(&state, &org.id, token).await?);
         }
     }

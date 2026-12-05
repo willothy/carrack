@@ -89,10 +89,18 @@ async fn org_sign_in(
     let claims = state.oidc.verify(&connection.issuer, &id_token, &expected).await.map_err(Failure::denied)?;
     let profile = profile(&claims, connection.groups_claim.as_deref())?;
     allowed_domain(state, &org, &connection.allowed_domains, &profile.email).await?;
-    let user =
-        super::provision::provision(&state.gantry, ctx, &org, &connection.issuer, connection.default_role, profile)
-            .await?;
-    let sign_in = SignIn { method: "oidc".into(), connection: Some(connection.issuer), sso_domains: Vec::new() };
+    let sign_in =
+        SignIn { method: "oidc".into(), connection: Some(connection.issuer.clone()), sso_domains: Vec::new() };
+    let user = super::provision::provision(
+        &state.gantry,
+        ctx,
+        &org,
+        &connection.issuer,
+        &sign_in,
+        connection.default_role,
+        profile,
+    )
+    .await?;
     Ok((user, sign_in))
 }
 
@@ -120,8 +128,9 @@ async fn cloud_sign_in(state: &ApiState, ctx: &Ctx, pending: &SsoState, code: &s
         }
         _ => Vec::new(),
     };
-    let user = super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, profile).await?;
-    Ok((user, SignIn { method: "cloud".into(), connection: None, sso_domains }))
+    let sign_in = SignIn { method: "cloud".into(), connection: None, sso_domains };
+    let user = super::provision::provision_cloud(&state.gantry, ctx, &client.issuer, &sign_in, profile).await?;
+    Ok((user, sign_in))
 }
 
 /// Who the ID token says the user is. Requires a verified email.

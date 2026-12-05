@@ -12,13 +12,14 @@ use gantry_core::{
         TeamMember, TeamSource, TrustPolicy, User, VerifiedDomain,
     },
     model::{BlobLink, Org, Package, RefKind, Registry, Tag, Upload, Upstream, Version, VersionBlob, VersionRef},
+    scim::{ScimGroup, ScimMember, ScimUser},
     signing::{SignaturePolicy, SignatureVerdict},
     upstream::UpstreamEntry,
     webhook::{DeliveryState, Webhook, WebhookAttempt, WebhookDelivery},
 };
 use ipnet::IpNet;
 use serde_json::Value;
-use sqlx::types::Json;
+use sqlx::{Row, postgres::PgRow, types::Json};
 
 type Ts = DateTime<Utc>;
 
@@ -281,36 +282,96 @@ pub fn audit_event(
 
 macro_rules! user_cols {
     () => {
-        "u.id, u.email, u.name, u.created_at, u.last_login_at"
+        "u.id, u.email, u.name, u.created_at, u.last_login_at, u.suspended_at"
     };
 }
-pub type UserRow = (String, String, Option<String>, Ts, Option<Ts>);
+pub type UserRow = (String, String, Option<String>, Ts, Option<Ts>, Option<Ts>);
 
-pub fn user((id, email, name, created_at, last_login_at): UserRow) -> Result<User> {
-    Ok(User { id, email, name, created_at, last_login_at })
+pub fn user((id, email, name, created_at, last_login_at, suspended_at): UserRow) -> Result<User> {
+    Ok(User { id, email, name, created_at, last_login_at, suspended_at })
 }
 
 macro_rules! membership_cols {
     () => {
-        "m.org_id, m.user_id, m.role, m.created_at"
+        "m.org_id, m.user_id, m.role, m.created_at, m.suspended_at"
     };
 }
-pub type MembershipRow = (String, String, String, Ts);
+pub type MembershipRow = (String, String, String, Ts, Option<Ts>);
 
-pub fn membership((org_id, user_id, role, created_at): MembershipRow) -> Result<Membership> {
-    Ok(Membership { org_id, user_id, role: role.parse()?, created_at })
+pub fn membership((org_id, user_id, role, created_at, suspended_at): MembershipRow) -> Result<Membership> {
+    Ok(Membership { org_id, user_id, role: role.parse()?, created_at, suspended_at })
 }
 
 /// `membership_cols!` followed by `user_cols!`.
-pub type MemberRow = (String, String, String, Ts, String, String, Option<String>, Ts, Option<Ts>);
+pub type MemberRow =
+    (String, String, String, Ts, Option<Ts>, String, String, Option<String>, Ts, Option<Ts>, Option<Ts>);
 
 pub fn member(
-    (org_id, user_id, role, created_at, id, email, name, user_created_at, last_login_at): MemberRow,
+    (
+        org_id,
+        user_id,
+        role,
+        created_at,
+        suspended_at,
+        id,
+        email,
+        name,
+        user_created_at,
+        last_login_at,
+        user_suspended_at,
+    ): MemberRow,
 ) -> Result<(Membership, User)> {
     Ok((
-        membership((org_id, user_id, role, created_at))?,
-        User { id, email, name, created_at: user_created_at, last_login_at },
+        membership((org_id, user_id, role, created_at, suspended_at))?,
+        User { id, email, name, created_at: user_created_at, last_login_at, suspended_at: user_suspended_at },
     ))
+}
+
+macro_rules! scim_user_cols {
+    () => {
+        "s.org_id, s.user_id, s.user_name, s.external_id, s.attributes, s.created_at, s.updated_at, s.id"
+    };
+}
+
+/// `membership_cols!`, `user_cols!`, `scim_user_cols!` (null without a
+/// record), then whether the user has an identity.
+pub fn scim_member(row: PgRow) -> Result<ScimMember> {
+    let get = |e: sqlx::Error| Error::Database(e.to_string());
+    let membership = membership((
+        row.try_get(0).map_err(get)?,
+        row.try_get(1).map_err(get)?,
+        row.try_get(2).map_err(get)?,
+        row.try_get(3).map_err(get)?,
+        row.try_get(4).map_err(get)?,
+    ))?;
+    let user = user((
+        row.try_get(5).map_err(get)?,
+        row.try_get(6).map_err(get)?,
+        row.try_get(7).map_err(get)?,
+        row.try_get(8).map_err(get)?,
+        row.try_get(9).map_err(get)?,
+        row.try_get(10).map_err(get)?,
+    ))?;
+    let scim = match row.try_get::<Option<String>, _>(11).map_err(get)? {
+        None => None,
+        Some(org_id) => Some(ScimUser {
+            id: row.try_get(18).map_err(get)?,
+            org_id,
+            user_id: row.try_get(12).map_err(get)?,
+            user_name: row.try_get(13).map_err(get)?,
+            external_id: row.try_get(14).map_err(get)?,
+            attributes: row.try_get::<Json<Value>, _>(15).map_err(get)?.0,
+            created_at: row.try_get(16).map_err(get)?,
+            updated_at: row.try_get(17).map_err(get)?,
+        }),
+    };
+    Ok(ScimMember { membership, user, scim, linked: row.try_get(19).map_err(get)? })
+}
+
+pub type ScimGroupRow = (String, String, Option<String>, Ts, Ts);
+
+pub fn scim_group((team_id, org_id, external_id, created_at, updated_at): ScimGroupRow) -> Result<ScimGroup> {
+    Ok(ScimGroup { team_id, org_id, external_id, created_at, updated_at })
 }
 
 macro_rules! team_cols {
@@ -334,16 +395,16 @@ pub fn user_team(
 }
 
 /// `tm.team_id, tm.source, tm.created_at` followed by `user_cols!`.
-pub type TeamMemberRow = (String, String, Ts, String, String, Option<String>, Ts, Option<Ts>);
+pub type TeamMemberRow = (String, String, Ts, String, String, Option<String>, Ts, Option<Ts>, Option<Ts>);
 
 pub fn team_member(
-    (team_id, source, created_at, id, email, name, user_created_at, last_login_at): TeamMemberRow,
+    (team_id, source, created_at, id, email, name, user_created_at, last_login_at, suspended_at): TeamMemberRow,
 ) -> Result<TeamMember> {
     Ok(TeamMember {
         team_id,
         source: source.parse()?,
         created_at,
-        user: User { id, email, name, created_at: user_created_at, last_login_at },
+        user: User { id, email, name, created_at: user_created_at, last_login_at, suspended_at },
     })
 }
 

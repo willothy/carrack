@@ -31,9 +31,9 @@
   --accent: oklch(0.95 0.004 260);
   --accent-foreground: oklch(0.21 0.01 260);
   --destructive: oklch(0.55 0.19 25);
-  --success: oklch(0.55 0.13 155);
+  --success: oklch(0.51 0.12 155);
   --success-soft: oklch(0.96 0.03 155);
-  --warning: oklch(0.6 0.13 75);
+  --warning: oklch(0.53 0.12 70);
   --warning-soft: oklch(0.97 0.035 85);
   --border: oklch(0.915 0.005 260);
   --input: oklch(0.87 0.007 260);
@@ -57,7 +57,7 @@
   --card-foreground: oklch(0.95 0.004 260);
   --popover: oklch(0.215 0.008 260);
   --popover-foreground: oklch(0.95 0.004 260);
-  --primary: oklch(0.62 0.15 258);
+  --primary: oklch(0.55 0.15 258);
   --primary-foreground: oklch(0.99 0 0);
   --primary-soft: oklch(0.27 0.05 258);
   --primary-text: oklch(0.76 0.12 258);
@@ -78,7 +78,7 @@
   --ring: oklch(0.62 0.15 258);
   --sidebar: oklch(0.155 0.006 260);
   --sidebar-foreground: oklch(0.95 0.004 260);
-  --sidebar-primary: oklch(0.62 0.15 258);
+  --sidebar-primary: oklch(0.55 0.15 258);
   --sidebar-primary-foreground: oklch(0.99 0 0);
   --sidebar-accent: oklch(0.235 0.008 260);
   --sidebar-accent-foreground: oklch(0.95 0.004 260);

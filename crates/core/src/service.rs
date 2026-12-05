@@ -221,7 +221,7 @@ impl Gantry {
     /// already proven by a signed protocol session.
     async fn load_credential(&self, id: &str, secret: Option<(&str, bool)>, ip: Option<IpAddr>) -> Result<Principal> {
         let (token, hash) = self.meta.token(id).await?.ok_or(Error::Unauthenticated)?;
-        if token.kind == TokenKind::Setup {
+        if matches!(token.kind, TokenKind::Setup | TokenKind::Scim) {
             return Err(Error::Unauthenticated);
         }
         if let Some((secret, session)) = secret
@@ -269,7 +269,13 @@ impl Gantry {
             }
             (Some(user_id), None) if token.kind == TokenKind::Session => {
                 let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
+                if user.suspended_at.is_some() {
+                    return Err(Error::Unauthenticated);
+                }
                 for membership in self.meta.user_memberships(user_id).await? {
+                    if membership.suspended_at.is_some() {
+                        continue;
+                    }
                     let mut access = self.user_access(&membership.org_id, user_id).await?;
                     if self.sso_blocks(&membership.org_id, &token, &user, &mut sign_in).await? {
                         access.role = None;
@@ -316,30 +322,57 @@ impl Gantry {
         user: &User,
         sign_in: &mut Option<Option<SignIn>>,
     ) -> Result<bool> {
-        let domain = user.email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
-        let enforced = self.meta.verified_domains(org_id).await?;
-        if !enforced.iter().any(|d| d.verified_at.is_some() && d.domain == domain) {
-            return Ok(false);
-        }
+        let Some(domain) = self.verified_domain_of(org_id, &user.email).await? else { return Ok(false) };
         if sign_in.is_none() {
             *sign_in = Some(self.meta.session_sign_in(&token.id).await?);
         }
-        let Some(Some(record)) = sign_in.as_ref() else { return Ok(true) };
-        let satisfied = match (record.method.as_str(), record.connection.as_deref()) {
+        let record = sign_in.as_ref().and_then(Option::as_ref);
+        Ok(!self.sign_in_satisfies(org_id, &domain, record).await?)
+    }
+
+    /// Whether the org's SSO enforcement keeps out a sign-in, recorded as
+    /// `sign_in`, of someone with `email`: the org enforces SSO, the email
+    /// is at one of its verified domains, and the sign-in did not come
+    /// through its SSO.
+    pub async fn sso_shuts_out(&self, org_id: &str, email: &str, sign_in: &SignIn) -> Result<bool> {
+        if !self.meta.sso_policy(org_id).await?.is_some_and(|policy| policy.enforced) {
+            return Ok(false);
+        }
+        let Some(domain) = self.verified_domain_of(org_id, email).await? else { return Ok(false) };
+        Ok(!self.sign_in_satisfies(org_id, &domain, Some(sign_in)).await?)
+    }
+
+    /// The domain of `email` when the org verified it.
+    async fn verified_domain_of(&self, org_id: &str, email: &str) -> Result<Option<String>> {
+        let domain = email.rsplit_once('@').map(|(_, domain)| domain).unwrap_or_default();
+        let verified = self.meta.verified_domains(org_id).await?;
+        Ok(verified.iter().any(|d| d.verified_at.is_some() && d.domain == domain).then(|| domain.to_owned()))
+    }
+
+    /// Whether a sign-in came through the org's SSO for someone at `domain`:
+    /// its current connection, or the Gantry Cloud company SSO that verified
+    /// the domain.
+    async fn sign_in_satisfies(&self, org_id: &str, domain: &str, record: Option<&SignIn>) -> Result<bool> {
+        let Some(record) = record else { return Ok(false) };
+        Ok(match (record.method.as_str(), record.connection.as_deref()) {
             ("cloud", _) => record.sso_domains.iter().any(|d| d == domain),
             ("oidc", Some(issuer)) => self.meta.sso_connection(org_id).await?.is_some_and(|c| c.issuer == issuer),
             ("saml", Some(entity)) => {
                 self.meta.saml_connection(org_id).await?.is_some_and(|c| c.idp_entity_id == entity)
             }
             _ => false,
-        };
-        Ok(!satisfied)
+        })
     }
 
-    /// What a user may do in an org right now, from their role and teams.
+    /// What a user may do in an org right now, from their role and teams. A
+    /// suspended user is refused outright; a member suspended in the org has
+    /// no role there.
     pub async fn user_access(&self, org_id: &str, user_id: &str) -> Result<UserAccess> {
         let user = self.meta.user(user_id).await?.ok_or(Error::Unauthenticated)?;
-        let role = self.meta.membership(org_id, user_id).await?.map(|m| m.role);
+        if user.suspended_at.is_some() {
+            return Err(Error::Unauthenticated);
+        }
+        let role = self.meta.membership(org_id, user_id).await?.filter(|m| m.suspended_at.is_none()).map(|m| m.role);
         let grants = match role {
             Some(_) => {
                 self.meta.user_teams(org_id, user_id).await?.into_iter().flat_map(|(team, _)| team.grants).collect()

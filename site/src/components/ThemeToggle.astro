@@ -1,0 +1,39 @@
+---
+import Icon from './Icon.astro'
+---
+
+<button
+  type="button"
+  id="theme-toggle"
+  class="grid size-8 place-items-center rounded-lg text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-muted hover:text-foreground active:scale-[0.94]"
+  aria-label="Toggle dark mode"
+>
+  <span class="hidden dark:block"><Icon name="Sun" /></span>
+  <span class="dark:hidden"><Icon name="Moon" /></span>
+</button>
+
+<script>
+  // Same storage key and values as the console (dashboard/src/lib/theme.ts).
+  const button = document.getElementById('theme-toggle')!
+  const sync = () => button.setAttribute('aria-pressed', String(document.documentElement.classList.contains('dark')))
+  sync()
+  button.addEventListener('click', () => {
+    const dark = !document.documentElement.classList.contains('dark')
+    document.documentElement.classList.toggle('dark', dark)
+    const system = matchMedia('(prefers-color-scheme: dark)').matches
+    try {
+      if (dark === system) localStorage.removeItem('gantry.theme')
+      else localStorage.setItem('gantry.theme', dark ? 'dark' : 'light')
+    } catch {}
+    sync()
+  })
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (event) => {
+    let stored: string | null = null
+    try {
+      stored = localStorage.getItem('gantry.theme')
+    } catch {}
+    if (stored === 'light' || stored === 'dark') return
+    document.documentElement.classList.toggle('dark', event.matches)
+    sync()
+  })
+</script>

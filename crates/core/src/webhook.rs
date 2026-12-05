@@ -33,6 +33,8 @@ pub const EVENT_TYPES: &[&str] = &[
     "member.add",
     "member.update",
     "member.remove",
+    "member.suspend",
+    "member.reactivate",
     "sso.update",
     "sso.delete",
 ];

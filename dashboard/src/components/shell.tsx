@@ -12,6 +12,7 @@ import {
   ScrollTextIcon,
   ServerIcon,
   ShieldCheckIcon,
+  UserCogIcon,
   UsersIcon,
   WebhookIcon,
   WorkflowIcon,
@@ -49,7 +50,7 @@ import { cn } from '@/lib/utils'
 import { GantryMark } from './brand'
 import { PackageSearch } from './search'
 
-type Features = { members: boolean; sso: boolean; trust: boolean; webhooks: boolean }
+type Features = { members: boolean; sso: boolean; scim: boolean; trust: boolean; webhooks: boolean }
 
 export function Shell({ features, onSignOut, children }: { features: Features; onSignOut: () => Promise<void>; children: ReactNode }) {
   const { org, isAdmin, credential } = useOrg()
@@ -61,6 +62,7 @@ export function Shell({ features, onSignOut, children }: { features: Features; o
     { to: '/$org/audit', label: 'Audit log', icon: ScrollTextIcon, show: isAdmin },
     { to: '/$org/members', label: 'Members', icon: UsersIcon, show: features.members },
     { to: '/$org/sso', label: 'Single sign-on', icon: ShieldCheckIcon, show: features.sso },
+    { to: '/$org/scim', label: 'Provisioning', icon: UserCogIcon, show: features.scim },
     { to: '/$org/trust', label: 'Trust policies', icon: WorkflowIcon, show: features.trust },
     { to: '/$org/webhooks', label: 'Webhooks', icon: WebhookIcon, show: features.webhooks },
     { to: '/$org/gc', label: 'Garbage collection', icon: RecycleIcon, show: credential.instanceAdmin === true },

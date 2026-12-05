@@ -82,6 +82,9 @@ impl Failure {
 
 impl From<Error> for Failure {
     fn from(err: Error) -> Self {
+        if let Error::Forbidden(reason) = err {
+            return Self::denied(reason);
+        }
         tracing::error!(error = %err, "SSO sign-in failed");
         Self { code: "server_error", description: "the sign-in could not be completed".to_owned() }
     }

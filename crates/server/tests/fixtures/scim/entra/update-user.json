@@ -1,0 +1,41 @@
+{
+  "schemas": [
+    "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+  ],
+  "Operations": [
+    {
+      "op": "Replace",
+      "path": "displayName",
+      "value": "Grace B. Hopper"
+    },
+    {
+      "op": "Replace",
+      "path": "name.givenName",
+      "value": "Grace Brewster"
+    },
+    {
+      "op": "Add",
+      "path": "emails[type eq \"work\"].value",
+      "value": "grace@example.com"
+    },
+    {
+      "op": "Add",
+      "path": "phoneNumbers[type eq \"mobile\"].value",
+      "value": "+1 555 0100"
+    },
+    {
+      "op": "Replace",
+      "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department",
+      "value": "Programming Languages"
+    },
+    {
+      "op": "Add",
+      "path": "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager",
+      "value": "{manager}"
+    },
+    {
+      "op": "Remove",
+      "path": "title"
+    }
+  ]
+}

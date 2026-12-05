@@ -1,0 +1,12 @@
+---
+import * as icons from 'lucide-static'
+
+interface Props {
+  name: keyof typeof icons
+  class?: string
+}
+const { name, class: className } = Astro.props
+const svg = (icons[name] as string).replace('<svg', `<svg aria-hidden="true" class="${className ?? 'size-4'}"`).replace(/\sclass="lucide[^"]*"/, '')
+---
+
+<Fragment set:html={svg} />

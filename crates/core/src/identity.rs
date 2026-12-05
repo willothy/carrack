@@ -20,6 +20,9 @@ pub struct User {
     pub name: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_login_at: Option<DateTime<Utc>>,
+    /// Set while an instance administrator has suspended the user: none of
+    /// their credentials work and they cannot sign in.
+    pub suspended_at: Option<DateTime<Utc>>,
 }
 
 /// Who a user is at one identity provider: the ID token's `iss` and `sub`.
@@ -73,6 +76,9 @@ pub struct Membership {
     pub user_id: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
+    /// Set while the member is suspended in this org: they keep their role
+    /// and teams but have no access until reactivated.
+    pub suspended_at: Option<DateTime<Utc>>,
 }
 
 /// A group of org members sharing grants. With `idp_group` set, membership
@@ -96,6 +102,8 @@ pub enum TeamSource {
     Manual,
     /// Added from the IdP's groups claim; removed when the group goes away.
     Idp,
+    /// Added by the org's SCIM client; sign-ins never remove it.
+    Scim,
 }
 
 impl TeamSource {
@@ -103,6 +111,7 @@ impl TeamSource {
         match self {
             Self::Manual => "manual",
             Self::Idp => "idp",
+            Self::Scim => "scim",
         }
     }
 }
@@ -114,6 +123,7 @@ impl FromStr for TeamSource {
         match s {
             "manual" => Ok(Self::Manual),
             "idp" => Ok(Self::Idp),
+            "scim" => Ok(Self::Scim),
             other => Err(Error::invalid(format!("unknown team membership source {other:?}"))),
         }
     }

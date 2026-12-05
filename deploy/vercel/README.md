@@ -67,3 +67,9 @@ repository with the settings above, `GANTRY_CLOUD_URL=https://auth.gantry.willot
 Cloudflare). No tenant domain is set yet, so linked self-hosted servers get no `<slug>.` dashboards. Pushes to `main`
 deploy to production. `GET /readyz` answers 200 once the cloud's `/v1/primary` lookup succeeds. Operations are in
 [docs/operations/cloud-production.md](../../docs/operations/cloud-production.md).
+
+## The homepage
+
+The public homepage (`site/`, [gantry.willothy.dev](https://gantry.willothy.dev)) is a separate, fully static Vercel
+project, `gantry-site`, with Root Directory `site` and the Astro preset; [site/vercel.json](../../site/vercel.json)
+holds its settings and headers, and it needs no environment variables. See [site/README.md](../../site/README.md).

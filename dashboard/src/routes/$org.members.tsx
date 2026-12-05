@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { PlusIcon, UsersIcon } from 'lucide-react'
+import { EllipsisIcon, PlusIcon, UsersIcon } from 'lucide-react'
 import { type ReactElement, useId, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm'
@@ -12,6 +12,7 @@ import { RelativeTime } from '@/components/time'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -22,6 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { type Grant, isMissingEndpoint, type Member, type Role, type Team } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { queries } from '@/lib/queries'
+import { cn } from '@/lib/utils'
 
 type Tab = 'members' | 'teams' | 'invitations' | 'domains'
 const tabs: Tab[] = ['members', 'teams', 'invitations', 'domains']
@@ -117,6 +119,7 @@ function Members() {
           <TableRow>
             <TableHead>Person</TableHead>
             <TableHead>Role</TableHead>
+            <TableHead>Status</TableHead>
             <TableHead>Joined</TableHead>
             <TableHead>Last sign-in</TableHead>
             <TableHead>
@@ -126,7 +129,7 @@ function Members() {
         </TableHeader>
         <TableBody>
           {members.data.map((m) => (
-            <TableRow key={m.user.id}>
+            <TableRow key={m.user.id} data-testid={`member-${m.user.email}`} className={cn((m.suspended_at || m.user.suspended_at) && 'text-muted-foreground')}>
               <TableCell className="py-2.5">
                 <div className="flex flex-col">
                   <span className="font-medium">{m.user.name || m.user.email}</span>
@@ -151,13 +154,16 @@ function Members() {
                   <Badge variant={m.role === 'admin' ? 'info' : 'secondary'}>{m.role === 'admin' ? 'Admin' : 'Member'}</Badge>
                 )}
               </TableCell>
+              <TableCell>
+                <MemberStatus member={m} />
+              </TableCell>
               <TableCell className="text-muted-foreground">
                 <RelativeTime iso={m.created_at} />
               </TableCell>
               <TableCell className="text-muted-foreground">
                 <RelativeTime iso={m.user.last_login_at} fallback="Never" />
               </TableCell>
-              <TableCell className="text-right">{scope.isAdmin && <RemoveMember member={m} />}</TableCell>
+              <TableCell className="text-right">{scope.isAdmin && <MemberActions member={m} />}</TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -166,39 +172,173 @@ function Members() {
   )
 }
 
-function RemoveMember({ member }: { member: Member }) {
+function MemberStatus({ member }: { member: Member }) {
+  const badges = []
+  if (member.user.suspended_at) {
+    badges.push(
+      <Badge key="account" variant="destructive" title="An instance administrator suspended this account on the whole server">
+        Account suspended
+      </Badge>,
+    )
+  } else if (member.suspended_at) {
+    badges.push(
+      <Badge key="suspended" variant="warning">
+        Suspended
+      </Badge>,
+    )
+  } else if (member.pending) {
+    badges.push(
+      <Badge key="pending" variant="secondary" title="Provisioned by SCIM; joins at their first sign-in">
+        Pending
+      </Badge>,
+    )
+  } else {
+    badges.push(
+      <Badge key="active" variant="success">
+        Active
+      </Badge>,
+    )
+  }
+  if (member.scim) {
+    badges.push(
+      <Badge key="scim" variant="outline" title={`SCIM userName ${member.scim.user_name}`}>
+        SCIM
+      </Badge>,
+    )
+  }
+  return <div className="flex flex-wrap gap-1">{badges}</div>
+}
+
+type MemberAction = 'suspend' | 'reactivate' | 'remove' | 'suspend-account' | 'reactivate-account' | 'delete-account'
+
+/** Suspend, reactivate, or remove a member, each behind a confirmation; instance administrators also act on the account. */
+function MemberActions({ member }: { member: Member }) {
   const scope = useOrg()
   const { mode } = useTarget()
   const queryClient = useQueryClient()
-  const [open, setOpen] = useState(false)
-  const remove = useMutation({
-    mutationFn: () => scope.client.removeMember(scope.org.slug, member.user.id),
-    onSuccess: async () => {
+  const [action, setAction] = useState<MemberAction | null>(null)
+  const email = member.user.email
+  const run = useMutation({
+    mutationFn: async (which: MemberAction) => {
+      const { client, org } = scope
+      const id = member.user.id
+      switch (which) {
+        case 'suspend':
+          return client.suspendMember(org.slug, id)
+        case 'reactivate':
+          return client.reactivateMember(org.slug, id)
+        case 'remove':
+          return client.removeMember(org.slug, id)
+        case 'suspend-account':
+          return client.suspendUser(id)
+        case 'reactivate-account':
+          return client.reactivateUser(id)
+        case 'delete-account':
+          return client.deleteUser(id)
+      }
+    },
+    onSuccess: async (_, which) => {
       await queryClient.invalidateQueries({ queryKey: queries.members(scope).queryKey })
-      toast.success(`Removed ${member.user.email}`)
-      setOpen(false)
+      toast.success(copy[which].done)
+      setAction(null)
     },
   })
-  return (
-    <ConfirmDialog
-      trigger={
-        <Button size="sm" variant="ghost">
-          Remove
-        </Button>
-      }
-      open={open}
-      onOpenChange={setOpen}
-      title={`Remove ${member.user.email}?`}
-      description={
+  const copy: Record<MemberAction, { title: string; description: string; confirm: string; done: string }> = {
+    suspend: {
+      title: `Suspend ${email}?`,
+      description:
+        'They keep their role and teams but lose access to this org now: their sessions and personal access tokens for it are revoked. Reactivating restores the membership; revoked tokens stay revoked.',
+      confirm: 'Suspend member',
+      done: `Suspended ${email}`,
+    },
+    reactivate: {
+      title: `Reactivate ${email}?`,
+      description: 'They get their role and teams back. Tokens revoked by the suspension stay revoked, so they need to sign in again and create new ones.',
+      confirm: 'Reactivate member',
+      done: `Reactivated ${email}`,
+    },
+    remove: {
+      title: `Remove ${email}?`,
+      description:
         mode === 'self-hosted'
-          ? 'They lose access to the org and its registries. Signing in again with single sign-on adds them back with the default role.'
-          : 'They lose access to the org and its registries. They need a new invitation to come back, unless their email domain auto-joins.'
-      }
-      confirm="Remove member"
-      pending={remove.isPending}
-      error={remove.error}
-      onConfirm={() => remove.mutate()}
-    />
+          ? 'They lose access to the org and its registries, and their sessions and personal access tokens for it are revoked. Signing in again with single sign-on adds them back with the default role.'
+          : 'They lose access to the org and its registries, and their personal access tokens for it are revoked. They need a new invitation to come back, unless their email domain auto-joins.',
+      confirm: 'Remove member',
+      done: `Removed ${email}`,
+    },
+    'suspend-account': {
+      title: `Suspend the account ${email} on this server?`,
+      description: 'Every session and personal access token they hold, in every org, is revoked, and they cannot sign in until an instance administrator reactivates them.',
+      confirm: 'Suspend account',
+      done: `Suspended the account ${email}`,
+    },
+    'reactivate-account': {
+      title: `Reactivate the account ${email}?`,
+      description: 'They can sign in again, with their memberships as they were. Revoked tokens stay revoked.',
+      confirm: 'Reactivate account',
+      done: `Reactivated the account ${email}`,
+    },
+    'delete-account': {
+      title: `Delete the account ${email}?`,
+      description: 'They are removed from every org on this server and their tokens are revoked. Signing in again creates a new, empty account.',
+      confirm: 'Delete account',
+      done: `Deleted the account ${email}`,
+    },
+  }
+  const instanceAdmin = scope.credential.instanceAdmin === true
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`Actions for ${email}`} />}>
+          <EllipsisIcon />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-52">
+          <DropdownMenuGroup>
+            {member.suspended_at ? (
+              <DropdownMenuItem onClick={() => setAction('reactivate')}>Reactivate</DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem onClick={() => setAction('suspend')}>Suspend</DropdownMenuItem>
+            )}
+            <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+              Remove from org
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+          {instanceAdmin && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Whole server</DropdownMenuLabel>
+                {member.user.suspended_at ? (
+                  <DropdownMenuItem onClick={() => setAction('reactivate-account')}>Reactivate account</DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onClick={() => setAction('suspend-account')}>Suspend account</DropdownMenuItem>
+                )}
+                <DropdownMenuItem variant="destructive" onClick={() => setAction('delete-account')}>
+                  Delete account
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {action && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) {
+              setAction(null)
+              run.reset()
+            }
+          }}
+          title={copy[action].title}
+          description={copy[action].description}
+          confirm={copy[action].confirm}
+          pending={run.isPending}
+          error={run.error}
+          onConfirm={() => run.mutate(action)}
+        />
+      )}
+    </>
   )
 }
 

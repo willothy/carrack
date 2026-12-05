@@ -10,6 +10,7 @@ pub(crate) enum Surface {
     Auth,
     Setup,
     Cloud,
+    Scim,
     Health,
     Other,
 }
@@ -24,6 +25,7 @@ impl Surface {
             "auth" => Self::Auth,
             "setup" => Self::Setup,
             "cloud" => Self::Cloud,
+            "scim" => Self::Scim,
             "healthz" | "readyz" => Self::Health,
             _ => Self::Other,
         }
@@ -38,6 +40,7 @@ impl Surface {
             Self::Auth => "auth",
             Self::Setup => "setup",
             Self::Cloud => "cloud",
+            Self::Scim => "scim",
             Self::Health => "health",
             Self::Other => "other",
         }
@@ -63,6 +66,7 @@ mod tests {
             ("/cargo/acme/crates/api/v1/crates/new", Surface::Cargo),
             ("/api/v1/orgs", Surface::Api),
             ("/auth/token", Surface::Auth),
+            ("/scim/v2/acme/Users", Surface::Scim),
             ("/readyz", Surface::Health),
             ("/v2x", Surface::Other),
             ("/", Surface::Other),

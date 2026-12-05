@@ -1,0 +1,41 @@
+{
+  "schemas": [
+    "urn:ietf:params:scim:schemas:core:2.0:User",
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+  ],
+  "externalId": "0a21f0f2-8d2a-4f8e-bf98-7363c4aed4ef",
+  "userName": "Grace.Hopper@example.com",
+  "active": true,
+  "addresses": [
+    {
+      "primary": true,
+      "type": "work",
+      "streetAddress": "1 Navy Way",
+      "locality": "Arlington",
+      "region": "VA",
+      "postalCode": "22201",
+      "country": "US"
+    }
+  ],
+  "displayName": "Grace Hopper",
+  "emails": [
+    {
+      "primary": true,
+      "type": "work",
+      "value": "Grace.Hopper@example.com"
+    }
+  ],
+  "meta": {
+    "resourceType": "User"
+  },
+  "name": {
+    "formatted": "Grace Hopper",
+    "familyName": "Hopper",
+    "givenName": "Grace"
+  },
+  "title": "Rear Admiral",
+  "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+    "department": "Compilers",
+    "employeeNumber": "1906"
+  }
+}

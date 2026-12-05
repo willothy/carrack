@@ -208,8 +208,9 @@ async fn finish(
 ) -> Result<String, Failure> {
     allowed_domain(state, org, &connection.allowed_domains, &profile.email).await?;
     let issuer = &connection.idp_entity_id;
-    let user = super::provision::provision(&state.gantry, ctx, org, issuer, connection.default_role, profile).await?;
     let sign_in = SignIn { method: "saml".into(), connection: Some(issuer.clone()), sso_domains: Vec::new() };
+    let user = super::provision::provision(&state.gantry, ctx, org, issuer, &sign_in, connection.default_role, profile)
+        .await?;
     let challenge = pending.map_or("", |p| p.code_challenge.as_str());
     Ok(issue_code(state, Some(org.id.clone()), &user, challenge, sign_in).await?)
 }
