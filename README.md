@@ -14,15 +14,19 @@ email link, or company SSO) across the hosted service and self-hosted servers li
 
 ## Run it
 
-```sh
-docker build -t gantry .
+Releases publish multi-arch (amd64 and arm64) distroless images, `ghcr.io/willothy/gantry`,
+`ghcr.io/willothy/gantry-cloud`, and `ghcr.io/willothy/gantry-dashboard`, signed with cosign, and `gantry` and
+`gantry-cloud` binaries for Linux (glibc and static musl) and macOS (arm64) on the
+[GitHub releases](https://github.com/willothy/gantry/releases). [deploy/](deploy/README.md) has Docker Compose files,
+a Helm chart, and Fly.io and Vercel configs, with which metadata backends allow more than one replica.
 
+```sh
 docker run -p 8080:8080 -v gantry-data:/data \
   -e GANTRY_DEFAULT_ORG=acme \
   -e GANTRY_PUBLIC_URL=https://registry.example.com \
   -e GANTRY_STORAGE_URL=s3://my-bucket/gantry \
   -e AWS_REGION -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
-  gantry
+  ghcr.io/willothy/gantry
 ```
 
 On its first start an empty server logs a setup URL and a one-time setup token, valid for an hour. Open
@@ -31,6 +35,9 @@ On its first start an empty server logs a setup URL and a one-time setup token, 
 `GANTRY_BOOTSTRAP_TOKEN` to a token from `gantry token generate` instead (and `GANTRY_BOOTSTRAP_TOKEN_EXPIRES=24h`),
 then revoke it once setup is done. On AWS, GCP, Azure, or Fly, leave out the access keys and use the platform's
 workload identity ([docs/secrets.md](docs/secrets.md#keyless-bucket-access)).
+
+To build the image yourself, `docker build -t gantry .` (see [docs/releasing.md](docs/releasing.md#how-it-builds)
+for multi-arch builds and the binaries).
 
 Create a registry and a scoped token, then push:
 
@@ -312,6 +319,9 @@ cargo build -p gantry-server -p gantry-cloud && scripts/cloud-e2e.sh   # docker,
 cargo build -p gantry-server && scripts/operations-e2e.sh    # docker, node, jq; ports 5171-5174, Jaeger 16686 and 4317
 ```
 
+Releases are cut by pushing a `v*` tag; [docs/releasing.md](docs/releasing.md) covers the version, the changelog
+(`git cliff`), what the release workflow publishes, its dry runs, and how to verify signatures.
+
 Every metadata backend runs the same suite in `crates/meta-tests`. Postgres and Turso sync tests skip unless
 pointed at a server; the scripts take `GANTRY_DATABASE_URL` to run against Postgres:
 
@@ -364,7 +374,7 @@ The dashboard runs in one of three shapes (see [docs/architecture.md](docs/archi
 | `GANTRY_CLOUD_URL` | Gantry Cloud (`https://cloud.gantry.dev`), for the hosted and linked shapes |
 | `GANTRY_CLOUD_PRIMARY_HOST` | The hosted dashboard's host (`app.gantry.dev`) |
 | `GANTRY_CLOUD_TENANT_DOMAIN` | The domain under which linked servers get dashboards (`gantry.dev` serves `acme.gantry.dev`) |
-| `GANTRY_SERVER_IMAGE` | The image in the Self-host area's `docker run` command (default `gantry`) |
+| `GANTRY_SERVER_IMAGE` | The image in the Self-host area's `docker run` command (default `ghcr.io/willothy/gantry`) |
 | `PORT` | Listen port of the Node server (default 3000) |
 
 The Gantry server must allow the dashboard's origin for CORS and SSO redirects with `GANTRY_DASHBOARD_ORIGINS`.

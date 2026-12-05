@@ -1,0 +1,68 @@
+{{- if .Values.ingress.enabled }}
+{{- $gantry := include "gantry.fullname" . }}
+{{- $dashboard := include "gantry.dashboard.fullname" . }}
+{{- $sharesHost := include "gantry.dashboard.sharesHost" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $gantry }}
+  labels:
+    {{- include "gantry.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- $tls := concat .Values.ingress.tls (ternary .Values.dashboard.ingress.tls list .Values.dashboard.enabled) }}
+  {{- with $tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          {{- if $sharesHost }}
+          {{- range list "/v2" "/api" "/auth" "/npm" "/cargo" "/cloud" "/setup" "/healthz" }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $gantry }}
+                port:
+                  name: http
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $dashboard }}
+                port:
+                  name: http
+          {{- else }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $gantry }}
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+    {{- if and .Values.dashboard.enabled .Values.dashboard.ingress.host }}
+    - host: {{ .Values.dashboard.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $dashboard }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

@@ -136,8 +136,10 @@ impl Layout {
             origins.insert(id, Origin::File);
         }
         let mut defaults: HashMap<String, Vec<String>> = defaults.into_iter().collect();
+        // A value from the file or a _FILE variable satisfies a required
+        // setting, which clap would otherwise refuse before seeing defaults.
         command = command.mut_args(|arg| match defaults.remove(arg.get_id().as_str()) {
-            Some(values) => arg.default_values(values),
+            Some(values) => arg.default_values(values).required(false),
             None => arg,
         });
         let names: Vec<String> = command.get_subcommands().map(|s| s.get_name().to_owned()).collect();
@@ -440,6 +442,44 @@ on = true
                 std::env::remove_var(var);
             }
         }
+    }
+
+    #[derive(Parser, Debug)]
+    struct Required {
+        #[arg(long, global = true)]
+        config: Option<PathBuf>,
+        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_R_URL")]
+        url: String,
+        #[arg(long, help_heading = "Server", env = "GANTRY_TEST_R_SECRET", hide_env_values = true)]
+        secret: SecretRef,
+    }
+
+    fn parse_required(args: &[&str]) -> anyhow::Result<Required> {
+        // Its own config variable: the test above sets LAYOUT's while this one runs.
+        let layout = Layout { env: "GANTRY_TEST_R_CONFIG_FILE", sections: LAYOUT.sections };
+        Ok(layout.try_parse::<Required>(std::iter::once("test").chain(args.iter().copied()))?.0)
+    }
+
+    #[test]
+    fn the_file_and_secret_files_satisfy_required_settings() {
+        let err = parse_required(&[]).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<clap::Error>().map(|e| e.kind()),
+            Some(clap::error::ErrorKind::MissingRequiredArgument)
+        );
+
+        let (_dir, path) = file("[server]\nurl = \"from-file\"\nsecret = \"file-literal\"\n");
+        let test = parse_required(&["--config", &path]).unwrap();
+        assert_eq!(test.url, "from-file");
+        assert_eq!(test.secret, SecretRef::Literal("file-literal".into()));
+
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::set_var("GANTRY_TEST_R_SECRET_FILE", "/run/secrets/r") };
+        let test = parse_required(&["--url", "from-flag"]);
+        unsafe { std::env::remove_var("GANTRY_TEST_R_SECRET_FILE") };
+        let test = test.unwrap();
+        assert_eq!(test.url, "from-flag");
+        assert_eq!(test.secret, SecretRef::File("/run/secrets/r".into()));
     }
 
     #[test]

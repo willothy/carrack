@@ -9,7 +9,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -34,6 +34,7 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha512};
+use tokio::sync::Notify;
 
 fn sha256(data: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(data)))
@@ -45,7 +46,9 @@ struct Upstream {
     files: Mutex<HashMap<String, (String, Bytes)>>,
     hits: Mutex<HashMap<String, usize>>,
     down: AtomicBool,
-    delay_ms: AtomicU64,
+    /// While set, every request waits for `released` before it is answered.
+    held: AtomicBool,
+    released: Notify,
     /// When set, `/v2/` needs a bearer token from `/token`, which takes
     /// these Basic credentials.
     credentials: Option<(String, String)>,
@@ -81,8 +84,11 @@ impl Fake {
         self.state.down.store(down, Ordering::SeqCst);
     }
 
-    fn delay(&self, ms: u64) {
-        self.state.delay_ms.store(ms, Ordering::SeqCst);
+    fn hold(&self, held: bool) {
+        self.state.held.store(held, Ordering::SeqCst);
+        if !held {
+            self.state.released.notify_waiters();
+        }
     }
 }
 
@@ -93,7 +99,13 @@ async fn serve(State(state): State<Arc<Upstream>>, request: Request) -> Response
     if state.down.load(Ordering::SeqCst) {
         return respond(AxumStatus::SERVICE_UNAVAILABLE);
     }
-    tokio::time::sleep(Duration::from_millis(state.delay_ms.load(Ordering::SeqCst))).await;
+    loop {
+        let released = state.released.notified();
+        if !state.held.load(Ordering::SeqCst) {
+            break;
+        }
+        released.await;
+    }
     let authorization = request.headers().get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
     if let Some((user, password)) = &state.credentials {
         if path == "/token" {
@@ -199,6 +211,26 @@ impl Server {
         }
     }
 
+    /// Sends `count` identical requests while `fake` holds its responses, and
+    /// lets the upstream answer only once every request but the one fetching
+    /// has joined that fetch, so none can arrive after it finished. Returns
+    /// each status and body. The timeout only turns a hang into a failure.
+    async fn shared_fetch(&self, fake: &Fake, path: &str, token: &str, count: usize) -> Vec<(StatusCode, Bytes)> {
+        let joined = self.gantry.upstream.joined() + count as u64 - 1;
+        fake.hold(true);
+        let release = async {
+            let all_joined = async {
+                while self.gantry.upstream.joined() < joined {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(30), all_joined).await.expect("every request joins one fetch");
+            fake.hold(false);
+        };
+        let (results, ()) = tokio::join!(self.concurrently(path, token, count), release);
+        results
+    }
+
     /// Sends `count` identical requests at once and returns each status and body.
     async fn concurrently(&self, path: &str, token: &str, count: usize) -> Vec<(StatusCode, Bytes)> {
         let requests = (0..count).map(|_| async {
@@ -284,14 +316,12 @@ async fn oci_pull_through() {
     assert_eq!(cache_status(&response), "miss");
     assert_eq!(response.bytes().await.unwrap(), manifest);
     assert_eq!(cache_status(&server.get(&format!("{repo}/manifests/{digest}"), &token, &[]).await), "hit");
-    fake.delay(300);
     let layer_path = format!("{repo}/blobs/{}", sha256(&layer));
-    for (status, body) in server.concurrently(&layer_path, &token, 8).await {
+    for (status, body) in server.shared_fetch(&fake, &layer_path, &token, 8).await {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, layer);
     }
     assert_eq!(fake.hits(&format!("GET /v2/team/app/blobs/{}", sha256(&layer))), 1, "one upstream fetch");
-    fake.delay(0);
     let response = server.get(&layer_path, &token, &[("range", "bytes=0-9")]).await;
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.bytes().await.unwrap(), layer[..10]);
@@ -409,11 +439,9 @@ async fn npm_pull_through() {
     assert_eq!(server.get("/npm/acme/npmjs/@types/node/-/node-1.0.0.tgz", &token, &[]).await.status(), StatusCode::OK);
 
     // Tarballs: one upstream fetch for concurrent installs, verified, then hits.
-    fake.delay(300);
-    for (status, body) in server.concurrently("/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", &token, 6).await {
+    for (status, body) in server.shared_fetch(&fake, "/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", &token, 6).await {
         assert_eq!((status, body.as_ref()), (StatusCode::OK, one));
     }
-    fake.delay(0);
     assert_eq!(fake.hits("GET /left-pad/-/left-pad-1.0.0.tgz"), 1);
     let response = server.get("/npm/acme/npmjs/left-pad/-/left-pad-1.0.0.tgz", &token, &[]).await;
     assert_eq!(cache_status(&response), "hit");
@@ -507,12 +535,10 @@ async fn cargo_pull_through() {
     assert_eq!(cache_status(&server.get(index, &token, &[]).await), "hit");
     assert_eq!(fake.hits("GET /se/rd/serde"), 1);
 
-    fake.delay(300);
     let download = "/cargo/acme/crates/api/v1/crates/serde/1.0.0/download";
-    for (status, body) in server.concurrently(download, &token, 6).await {
+    for (status, body) in server.shared_fetch(&fake, download, &token, 6).await {
         assert_eq!((status, body.as_ref()), (StatusCode::OK, good));
     }
-    fake.delay(0);
     assert_eq!(fake.hits("GET /dl/Serde/1.0.0/download"), 1);
     assert_eq!(server.get(download, &token, &[]).await.bytes().await.unwrap(), good);
     assert_eq!(fake.hits("GET /dl/Serde/1.0.0/download"), 1);

@@ -1,0 +1,104 @@
+# Several Gantry replicas: metadata in Postgres, blobs in MinIO (any S3-compatible bucket), and Caddy spreading
+# requests across the replicas. Replicas keep nothing local, so scale them freely:
+#
+#   mkdir -p secrets && openssl rand -base64 32 > secrets/encryption-key && openssl rand -hex 24 > secrets/postgres-password
+#   echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)" >> .env
+#   docker compose -f deploy/compose/postgres-minio.yml up -d --scale gantry=3
+#   docker compose -f deploy/compose/postgres-minio.yml logs gantry | grep setup_token   # then open /setup
+
+name: gantry-postgres
+
+include: [minio.yml]
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    secrets: [postgres-password]
+    environment:
+      POSTGRES_USER: gantry
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_DB: gantry
+    healthcheck:
+      test: [CMD, pg_isready, -U, gantry]
+      interval: 2s
+      retries: 30
+
+  gantry:
+    image: ${GANTRY_IMAGE:-ghcr.io/willothy/gantry}:${GANTRY_TAG:-latest}
+    restart: unless-stopped
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio-bucket: { condition: service_completed_successfully }
+    secrets: [encryption-key, postgres-password]
+    environment:
+      GANTRY_PUBLIC_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
+      GANTRY_DASHBOARD_ORIGINS: ${GANTRY_DASHBOARD_URL:-http://localhost:3000}
+      GANTRY_TRUST_PROXY_HEADERS: "true"
+      # Secrets are files under /run/secrets; Gantry reloads them when they change.
+      GANTRY_ENCRYPTION_KEY_FILE: /run/secrets/encryption-key
+      GANTRY_DATABASE_URL: postgres://gantry@postgres:5432/gantry
+      GANTRY_DATABASE_PASSWORD_FILE: /run/secrets/postgres-password
+      GANTRY_STORAGE_URL: s3://gantry
+      # Redirect blob downloads to presigned MinIO URLs so the bytes skip Gantry: set GANTRY_STORAGE_REDIRECTS=on and
+      # GANTRY_STORAGE_PUBLIC_BASE_URL to where clients reach minio-public (--profile redirects), with a host name
+      # other than Gantry's, such as http://127.0.0.1:9000 next to http://localhost:8080.
+      GANTRY_STORAGE_REDIRECTS: ${GANTRY_STORAGE_REDIRECTS:-off}
+      GANTRY_STORAGE_PUBLIC_BASE_URL:
+      GANTRY_STORAGE_REDIRECT_TTL:
+      # The S3 client reads its keys from the environment only; on AWS, GCP, or Azure use workload identity instead
+      # (docs/secrets.md).
+      AWS_ENDPOINT: http://minio:9000
+      AWS_ALLOW_HTTP: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-gantry}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
+      # Passed through from the shell or .env only when set.
+      GANTRY_DEFAULT_ORG:
+
+  # Round-robins across every gantry replica, re-resolving the service name as replicas come and go.
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["${GANTRY_PORT:-8080}:8080"]
+    depends_on: [gantry]
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+
+  # Off unless asked for: docker compose --profile dashboard up -d
+  dashboard:
+    profiles: [dashboard]
+    image: ${GANTRY_DASHBOARD_IMAGE:-ghcr.io/willothy/gantry-dashboard}:${GANTRY_TAG:-latest}
+    restart: unless-stopped
+    ports: ["${GANTRY_DASHBOARD_PORT:-3000}:3000"]
+    environment:
+      GANTRY_API_URL: ${GANTRY_PUBLIC_URL:-http://localhost:8080}
+
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+      }
+      :8080 {
+        reverse_proxy {
+          dynamic a gantry 8080 {
+            refresh 5s
+          }
+          lb_policy round_robin
+          flush_interval -1
+        }
+      }
+
+secrets:
+  encryption-key:
+    file: ${GANTRY_SECRETS_DIR:-./secrets}/encryption-key
+  postgres-password:
+    file: ${GANTRY_SECRETS_DIR:-./secrets}/postgres-password
+
+volumes:
+  postgres-data:

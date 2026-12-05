@@ -1,0 +1,71 @@
+# MinIO and its bucket, included by postgres-minio.yml and bucket-log.yml. Swap it for S3, R2, GCS, or Azure by
+# pointing GANTRY_STORAGE_URL and the AWS_* (or GOOGLE_*, AZURE_*) variables at your bucket.
+#
+# MINIO_ROOT_PASSWORD has no default: set it in the shell or in deploy/compose/.env (which compose also reads for
+# `down`), for example `echo MINIO_ROOT_PASSWORD=$(openssl rand -hex 24) >> deploy/compose/.env`. Gantry's S3 client
+# takes its keys only from the environment, so this one is a variable rather than a secret file.
+
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: [server, /data]
+    volumes: [minio-data:/data]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-gantry}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
+
+  # Creates the bucket once MinIO answers; a bucket that already exists is fine.
+  minio-bucket:
+    image: curlimages/curl:latest
+    depends_on: [minio]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-gantry}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD, for example from openssl rand -hex 24, in the shell or deploy/compose/.env}
+    entrypoint: [sh, -c]
+    command:
+      - |
+        for _ in $$(seq 60); do curl -sf http://minio:9000/minio/health/live && break; sleep 1; done
+        code=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+          --user "$$MINIO_ROOT_USER:$$MINIO_ROOT_PASSWORD" -X PUT http://minio:9000/gantry)
+        [ "$$code" = 200 ] || [ "$$code" = 409 ]
+
+  # Off unless asked for (--profile redirects): MinIO published for clients that follow Gantry's download redirects.
+  # It passes only presigned downloads (GET or HEAD of a blob, signed in the query, no Authorization header), with
+  # MinIO's own Host header, which the URLs are signed for, as a CDN in front of a bucket would. Other reads get 403
+  # and every other method 405, so even MinIO's keys cannot write or list through it.
+  minio-public:
+    profiles: [redirects]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [minio]
+    ports: ["${MINIO_PUBLIC_PORT:-9000}:9000"]
+    configs:
+      - source: minio-public
+        target: /etc/caddy/Caddyfile
+
+configs:
+  minio-public:
+    content: |
+      {
+        admin off
+      }
+      :9000 {
+        @presigned {
+          method GET HEAD
+          path /gantry/blobs/*
+          query X-Amz-Signature=*
+          not header Authorization *
+        }
+        handle @presigned {
+          reverse_proxy minio:9000 {
+            header_up Host minio:9000
+          }
+        }
+        @read method GET HEAD
+        respond @read 403
+        respond 405
+      }
+
+volumes:
+  minio-data:

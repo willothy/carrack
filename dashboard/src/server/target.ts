@@ -112,7 +112,7 @@ export async function resolveTarget(request: Request): Promise<TargetResult> {
     url: origin(cloudUrl),
     primaryHost,
     tenantDomain: hostname(process.env.GANTRY_CLOUD_TENANT_DOMAIN),
-    serverImage: process.env.GANTRY_SERVER_IMAGE || 'gantry',
+    serverImage: process.env.GANTRY_SERVER_IMAGE || 'ghcr.io/willothy/gantry',
   }
   const primaryUrl = `${url.protocol}//${primaryHost}${url.port ? `:${url.port}` : ''}`
 

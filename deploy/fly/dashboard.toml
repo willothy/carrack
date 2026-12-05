@@ -1,0 +1,35 @@
+# The dashboard as its own Fly.io app, pointed at a Gantry registry app. Optional: the dashboard can also run on
+# Vercel (deploy/vercel) or not at all. See deploy/fly/README.md, then
+#   fly deploy -c deploy/fly/dashboard.toml
+
+app = "gantry-dashboard"
+primary_region = "iad"
+
+[build]
+  image = "ghcr.io/willothy/gantry-dashboard:latest"
+
+[env]
+  PORT = "3000"
+  # The registry's public URL. Browsers call it directly, and the registry must list this dashboard's URL in
+  # GANTRY_DASHBOARD_ORIGINS.
+  GANTRY_API_URL = "https://gantry-registry.fly.dev"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Stateless: let it sleep when nobody is looking.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "256mb"

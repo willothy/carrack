@@ -1,3 +1,6 @@
-target
-data
-.git
+# The Rust build reads only these; everything else stays out of the context.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
