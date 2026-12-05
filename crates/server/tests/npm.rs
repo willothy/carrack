@@ -207,6 +207,12 @@ async fn publish_install_tags_deprecate_unpublish() {
     assert_eq!(status, StatusCode::FORBIDDEN, "unpublishing needs delete");
     let (status, _) = server.npm(Method::PUT, &format!("hello/-rev/{rev}"), Some(&deleter), Some(doc)).await;
     assert_eq!(status, StatusCode::OK);
+    let (_, doc) = server.npm(Method::GET, "hello?write=true", w, None).await;
+    assert_ne!(doc["_rev"], rev, "the unpublish changed the revision");
+    let (status, _) =
+        server.npm(Method::DELETE, &format!("hello/-/hello-2.0.0-beta.1.tgz/-rev/{rev}"), Some(&deleter), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "npm reads the document again before deleting the tarball");
+    let rev = doc["_rev"].as_str().unwrap();
     let (status, _) =
         server.npm(Method::DELETE, &format!("hello/-/hello-2.0.0-beta.1.tgz/-rev/{rev}"), Some(&deleter), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -219,6 +225,10 @@ async fn publish_install_tags_deprecate_unpublish() {
     let (status, _) = server.npm(Method::DELETE, "@acme%2fui/-rev/1-x", w, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = server.npm(Method::DELETE, "@acme%2fui/-rev/1-x", Some(&deleter), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a stale revision is refused");
+    let (_, doc) = server.npm(Method::GET, "@acme%2fui?write=true", r, None).await;
+    let path = format!("@acme%2fui/-rev/{}", doc["_rev"].as_str().unwrap());
+    let (status, _) = server.npm(Method::DELETE, &path, Some(&deleter), None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = server.npm(Method::GET, "@acme%2fui", r, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -246,4 +256,229 @@ async fn publish_install_tags_deprecate_unpublish() {
     );
     let verified = server.api(Method::GET, "/api/v1/orgs/acme/audit/verify", Value::Null).await;
     assert_eq!(verified["broken_at"], Value::Null);
+}
+
+/// A registry `js` in org `acme` with a read-write-delete token.
+async fn registry() -> (Server, String) {
+    let server = start().await;
+    server.api(Method::POST, "/api/v1/orgs", json!({ "slug": "acme" })).await;
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "js", "format": "npm" })).await;
+    let token = server.token(json!(["read", "write", "delete"])).await;
+    (server, token)
+}
+
+#[tokio::test]
+async fn unpublished_versions_stay_taken() {
+    let (server, token) = registry().await;
+    let t = Some(token.as_str());
+    for version in ["1.0.0", "1.1.0"] {
+        let doc = publish_doc("hello", version, version.as_bytes(), "latest");
+        assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED);
+    }
+    let (_, mut doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    doc["versions"].as_object_mut().unwrap().remove("1.1.0");
+    doc["dist-tags"]["latest"] = json!("1.0.0");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::OK);
+
+    let (status, body) =
+        server.npm(Method::PUT, "hello", t, Some(publish_doc("hello", "1.1.0", b"new", "latest"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let message = body["error"].as_str().unwrap();
+    assert!(message.starts_with("Cannot publish over previously published version \"1.1.0\""), "{message}");
+    let (_, doc) = server.npm(Method::GET, "hello", t, None).await;
+    assert!(doc["versions"]["1.1.0"].is_null());
+    assert!(doc["time"]["1.1.0"].is_string(), "as on npmjs, unpublished versions stay in time: {doc}");
+
+    let (status, manifest) = server.npm(Method::GET, "hello/latest", t, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(manifest["version"], "1.0.0");
+    assert_eq!(manifest["dist"]["tarball"], format!("{}/npm/acme/js/hello/-/hello-1.0.0.tgz", server.base));
+    assert_eq!(server.npm(Method::GET, "hello/1.0.0", t, None).await.1["version"], "1.0.0");
+    let (status, body) = server.npm(Method::GET, "hello/1.1.0", t, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body["error"].as_str().unwrap().contains("hello@1.1.0 was unpublished on"), "{body}");
+    assert_eq!(server.npm(Method::GET, "hello/9.9.9", t, None).await.0, StatusCode::NOT_FOUND);
+
+    let (_, doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    let path = format!("hello/-rev/{}", doc["_rev"].as_str().unwrap());
+    assert_eq!(server.npm(Method::DELETE, &path, t, None).await.0, StatusCode::OK);
+    let (status, body) = server.npm(Method::GET, "hello", t, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let message = body["error"].as_str().unwrap();
+    assert!(message.contains("hello was unpublished on") && message.contains("(1.0.0, 1.1.0)"), "{message}");
+    for version in ["1.0.0", "1.1.0"] {
+        let doc = publish_doc("hello", version, b"again", "latest");
+        assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::FORBIDDEN, "{version}");
+    }
+    let doc = publish_doc("hello", "2.0.0", b"two", "latest");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED, "new numbers are fine");
+
+    // Deleting through the management API keeps the number taken too.
+    let path = "/api/v1/orgs/acme/registries/js/packages/hello/versions/2.0.0";
+    let deleted = server.http.delete(format!("{}{path}", server.base)).bearer_auth(&server.admin).send().await;
+    assert_eq!(deleted.unwrap().status(), StatusCode::NO_CONTENT);
+    let doc = publish_doc("hello", "2.0.0", b"two", "latest");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn stale_revisions_are_refused() {
+    let (server, token) = registry().await;
+    let t = Some(token.as_str());
+    let doc = publish_doc("hello", "1.0.0", b"one", "latest");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED);
+
+    let (_, first) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    let (_, again) = server.npm(Method::GET, "hello", t, None).await;
+    assert_eq!(first["_rev"], again["_rev"], "reading does not change the revision");
+    let mut ours = first.clone();
+    ours["versions"]["1.0.0"]["deprecated"] = json!("ours");
+    let mut theirs = first.clone();
+    theirs["versions"]["1.0.0"]["deprecated"] = json!("theirs");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(theirs)).await.0, StatusCode::OK);
+    let (status, body) = server.npm(Method::PUT, "hello", t, Some(ours.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("changed since revision"), "{body}");
+    let (_, doc) = server.npm(Method::GET, "hello", t, None).await;
+    assert_eq!(doc["versions"]["1.0.0"]["deprecated"], "theirs");
+
+    // A dist-tag change through its own endpoint also moves the revision.
+    let (_, before) = server.npm(Method::GET, "hello", t, None).await;
+    server.npm(Method::PUT, "-/package/hello/dist-tags/stable", t, Some(json!("1.0.0"))).await;
+    let (_, after) = server.npm(Method::GET, "hello", t, None).await;
+    assert_ne!(before["_rev"], after["_rev"]);
+    let mut stale = before.clone();
+    stale["dist-tags"].as_object_mut().unwrap().remove("stable");
+    stale["dist-tags"]["next"] = json!("1.0.0");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(stale)).await.0, StatusCode::CONFLICT);
+    let path = format!("hello/-rev/{}", before["_rev"].as_str().unwrap());
+    assert_eq!(server.npm(Method::DELETE, &path, t, None).await.0, StatusCode::CONFLICT);
+
+    // Edits sent against one revision at once: exactly one applies.
+    let (_, current) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    let edits = (0..8).map(|i| {
+        let mut doc = current.clone();
+        doc["versions"]["1.0.0"]["deprecated"] = json!(format!("edit {i}"));
+        server.npm(Method::PUT, "hello", t, Some(doc))
+    });
+    let statuses: Vec<StatusCode> = futures::future::join_all(edits).await.into_iter().map(|(s, _)| s).collect();
+    assert_eq!(statuses.iter().filter(|s| **s == StatusCode::OK).count(), 1, "{statuses:?}");
+    assert!(statuses.iter().all(|s| [StatusCode::OK, StatusCode::CONFLICT].contains(s)), "{statuses:?}");
+
+    // Clients that send no revision still edit the current document.
+    let (_, mut doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    doc.as_object_mut().unwrap().remove("_rev");
+    doc["versions"]["1.0.0"]["deprecated"] = json!("");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn search_finds_readable_packages() {
+    let (server, token) = registry().await;
+    let t = Some(token.as_str());
+    for name in ["gantry-hello", "hello", "@acme/hello-ui", "@acme/greet", "other"] {
+        let mut doc = publish_doc(name, "1.0.0", name.as_bytes(), "latest");
+        doc["versions"]["1.0.0"]["description"] = json!(format!("{name} says hi"));
+        doc["versions"]["1.0.0"]["keywords"] = json!(["greeting"]);
+        assert_eq!(server.npm(Method::PUT, &name.replace('/', "%2f"), t, Some(doc)).await.0, StatusCode::CREATED);
+    }
+    let names = |body: &Value| -> Vec<String> {
+        body["objects"].as_array().unwrap().iter().map(|o| o["package"]["name"].as_str().unwrap().to_owned()).collect()
+    };
+
+    let (status, body) = server.npm(Method::GET, "-/v1/search?text=HELLO&size=20&from=0", t, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body), ["@acme/hello-ui", "gantry-hello", "hello"]);
+    assert_eq!(body["total"], 3);
+    let first = &body["objects"][1];
+    assert_eq!(first["package"]["version"], "1.0.0");
+    assert_eq!(first["package"]["description"], "gantry-hello says hi");
+    assert_eq!(first["package"]["keywords"], json!(["greeting"]));
+    assert_eq!(first["package"]["scope"], "unscoped");
+    assert_eq!(first["package"]["publisher"]["username"], "ci");
+    assert_eq!(body["objects"][0]["package"]["scope"], "acme");
+    assert!(first["package"]["date"].is_string() && first["score"]["final"].is_number());
+
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=hello&size=1&from=1", t, None).await;
+    assert_eq!((names(&body), body["total"].clone()), (vec!["gantry-hello".to_owned()], json!(3)));
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=hello+scope:acme", t, None).await;
+    assert_eq!(names(&body), ["@acme/hello-ui"]);
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=gantry%20hello", t, None).await;
+    assert_eq!(names(&body), ["gantry-hello"]);
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=", t, None).await;
+    assert_eq!(body["total"], 5);
+    assert_eq!(server.npm(Method::GET, "-/v1/search?text=x&size=many", t, None).await.0, StatusCode::BAD_REQUEST);
+
+    let body =
+        json!({ "name": "narrow", "grants": [{ "registries": "js", "packages": "@acme/*", "actions": ["read"] }] });
+    let narrow =
+        server.api(Method::POST, "/api/v1/orgs/acme/tokens", body).await["secret"].as_str().unwrap().to_owned();
+    let (_, body) = server.npm(Method::GET, "-/v1/search?text=hello", Some(&narrow), None).await;
+    assert_eq!((names(&body), body["total"].clone()), (vec!["@acme/hello-ui".to_owned()], json!(1)));
+    assert_eq!(server.npm(Method::GET, "-/v1/search?text=hello", None, None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn audits_find_nothing_on_a_hosted_registry() {
+    let (server, token) = registry().await;
+    let audit = |path: &str, token: Option<&str>| {
+        let mut request = server
+            .http
+            .post(format!("{}/npm/acme/js/-/npm/v1/security/{path}", server.base))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_ENCODING, "gzip")
+            .body(vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0]);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        request.send()
+    };
+    let response = audit("advisories/bulk", Some(&token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.json::<Value>().await.unwrap(), json!({}));
+    let response = audit("audits/quick", Some(&token)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let quick: Value = response.json().await.unwrap();
+    assert_eq!(quick["advisories"], json!({}));
+    assert_eq!(quick["metadata"]["vulnerabilities"]["critical"], 0);
+    assert_eq!(audit("advisories/bulk", None).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn owners_access_and_stars_explain_themselves() {
+    let (server, token) = registry().await;
+    let t = Some(token.as_str());
+    let doc = publish_doc("hello", "1.0.0", b"one", "latest");
+    assert_eq!(server.npm(Method::PUT, "hello", t, Some(doc)).await.0, StatusCode::CREATED);
+    let refused = |(status, body): (StatusCode, Value), says: &str| {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains(says), "{body}");
+    };
+
+    let owner_ls = server
+        .http
+        .get(format!("{}/npm/acme/js/hello", server.base))
+        .bearer_auth(&token)
+        .header("npm-command", "owner")
+        .send()
+        .await
+        .unwrap();
+    refused((owner_ls.status(), owner_ls.json().await.unwrap()), "Gantry token grants");
+    refused(server.npm(Method::GET, "-/user/org.couchdb.user:bob", t, None).await, "does not track npm package owners");
+    let (_, mut doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    doc["maintainers"] = json!([{ "name": "bob", "email": "bob@example.com" }]);
+    refused(server.npm(Method::PUT, "hello", t, Some(doc)).await, "owners");
+
+    for path in ["-/package/hello/collaborators", "-/org/acme/package", "-/user/ci/package", "-/team/acme/dev/package"]
+    {
+        refused(server.npm(Method::GET, path, t, None).await, "does not manage npm access");
+    }
+    refused(server.npm(Method::POST, "-/package/hello/access", t, Some(json!({ "access": "public" }))).await, "grants");
+    let (status, body) = server.npm(Method::GET, "-/package/hello/visibility", t, None).await;
+    assert_eq!((status, body), (StatusCode::OK, json!({ "public": false })));
+
+    let (_, doc) = server.npm(Method::GET, "hello?write=true", t, None).await;
+    let star = json!({ "_id": "hello", "_rev": doc["_rev"], "users": { "ci": true } });
+    refused(server.npm(Method::PUT, "hello", t, Some(star)).await, "stars");
+    refused(server.npm(Method::GET, "-/_view/starredByUser?key=%22ci%22", t, None).await, "stars");
 }

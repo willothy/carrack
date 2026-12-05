@@ -1,8 +1,12 @@
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use gantry_core::{
     Digest, Error,
+    gc::Period,
     meta::MetaStore,
-    model::{BlobLink, RefKind, Upload, VersionRef, new_id},
+    model::{
+        BlobLink, Org, Publish, RefKind, Registry, RegistryFormat, Upload, Upstream, VersionRef, VersionTombstone,
+        Visibility, new_id,
+    },
 };
 use serde_json::json;
 
@@ -205,4 +209,106 @@ pub async fn uploads_round_trip(meta: &dyn MetaStore) {
     assert_eq!(stored.created_at.timestamp_millis(), upload.created_at.timestamp_millis());
     meta.delete_upload(&upload.id).await.unwrap();
     assert!(meta.upload(&upload.id).await.unwrap().is_none());
+}
+
+/// A registry of `format`, hosted or (with `upstream`) a pull-through cache.
+async fn registry_of(meta: &dyn MetaStore, org: &Org, slug: &str, format: RegistryFormat, cache: bool) -> Registry {
+    let registry = Registry {
+        id: new_id(),
+        org_id: org.id.clone(),
+        slug: slug.into(),
+        format,
+        visibility: Visibility::Private,
+        description: None,
+        created_at: Utc::now(),
+        upstream: cache.then(|| Upstream {
+            url: "https://registry.npmjs.org".into(),
+            username: None,
+            password: None,
+            ttl: Period(TimeDelta::hours(1)),
+        }),
+    };
+    meta.create_registry(&registry, &audit(Some(&org.id), "registry.create")).await.unwrap();
+    registry
+}
+
+fn release(registry: &Registry, package: &str, version: &str) -> Publish {
+    let digest = Digest::sha256(format!("{package}@{version}").as_bytes());
+    publish(registry, package, version, &digest, &[])
+}
+
+fn numbers(tombstones: &[VersionTombstone]) -> Vec<&str> {
+    tombstones.iter().map(|t| t.version.as_str()).collect()
+}
+
+pub async fn deleted_versions_leave_tombstones(meta: &dyn MetaStore) {
+    let (org, oci) = setup(meta).await;
+    let npm = registry_of(meta, &org, "js", RegistryFormat::Npm, false).await;
+    let a = || audit(Some(&org.id), "x");
+    let mut ids = Vec::new();
+    for version in ["1.0.0", "1.1.0", "2.0.0"] {
+        ids.push(meta.publish(&release(&npm, "app", version), &a()).await.unwrap().version);
+    }
+    meta.publish(&release(&npm, "other", "1.0.0"), &a()).await.unwrap();
+    let package_id = ids[0].package_id.clone();
+
+    meta.delete_version(&ids[1].id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+    assert!(meta.version(&package_id, "1.1.0").await.unwrap().is_none());
+    let tombstones = meta.version_tombstones(&npm.id, "app").await.unwrap();
+    assert_eq!(numbers(&tombstones), ["1.1.0"]);
+    assert!((Utc::now() - tombstones[0].deleted_at).num_seconds().abs() < 60);
+    let again = meta.publish(&release(&npm, "app", "1.1.0"), &a()).await;
+    assert!(matches!(again, Err(Error::Conflict(_))), "a deleted number cannot be published again");
+    assert!(meta.version(&package_id, "1.1.0").await.unwrap().is_none());
+    meta.delete_version(&ids[1].id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+
+    meta.delete_package(&package_id, &audit(Some(&org.id), "package.delete")).await.unwrap();
+    assert!(meta.package(&npm.id, "app").await.unwrap().is_none());
+    assert_eq!(numbers(&meta.version_tombstones(&npm.id, "app").await.unwrap()), ["1.0.0", "1.1.0", "2.0.0"]);
+    assert!(meta.version_tombstones(&npm.id, "other").await.unwrap().is_empty());
+    meta.delete_package(&package_id, &audit(Some(&org.id), "package.delete")).await.unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        assert!(matches!(meta.publish(&release(&npm, "app", version), &a()).await, Err(Error::Conflict(_))));
+    }
+    let fresh = meta.publish(&release(&npm, "app", "3.0.0"), &a()).await.unwrap();
+    assert_ne!(fresh.package.id, package_id, "new numbers are fine");
+    let deletes = events(meta, Some(&org.id)).await;
+    let deletes: Vec<&str> = actions(&deletes).into_iter().filter(|a| a.ends_with(".delete")).collect();
+    assert_eq!(deletes, ["version.delete", "package.delete"], "deleting what is gone is not audited");
+
+    let cargo = registry_of(meta, &org, "crates", RegistryFormat::Cargo, false).await;
+    let published = meta.publish(&release(&cargo, "serde", "1.0.0"), &a()).await.unwrap();
+    meta.delete_version(&published.version.id, &a()).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&cargo.id, "serde").await.unwrap()), ["1.0.0"]);
+    assert!(matches!(meta.publish(&release(&cargo, "serde", "1.0.0"), &a()).await, Err(Error::Conflict(_))));
+
+    // OCI versions are digests, and caches follow their upstream: neither
+    // keeps tombstones.
+    let cache = registry_of(meta, &org, "npmjs", RegistryFormat::Npm, true).await;
+    for registry in [&oci, &cache] {
+        let published = meta.publish(&release(registry, "app", "1.0.0"), &a()).await.unwrap();
+        meta.delete_version(&published.version.id, &a()).await.unwrap();
+        assert!(meta.version_tombstones(&registry.id, "app").await.unwrap().is_empty());
+        assert!(meta.publish(&release(registry, "app", "1.0.0"), &a()).await.unwrap().created);
+    }
+
+    meta.delete_registry(&npm.id, &audit(Some(&org.id), "registry.delete")).await.unwrap();
+    assert!(meta.version_tombstones(&npm.id, "app").await.unwrap().is_empty());
+}
+
+pub async fn retention_deletes_leave_tombstones(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let npm = registry_of(meta, &org, "js", RegistryFormat::Npm, false).await;
+    let a = || audit(Some(&org.id), "x");
+    let old = meta.publish(&release(&npm, "app", "1.0.0"), &a()).await.unwrap().version;
+    let mut current = release(&npm, "app", "1.1.0");
+    current.tags = vec!["latest".into()];
+    let current = meta.publish(&current, &a()).await.unwrap().version;
+
+    assert!(meta.delete_version_if_unreferenced(&old.id, &audit(Some(&org.id), "version.retain")).await.unwrap());
+    assert!(!meta.delete_version_if_unreferenced(&current.id, &a()).await.unwrap(), "tagged versions stay");
+    assert_eq!(numbers(&meta.version_tombstones(&npm.id, "app").await.unwrap()), ["1.0.0"]);
+    let republished = meta.publish(&release(&npm, "app", "1.0.0"), &a()).await;
+    assert!(matches!(republished, Err(Error::Conflict(_))), "retention's deletes are permanent too");
+    assert!(meta.version(&old.package_id, "1.0.0").await.unwrap().is_none());
 }

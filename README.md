@@ -57,7 +57,11 @@ registry=https://registry.example.com/npm/acme/js/
 ```
 
 To send only one scope to Gantry, use `@acme:registry=https://registry.example.com/npm/acme/js/` instead of
-`registry=`. Then `npm publish`, `npm install`, `npm dist-tag`, `npm deprecate`, and `npm unpublish` work as usual.
+`registry=`. Then `npm publish`, `npm install`, `npm view`, `npm search`, `npm audit`, `npm dist-tag`,
+`npm deprecate`, and `npm unpublish` work as usual. As on npmjs, an unpublished version number cannot be published
+again (nor can a cargo version deleted through the API or by retention), and an edit made against a stale `_rev` (two people deprecating at once) is refused with 409. A hosted
+registry has no advisory database, so `npm audit` reports nothing; a pull-through cache of npmjs passes audits to
+npmjs. Who may publish comes from Gantry grants, so `npm owner`, `npm access`, and `npm star` explain that instead.
 
 ### Cargo
 
@@ -273,7 +277,7 @@ See [Metadata durability](docs/architecture.md#metadata-durability) for the cons
 ```sh
 cargo test --workspace
 cargo build -p gantry-server && scripts/oci-conformance.sh   # needs Go
-cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node
+cargo build -p gantry-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p gantry-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p gantry-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, gantry on 5089
 cargo build -p gantry-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111

@@ -43,6 +43,8 @@ macro_rules! suite {
             publish_tags_and_cascades,
             tags_and_packages_list_in_byte_order,
             deleting_a_package_cascades,
+            deleted_versions_leave_tombstones,
+            retention_deletes_leave_tombstones,
             folded_package_names,
             referrers_and_blobs,
             version_metadata_updates,

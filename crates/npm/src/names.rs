@@ -8,21 +8,50 @@ use crate::NpmError;
 pub enum Route {
     Ping,
     Whoami,
+    /// `npm login` and `npm adduser`, and the user lookup (`GET
+    /// /-/user/org.couchdb.user:{name}`) that `npm owner add|rm` starts with.
     Login,
-    /// `/{name}` and `/{name}/-rev/{rev}`. Revisions are accepted and ignored:
-    /// every change is applied against the current state.
-    Packument(String),
+    /// `/{name}` and `/{name}/-rev/{rev}`, with the revision the edit was
+    /// made against.
+    Packument(String, Option<String>),
+    /// `/{name}/{version}`, where the version may also be a dist-tag.
+    Version(String, String),
     /// `/{name}/-/{file}`, and `/{name}/-/{file}/-rev/{rev}` for deletes.
-    Tarball(String, String),
+    Tarball(String, String, Option<String>),
     /// `/-/package/{name}/dist-tags` and `/-/package/{name}/dist-tags/{tag}`.
     DistTags(String, Option<String>),
+    /// `/-/v1/search`.
+    Search,
+    /// `/-/npm/v1/security/advisories/bulk`, what `npm audit` asks first.
+    Advisories,
+    /// `/-/npm/v1/security/audits/quick` (and the older `audits`), which
+    /// `npm audit` falls back to.
+    QuickAudit,
+    /// `/-/package/{name}/visibility`, read by `npm access get status`.
+    Visibility(String),
+    /// What `npm access` manages on npmjs (collaborators, teams, org and
+    /// user package lists, publish settings), which Gantry grants decide.
+    Access,
+    /// `/-/_view/starredByUser`, read by `npm stars`.
+    Stars,
 }
 
 impl Route {
     pub fn package(&self) -> Option<&str> {
         match self {
-            Route::Packument(name) | Route::Tarball(name, _) | Route::DistTags(name, _) => Some(name),
-            Route::Ping | Route::Whoami | Route::Login => None,
+            Route::Packument(name, _)
+            | Route::Version(name, _)
+            | Route::Tarball(name, _, _)
+            | Route::DistTags(name, _)
+            | Route::Visibility(name) => Some(name),
+            Route::Ping
+            | Route::Whoami
+            | Route::Login
+            | Route::Search
+            | Route::Advisories
+            | Route::QuickAudit
+            | Route::Access
+            | Route::Stars => None,
         }
     }
 }
@@ -37,10 +66,19 @@ pub fn route(path: &str) -> Result<Route, NpmError> {
     match segments.as_slice() {
         ["-", "ping"] => Ok(Route::Ping),
         ["-", "whoami"] => Ok(Route::Whoami),
+        ["-", "v1", "search"] => Ok(Route::Search),
+        ["-", "npm", "v1", "security", "advisories", "bulk"] => Ok(Route::Advisories),
+        ["-", "npm", "v1", "security", "audits", "quick"] | ["-", "npm", "v1", "security", "audits"] => {
+            Ok(Route::QuickAudit)
+        }
+        ["-", "_view", "starredByUser"] => Ok(Route::Stars),
+        ["-", "org" | "user", _, "package"] | ["-", "team", ..] => Ok(Route::Access),
         ["-", "user", ..] | ["-", "v1", "login"] => Ok(Route::Login),
         ["-", "package", rest @ ..] => match split_name(rest).ok_or_else(unknown)? {
             (name, ["dist-tags"]) => Ok(Route::DistTags(name, None)),
             (name, ["dist-tags", tag]) => Ok(Route::DistTags(name, Some((*tag).to_owned()))),
+            (name, ["visibility"]) => Ok(Route::Visibility(name)),
+            (_, ["access" | "collaborators"]) => Ok(Route::Access),
             _ => Err(unknown()),
         },
         ["-", ..] => Err(unknown()),
@@ -55,12 +93,15 @@ pub fn route(path: &str) -> Result<Route, NpmError> {
                     [] => return Err(unknown()),
                 };
                 return match &segments[i + 1..] {
-                    [file] | [file, "-rev", _] => Ok(Route::Tarball(name, (*file).to_owned())),
+                    [file] => Ok(Route::Tarball(name, (*file).to_owned(), None)),
+                    [file, "-rev", rev] => Ok(Route::Tarball(name, (*file).to_owned(), Some((*rev).to_owned()))),
                     _ => Err(unknown()),
                 };
             }
             match split_name(&segments).ok_or_else(unknown)? {
-                (name, [] | ["-rev", _]) => Ok(Route::Packument(name)),
+                (name, []) => Ok(Route::Packument(name, None)),
+                (name, ["-rev", rev]) => Ok(Route::Packument(name, Some((*rev).to_owned()))),
+                (name, [version]) => Ok(Route::Version(name, (*version).to_owned())),
                 _ => Err(unknown()),
             }
         }
@@ -119,14 +160,14 @@ mod tests {
 
     #[test]
     fn routes() {
-        let packument = |name: &str| Route::Packument(name.to_owned());
-        let tarball = |name: &str, file: &str| Route::Tarball(name.to_owned(), file.to_owned());
+        let packument = |name: &str| Route::Packument(name.to_owned(), None);
+        let tarball = |name: &str, file: &str| Route::Tarball(name.to_owned(), file.to_owned(), None);
         assert_eq!(route("-/ping").unwrap(), Route::Ping);
         assert_eq!(route("-/whoami").unwrap(), Route::Whoami);
         assert_eq!(route("-/user/org.couchdb.user:bob").unwrap(), Route::Login);
         assert_eq!(route("-/v1/login").unwrap(), Route::Login);
         assert_eq!(route("left-pad").unwrap(), packument("left-pad"));
-        assert_eq!(route("left-pad/-rev/3-abc").unwrap(), packument("left-pad"));
+        assert_eq!(route("left-pad/-rev/3-abc").unwrap(), Route::Packument("left-pad".into(), Some("3-abc".into())));
         assert_eq!(route("@acme%2fui").unwrap(), packument("@acme/ui"));
         assert_eq!(route("@acme%2Fui").unwrap(), packument("@acme/ui"));
         assert_eq!(route("@acme/ui").unwrap(), packument("@acme/ui"));
@@ -134,7 +175,7 @@ mod tests {
         assert_eq!(route("@acme/ui/-/ui-1.0.0.tgz").unwrap(), tarball("@acme/ui", "ui-1.0.0.tgz"));
         assert_eq!(
             route("npm/acme/js/@acme/ui/-/ui-1.0.0.tgz/-rev/4-x").unwrap(),
-            tarball("@acme/ui", "ui-1.0.0.tgz"),
+            Route::Tarball("@acme/ui".into(), "ui-1.0.0.tgz".into(), Some("4-x".into())),
             "npm unpublish repeats the mount path"
         );
         assert_eq!(route("-/package/@acme%2fui/dist-tags").unwrap(), Route::DistTags("@acme/ui".into(), None));
@@ -142,8 +183,19 @@ mod tests {
             route("-/package/left-pad/dist-tags/beta").unwrap(),
             Route::DistTags("left-pad".into(), Some("beta".into()))
         );
-        assert!(route("-/npm/v1/security/advisories/bulk").is_err());
-        assert!(route("left-pad/1.0.0").is_err());
+        assert_eq!(route("left-pad/1.0.0").unwrap(), Route::Version("left-pad".into(), "1.0.0".into()));
+        assert_eq!(route("@acme%2fui/latest").unwrap(), Route::Version("@acme/ui".into(), "latest".into()));
+        assert_eq!(route("-/v1/search").unwrap(), Route::Search);
+        assert_eq!(route("-/npm/v1/security/advisories/bulk").unwrap(), Route::Advisories);
+        assert_eq!(route("-/npm/v1/security/audits/quick").unwrap(), Route::QuickAudit);
+        assert_eq!(route("-/user/bob/package").unwrap(), Route::Access);
+        assert_eq!(route("-/org/acme/package").unwrap(), Route::Access);
+        assert_eq!(route("-/team/acme/dev/package").unwrap(), Route::Access);
+        assert_eq!(route("-/package/@acme%2fui/collaborators").unwrap(), Route::Access);
+        assert_eq!(route("-/package/@acme%2fui/visibility").unwrap(), Route::Visibility("@acme/ui".into()));
+        assert_eq!(route("-/_view/starredByUser").unwrap(), Route::Stars);
+        assert!(route("-/npm/v1/security/other").is_err());
+        assert!(route("left-pad/1.0.0/extra").is_err());
     }
 
     #[test]
