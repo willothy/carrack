@@ -39,7 +39,7 @@ fail() { echo "FAIL: $*" >&2; [ -f "$work/carrack.log" ] && tail -n 40 "$work/ca
 
 token=$("$carrack" token generate)
 CARRACK_DATA_DIR="$work/data" CARRACK_LISTEN="127.0.0.1:$port" CARRACK_PUBLIC_URL="https://localhost:$tls_port" \
-  CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme "$carrack" >"$work/carrack.log" 2>&1 &
+  CARRACK_GO_PRIVATE=corp.example CARRACK_BOOTSTRAP_TOKEN="$token" CARRACK_DEFAULT_ORG=acme "$carrack" >"$work/carrack.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do curl -sf "localhost:$port/healthz" >/dev/null && break; sleep 0.2; done
 
@@ -288,16 +288,25 @@ grep -q "401 Unauthorized" "$work/bad.err" || fail "expected 401 with a bad toke
 step "a deleted version is gone for good: downloads fail and its number cannot be published again"
 api -X DELETE "localhost:$port/api/v1/orgs/acme/registries/mods/packages/corp.example%2Fgreet/versions/v1.0.0"
 status=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$work/ca.pem" -u "go:$reader" "$base/go/acme/mods/corp.example/greet/@v/v1.0.0.info")
-[ "$status" = 410 ] || fail "the deleted version answered $status"
+[ "$status" = 403 ] || fail "the deleted version answered $status"
 if GOMODCACHE="$work/modcache-deleted" gocmd "$work/app" mod download corp.example/greet@v1.0.0 2>"$work/deleted.err"; then
   fail "the deleted version downloaded"
 fi
 cat "$work/deleted.err"
+grep -q "403 Forbidden" "$work/deleted.err" || fail "the go command should stop at the hosted registry"
+grep -q "go/acme/golang" "$work/deleted.err" && fail "a deleted version of an owned module fell through to the cache"
 greet v1.0.0
 if publish "$work/greet" v1.0.0 2>"$work/tombstone.err"; then fail "a deleted version was published again"; fi
 cat "$work/tombstone.err"
 grep -q "cannot be published again" "$work/tombstone.err" || fail "unexpected error for the deleted version"
 gocmd "$work/app" list -m -versions corp.example/greet | grep -qx "corp.example/greet v1.1.0" || fail "v1.0.0 is still listed"
+
+step "a private path is never asked of proxy.golang.org (CARRACK_GO_PRIVATE)"
+if GOMODCACHE="$work/modcache-private" gocmd "$work/app" mod download corp.example/unpublished@v1.0.0 2>"$work/private.err"; then
+  fail "an unpublished private module downloaded"
+fi
+cat "$work/private.err"
+grep -q "CARRACK_GO_PRIVATE" "$work/private.err" || fail "the cache should refuse private paths itself"
 
 step "audit chain"
 api "localhost:$port/api/v1/orgs/acme/audit?limit=200" | jq -r '.[] | "\(.action) \(.target)"' | sort | uniq -c

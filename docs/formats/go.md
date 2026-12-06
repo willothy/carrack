@@ -24,17 +24,24 @@ go env -w GOPROXY=https://registry.example.com/go/acme/mods,https://registry.exa
 go env -w GOPRIVATE=example.com/acme GONOPROXY=none
 ```
 
-- **GOPROXY** lists the hosted registry first and the cache second. A registry that does not have a module answers
-  404 (410 for a deleted version), and the go command moves on to the next entry; any other error (401, 403, 5xx)
-  stops it. Use `https://proxy.golang.org` instead of the cache if you only want Carrack for private modules.
+- **GOPROXY** lists the hosted registry first and the cache second. A 404 or 410 sends the go command on to the next
+  entry; any other error (401, 403, 5xx) stops it. The hosted registry answers 404 only for modules it has never
+  held: a missing or deleted version of a module it has (or had) is 403, so the go command stops there instead of
+  asking the next proxy. Use `https://proxy.golang.org` instead of the cache if you only want Carrack for private
+  modules.
 - **GOPRIVATE** names your private module path prefixes (comma-separated globs). It implies **GONOSUMDB**, so the go
   command does not ask the public checksum database about modules it has never seen, and **GONOPROXY**, which would
   send them straight to their version control host. `GONOPROXY=none` keeps them on GOPROXY. Setting only
   `GONOSUMDB=example.com/acme` does the same.
 - **GOFLAGS** needs nothing special; `GOFLAGS=-mod=mod` helps in CI when go.sum is not committed.
-- A 404 from the hosted registry falls through to the next proxy, so a typo or a deleted version of a private module
-  is asked of the cache, which asks proxy.golang.org: the module path (not its contents) leaves your network. Put
-  only the hosted registry in GOPROXY on machines where that matters.
+- **Substitution through the fall-through.** For a module the hosted registry has never held (a typo, a module not
+  published yet, a package path inside a module), the 404 sends the go command to the next proxy. If that is a cache
+  of proxy.golang.org, anyone who can publish a public module at that path (a lapsed domain, a namespace on a code
+  host you do not control) could answer with their own code, and the path itself leaves your network. Defend with:
+  - `CARRACK_GO_PRIVATE=example.com/acme` on the server (GOPRIVATE syntax): caches answer 404 for those paths without
+    asking their upstream, so a private path can only ever resolve to what you published;
+  - private module paths on a domain you own;
+  - only the hosted registry in GOPROXY on machines where neither is possible.
 
 ## Credentials
 
@@ -153,16 +160,27 @@ Run it on tag pushes (`on: push: tags: ['v*']`) so `$GITHUB_REF_NAME` is the ver
 | `@v/<version>.mod` | served forever | fetched, checked against the checksum database's `<version>/go.mod` line, kept |
 | `@v/<version>.zip` | served forever | fetched, checked by the module zip rules and against the database's zip line, recorded as a version |
 
-An upstream 404 or 410 is passed on with the upstream's message, so the go command moves to the next proxy and
+Paths in `CARRACK_GO_PRIVATE` get 404 without an upstream request. An upstream 404 or 410 is passed on with the
+upstream's message, so the go command moves to the next proxy and
 prints the reason. Each cached zip is an ordinary version (audit event `version.cache`), so listings, search,
 sizes, retention, and GC treat it like a publish; a pruned version is fetched again when someone asks for it.
 Responses carry `x-carrack-cache: hit | miss | revalidated | stale`.
 
 **The checksum database.** For each version a cache stores, Carrack looks up its record at
-`CARRACK_GO_SUMDB_URL` (`https://sum.golang.org`), checks that the signed tree head is signed by the key in
-`CARRACK_GO_SUMDB` (the go command's key for sum.golang.org by default), and proves the record is in that tree from
-the database's tiles (RFC 6962 hashes), as the go command does. A go.mod or zip whose hash differs from the record is
-never served whole and never stored. Modules the database does not know (a cache of a private proxy) fail unless
+`CARRACK_GO_SUMDB_URL` (`https://sum.golang.org`) and checks, as the go command does:
+
+1. the lookup's tree head is a note signed by the key in `CARRACK_GO_SUMDB` (the go command's key for sum.golang.org
+   by default);
+2. the record (the version's go.sum lines) is in that tree: its hash, combined with hashes read from the database's
+   tiles, gives the signed root (RFC 6962);
+3. the tree is consistent with the newest tree this cache verified before, which it keeps (an upstream entry,
+   `sumdb-tree/<name>`, per cache): a larger tree must extend it and a smaller one must be its prefix, by a
+   consistency proof built from tiles. So once a cache has seen the real log, a database that signs a forked view for
+   it is refused, and the error is logged.
+
+A go.mod or zip whose hash differs from the record is never served whole and never stored. What is not checked: the
+first tree a cache sees is trusted on its signature alone, and caches do not gossip tree heads with each other or
+with go clients, so a fork shown consistently to one cache from its first lookup on is not detected. Modules the database does not know (a cache of a private proxy) fail unless
 `CARRACK_GO_NOSUMDB` lists their prefixes (GONOSUMDB syntax); `CARRACK_GO_SUMDB=off` turns the check off.
 
 Caches also pass the database through at `/go/<org>/<cache>/sumdb/sum.golang.org/`. The go command asks each GOPROXY
@@ -174,9 +192,12 @@ can only reach Carrack. The go command still checks every proof and signature on
 
 - `read` lists, resolves, and downloads; `write` publishes; `delete` deletes versions and modules through the
   management API (`DELETE /api/v1/orgs/{org}/registries/{registry}/packages/{module}/versions/{version}`, with the
-  module path URL-encoded). Package globs in grants match module paths (`corp.example/*`).
+  module path URL-encoded). Package globs in grants match module paths, and `*` crosses `/`: `corp.example/*`
+  covers `corp.example/a` and `corp.example/a/b/v2` alike, and `corp.example/team-*` covers
+  `corp.example/team-x/anything`. Write globs with that in mind.
 - Publishes and deletes are audited and send `version.publish`, `version.delete`, and `package.delete` webhooks
   with the module path as `package`.
+- Every response carries `X-Content-Type-Options: nosniff`, since bodies come from publishers and upstreams.
 - With `CARRACK_STORAGE_REDIRECTS`, zip downloads redirect to presigned URLs, which the go command follows
   (`scripts/redirect-e2e.sh` checks it); Go's HTTP client drops the `Authorization` header on redirects to another
   host, so the bucket never sees the token. `.info`, `.mod`, and lists are served directly.

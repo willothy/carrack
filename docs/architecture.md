@@ -1168,17 +1168,22 @@ notice for the dashboard. [docs/formats/go.md](formats/go.md) has client setup.
   its go.mod must declare the module. `.info` and `.mod` are derived from it. The rules are reimplemented in Rust
   (`carrack_go::modzip`, `path`, `version`) and the `h1:` hashes are checked against the go command in tests.
 - Versions are immutable: the same zip again is a no-op, a different one 409, and a deleted number is a tombstone
-  (410 on reads, 409 on publish). Go's way to withdraw a version is a retraction in a newer go.mod, which the go
+  (403 on reads, 409 on publish). Go's way to withdraw a version is a retraction in a newer go.mod, which the go
   command reads from the latest version; the server only serves it.
 - `@v/list` holds tagged versions only; `@latest` answers with the highest release, else pre-release, else the
   newest pseudo-version, as the go command expects when the list is empty.
 - The go command sends `.netrc` or `GOAUTH` credentials as Basic auth over HTTPS only; the token is the password.
   Anonymous callers of private registries (and of registries that do not exist) get 401 with a plain text hint.
-  Errors are `text/plain`, which the go command prints; 404 and 410 send it to the next `GOPROXY` entry.
+  Errors are `text/plain`, which the go command prints; 404 and 410 send it to the next `GOPROXY` entry, so a
+  missing version of a module the registry has or had is 403, which stops it there (otherwise a public module at the
+  same path could answer). Caches never ask their upstream for paths in `CARRACK_GO_PRIVATE`.
 - **Caches** of a module proxy verify against a checksum database (`CARRACK_GO_SUMDB`, sum.golang.org by default):
   the lookup's signed tree head must carry a valid Ed25519 signature from the configured key, and the record must
   hash, with hashes read from the database's tiles, to the signed root (RFC 6962), before its go.sum lines are
-  trusted and kept as an upstream entry. go.mod files and zips that disagree are refused before anyone gets them
+  trusted and kept as an upstream entry. Each cache keeps the newest tree head it verified (`sumdb-tree/<name>`) and
+  accepts a different one only with a consistency proof from tiles (a larger tree extends it, a smaller one is its
+  prefix), under a lease so replicas advance it one at a time; a database that signs a fork for the cache is refused.
+  The first tree is trusted on its signature. go.mod files and zips that disagree are refused before anyone gets them
   whole. Caches also pass the database through at `sumdb/<name>/`, so go clients can verify through Carrack.
 
 ## Pull-through caches

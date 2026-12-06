@@ -191,8 +191,11 @@ async fn publish_resolve_and_permissions() {
     let zip = server.go(Method::GET, &format!("mods/{escaped}/@v/v1.1.0.zip"), Some(&reader)).send().await.unwrap();
     assert_eq!(zip.status(), StatusCode::OK);
     assert_eq!(zip.bytes().await.unwrap(), Bytes::from(v11));
-    let (status, _) = server.fetch("mods/corp.example/!greet/@v/v9.9.9.info", Some(&reader)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = server.fetch("mods/corp.example/!greet/@v/v9.9.9.info", Some(&reader)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a module this registry owns never falls through to another proxy");
+    assert!(body.contains("owns corp.example/Greet"), "{body}");
+    let (status, _) = server.fetch("mods/corp.example/other/@v/v1.0.0.info", Some(&reader)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "modules it has never seen are 404");
     let (status, _) = server.fetch("mods/corp.example/Greet/@v/list", Some(&reader)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "paths must be case-encoded");
 
@@ -211,13 +214,14 @@ async fn publish_resolve_and_permissions() {
         )
         .await;
     let (status, body) = server.fetch(&format!("mods/{escaped}/@v/v1.0.0.info"), Some(&reader)).await;
-    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("was deleted"), "{body}");
     let (status, body) = server.publish("mods", module, "v1.0.0", v1, &writer).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("cannot be published again"), "{body}");
     assert_eq!(server.fetch(&format!("mods/{escaped}/@v/list"), Some(&reader)).await.1, "v1.1.0\n");
 
-    let (status, _) = server.fetch("mods/sumdb/sum.golang.org/supported", None).await;
+    let (status, _) = server.fetch("mods/sumdb/sum.golang.org/supported", Some(&reader)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "hosted registries send the go command to the database itself");
     let actions = server.actions().await;
     assert_eq!(actions.iter().filter(|a| *a == "version.publish").count(), 3);
@@ -245,6 +249,43 @@ fn leaf(data: &[u8]) -> [u8; 32] {
 
 fn node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     Sha256::new().chain_update([1]).chain_update(left).chain_update(right).finalize().into()
+}
+
+/// The RFC 6962 root of `leaves`.
+fn root_of(leaves: &[[u8; 32]]) -> [u8; 32] {
+    if leaves.len() == 1 {
+        return leaves[0];
+    }
+    let split = 1usize << (usize::BITS - 1 - (leaves.len() - 1).leading_zeros());
+    node(&root_of(&leaves[..split]), &root_of(&leaves[split..]))
+}
+
+/// A test checksum database's key: its verifier key string and a signer of
+/// tree heads over records.
+struct TestSumDb {
+    key: SigningKey,
+    hash: Vec<u8>,
+    vkey: String,
+}
+
+impl TestSumDb {
+    fn new(seed: u8) -> Self {
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        let mut public = vec![1];
+        public.extend_from_slice(key.verifying_key().as_bytes());
+        let hash = Sha256::new().chain_update("sum.test").chain_update(b"\n").chain_update(&public).finalize();
+        let vkey = format!("sum.test+{}+{}", hex::encode(&hash[..4]), B64.encode(&public));
+        Self { key, hash: hash[..4].to_vec(), vkey }
+    }
+
+    /// The signed tree head over `records` and the leaf hashes its tiles hold.
+    fn sign(&self, records: &[String]) -> (String, Vec<[u8; 32]>) {
+        let leaves: Vec<[u8; 32]> = records.iter().map(|r| leaf(r.as_bytes())).collect();
+        let tree = format!("go.sum database tree\n{}\n{}\n", records.len(), B64.encode(root_of(&leaves)));
+        let mut signature = self.hash.clone();
+        signature.extend_from_slice(&self.key.sign(tree.as_bytes()).to_bytes());
+        (format!("{tree}\n\u{2014} sum.test {}\n", B64.encode(signature)), leaves)
+    }
 }
 
 #[tokio::test]
@@ -275,17 +316,9 @@ async fn pull_through_cache_verifies_against_the_checksum_database() {
         record("example.com/evil", &evil, evil_mod),
         "example.com/other v1.0.0 h1:x\n".to_owned(),
     ];
-    let leaves: Vec<[u8; 32]> = records.iter().map(|r| leaf(r.as_bytes())).collect();
-    let root = node(&node(&leaves[0], &leaves[1]), &leaves[2]);
-    let key = SigningKey::from_bytes(&[3; 32]);
-    let mut public = vec![1];
-    public.extend_from_slice(key.verifying_key().as_bytes());
-    let hash = Sha256::new().chain_update("sum.test").chain_update(b"\n").chain_update(&public).finalize();
-    let vkey = format!("sum.test+{}+{}", hex::encode(&hash[..4]), B64.encode(&public));
-    let tree = format!("go.sum database tree\n3\n{}\n", B64.encode(root));
-    let mut signature = hash[..4].to_vec();
-    signature.extend_from_slice(&key.sign(tree.as_bytes()).to_bytes());
-    let note = format!("{tree}\n\u{2014} sum.test {}\n", B64.encode(signature));
+    let db = TestSumDb::new(3);
+    let vkey = db.vkey.clone();
+    let (note, leaves) = db.sign(&records);
     for (id, (module, record)) in ["example.com/dep", "example.com/evil"].iter().zip(&records).enumerate() {
         put(&format!("/sumdb/lookup/{module}@v1.0.0"), 200, format!("{id}\n{record}\n{note}").into_bytes());
     }
@@ -310,6 +343,7 @@ async fn pull_through_cache_verifies_against_the_checksum_database() {
     let go = GoConfig {
         sumdb: Some(SumDb { verifier: Verifier::parse(&vkey).unwrap(), url: format!("{fake}/sumdb").parse().unwrap() }),
         nosumdb: Vec::new(),
+        private: vec!["corp.example".to_owned()],
     };
     let server = start(go).await;
     let body = json!({ "slug": "golang", "format": "go", "upstream": { "url": format!("{fake}/proxy"), "ttl": "1h" } });
@@ -365,7 +399,56 @@ async fn pull_through_cache_verifies_against_the_checksum_database() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(server.fetch("golang/sumdb/sum.test/latest", token).await, (StatusCode::OK, note));
     assert_eq!(server.fetch("golang/sumdb/sum.golang.org/supported", token).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(server.fetch("mods/sumdb/sum.test/supported", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(server.fetch("mods/sumdb/sum.test/supported", token).await.0, StatusCode::NOT_FOUND);
+    let supported = server.go(Method::GET, "golang/sumdb/sum.test/supported", token).send().await.unwrap();
+    assert_eq!(supported.headers()["x-content-type-options"], "nosniff");
+
+    // CARRACK_GO_PRIVATE: private paths are never asked of the upstream.
+    for path in [
+        "golang/corp.example/secret/@v/list",
+        "golang/corp.example/secret/@v/v1.0.0.info",
+        "golang/corp.example/@latest",
+    ] {
+        let (status, body) = server.fetch(path, token).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        assert!(body.contains("CARRACK_GO_PRIVATE"), "{body}");
+    }
+    assert!(upstream.hits.lock().unwrap().keys().all(|path| !path.contains("corp.example")), "nothing private left");
+
+    // The cache remembers the tree head it verified: a larger tree that
+    // extends it is accepted, a fork the database signed later is refused.
+    let next_mod = "module example.com/next\n";
+    let fork_mod = "module example.com/fork\n";
+    let next = module_zip("example.com/next", "v1.0.0", &[("go.mod", next_mod)]);
+    let fork = module_zip("example.com/fork", "v1.0.0", &[("go.mod", fork_mod)]);
+    let mut extended = records.to_vec();
+    extended.push(record("example.com/next", &next, next_mod));
+    let (extended_note, extended_leaves) = db.sign(&extended);
+    put("/sumdb/lookup/example.com/next@v1.0.0", 200, format!("3\n{}\n{extended_note}", extended[3]).into_bytes());
+    put("/sumdb/tile/8/0/000.p/4", 200, extended_leaves.concat());
+    put("/proxy/example.com/next/@v/v1.0.0.mod", 200, next_mod.as_bytes().to_vec());
+    assert_eq!(server.fetch("golang/example.com/next/@v/v1.0.0.mod", token).await, (StatusCode::OK, next_mod.into()));
+
+    let mut forked = records.to_vec();
+    forked[2] = record("example.com/fork", &fork, fork_mod);
+    forked.push("example.com/padding v1.0.0 h1:y\n".to_owned());
+    let (forked_note, forked_leaves) = db.sign(&forked);
+    put("/sumdb/lookup/example.com/fork@v1.0.0", 200, format!("2\n{}\n{forked_note}", forked[2]).into_bytes());
+    put("/sumdb/tile/8/0/000.p/4", 200, forked_leaves.concat());
+    put("/proxy/example.com/fork/@v/v1.0.0.mod", 200, fork_mod.as_bytes().to_vec());
+    let (status, body) = server.fetch("golang/example.com/fork/@v/v1.0.0.mod", token).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("inconsistent"), "{body}");
+
+    // A shorter fork, which the stored tree must contain as a prefix, is refused too.
+    let short: Vec<String> = vec![records[0].clone(), record("example.com/fork", &fork, fork_mod)];
+    let (short_note, short_leaves) = db.sign(&short);
+    put("/sumdb/lookup/example.com/fork@v1.0.0", 200, format!("1\n{}\n{short_note}", short[1]).into_bytes());
+    put("/sumdb/tile/8/0/000.p/2", 200, short_leaves.concat());
+    put("/sumdb/tile/8/0/000.p/4", 200, extended_leaves.concat());
+    let (status, body) = server.fetch("golang/example.com/fork/@v/v1.0.0.mod", token).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body.contains("inconsistent"), "{body}");
     let (status, body) = server.publish("golang", "example.com/dep", "v1.0.1", Vec::new(), &secret).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("read-only pull-through cache"), "{body}");
@@ -426,6 +509,7 @@ async fn names_are_validated_before_any_lookup_or_upstream_request() {
     let go = GoConfig {
         sumdb: Some(SumDb { verifier: Verifier::parse(&vkey).unwrap(), url: format!("{fake}/sumdb").parse().unwrap() }),
         nosumdb: Vec::new(),
+        private: Vec::new(),
     };
     let server = start(go).await;
     let body = json!({ "slug": "golang", "format": "go", "upstream": { "url": format!("{fake}/proxy") } });
@@ -466,4 +550,38 @@ async fn names_are_validated_before_any_lookup_or_upstream_request() {
     let package = format!("{}/api/v1/orgs/acme/registries/mods/packages", server.base);
     let listed: Value = server.http.get(package).bearer_auth(&server.admin).send().await.unwrap().json().await.unwrap();
     assert_eq!(listed["packages"], json!([]), "nothing was recorded");
+}
+
+#[tokio::test]
+async fn sumdb_support_says_nothing_before_auth() {
+    let db = TestSumDb::new(9);
+    let go = GoConfig {
+        sumdb: Some(SumDb {
+            verifier: Verifier::parse(&db.vkey).unwrap(),
+            url: "http://127.0.0.1:9/sumdb".parse().unwrap(),
+        }),
+        ..Default::default()
+    };
+    let server = start(go).await;
+    for (slug, visibility, upstream) in
+        [("mods", "private", false), ("open", "public", false), ("golang", "private", true), ("mirror", "public", true)]
+    {
+        let mut body = json!({ "slug": slug, "format": "go", "visibility": visibility });
+        if upstream {
+            body["upstream"] = json!({ "url": "http://127.0.0.1:9/proxy" });
+        }
+        server.api(Method::POST, "/api/v1/orgs/acme/registries", body).await;
+    }
+    server.api(Method::POST, "/api/v1/orgs/acme/registries", json!({ "slug": "js", "format": "npm" })).await;
+    for (registry, status) in [
+        ("nope", StatusCode::UNAUTHORIZED),
+        ("js", StatusCode::UNAUTHORIZED),
+        ("mods", StatusCode::UNAUTHORIZED),
+        ("golang", StatusCode::UNAUTHORIZED),
+        ("open", StatusCode::NOT_FOUND),
+        ("mirror", StatusCode::OK),
+    ] {
+        let (got, body) = server.fetch(&format!("{registry}/sumdb/sum.test/supported"), None).await;
+        assert_eq!(got, status, "{registry}: {body}");
+    }
 }
