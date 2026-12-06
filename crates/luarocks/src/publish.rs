@@ -115,8 +115,8 @@ pub async fn rockspec(
             meta.version_tombstones(&registry.id, &name).await?.into_iter().find(|t| vers::same(&t.version, &number))
     {
         return Err(LuaRocksError::conflict(format!(
-            "{name} {} was deleted on {}; a deleted version (or one luarocks cannot tell from it) cannot be uploaded \
-             again, so upload a new revision instead",
+            "{name} {} was deleted on {}; a deleted version cannot be uploaded again (nor one luarocks cannot tell \
+             from it), so upload a new revision instead",
             deleted.version,
             deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")
         )));
