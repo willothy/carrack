@@ -98,7 +98,8 @@ async fn the_setup_token_creates_one_administrator_once() {
     let page = server.http.get(format!("{}/setup", server.base)).send().await.unwrap().text().await.unwrap();
     assert!(page.contains("<form"));
 
-    let wrong = format!("{}x", &token[..token.len() - 1]);
+    let flipped = if token.ends_with('x') { 'y' } else { 'x' };
+    let wrong = format!("{}{flipped}", &token[..token.len() - 1]);
     assert_eq!(server.redeem(&wrong).await.0, StatusCode::UNAUTHORIZED);
     // Two requests race with the same token: exactly one gets the admin token.
     let (first, second) = tokio::join!(server.redeem(&token), server.redeem(&token));
