@@ -6,8 +6,11 @@
 //! signed tree head: a note, signed by the database's Ed25519 key, naming
 //! the size and root hash of a Merkle tree (RFC 6962) over every record. The
 //! record is trusted only once its hash, combined with hashes read from the
-//! database's tiles, gives that root, so a database that showed different
-//! lines to different people would have to sign two trees.
+//! database's tiles, gives that root. That binds the lines to a tree the
+//! database signed, but a database could still sign a second, forked tree for
+//! one victim; so each cache also remembers the newest tree it verified and
+//! accepts a different one only with a consistency proof (one tree a prefix of
+//! the other), as the go command does with its cached `latest`.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -184,19 +187,18 @@ fn evaluate(node: &Node, record: &Hash, hashes: &HashMap<(u32, u64), Hash>) -> H
     }
 }
 
-/// Checks that record `id` with `data` is in `tree`, reading the hashes it
-/// needs from the database's tiles with `fetch`.
-pub async fn prove_record<F, Fut>(tree: &Tree, id: u64, data: &[u8], fetch: F) -> Result<(), String>
+/// Reads the stored hashes `needed` (level and index) of a tree of `size`
+/// records from the database's tiles with `fetch`. Nothing read here is
+/// trusted until what it computes matches a signed root.
+async fn stored_hashes<F, Fut>(
+    size: u64,
+    needed: Vec<(u32, u64)>,
+    fetch: &F,
+) -> Result<HashMap<(u32, u64), Hash>, String>
 where
     F: Fn(Tile) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, String>>,
 {
-    if id >= tree.size {
-        return Err(format!("record {id} is not in a tree of {} records", tree.size));
-    }
-    let plan = plan(0, tree.size, id);
-    let mut needed = Vec::new();
-    stored(&plan, &mut needed);
     let mut tiles: HashMap<Tile, Vec<u8>> = HashMap::new();
     let mut hashes = HashMap::new();
     for (level, index) in needed {
@@ -204,7 +206,7 @@ where
         let height = level % TILE_HEIGHT;
         let first = index << height;
         let tile_index = first >> TILE_HEIGHT;
-        let width = ((tree.size >> (tile_level * TILE_HEIGHT)) - (tile_index << TILE_HEIGHT)).min(1 << TILE_HEIGHT);
+        let width = ((size >> (tile_level * TILE_HEIGHT)) - (tile_index << TILE_HEIGHT)).min(1 << TILE_HEIGHT);
         let tile = Tile { level: tile_level, index: tile_index, width };
         let data = match tiles.entry(tile) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -224,10 +226,116 @@ where
         }
         hashes.insert((level, index), row[0]);
     }
+    Ok(hashes)
+}
+
+/// Checks that record `id` with `data` is in `tree`, reading the hashes it
+/// needs from the database's tiles with `fetch`.
+pub async fn prove_record<F, Fut>(tree: &Tree, id: u64, data: &[u8], fetch: F) -> Result<(), String>
+where
+    F: Fn(Tile) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    if id >= tree.size {
+        return Err(format!("record {id} is not in a tree of {} records", tree.size));
+    }
+    let plan = plan(0, tree.size, id);
+    let mut needed = Vec::new();
+    stored(&plan, &mut needed);
+    let hashes = stored_hashes(tree.size, needed, &fetch).await?;
     if evaluate(&plan, &record_hash(data), &hashes) == tree.hash {
         Ok(())
     } else {
         Err(format!("record {id} does not match the signed tree of {} records", tree.size))
+    }
+}
+
+/// The nodes of an RFC 6962 consistency proof that the first `m` records of
+/// records `lo..hi` are a prefix of them (`SUBPROOF(m, D[lo:hi], b)`).
+fn subproof(m: u64, lo: u64, hi: u64, whole: bool, out: &mut Vec<Node>) {
+    let n = hi - lo;
+    if m == n {
+        if !whole {
+            out.push(plan(lo, hi, u64::MAX));
+        }
+        return;
+    }
+    let k = 1u64 << (63 - (n - 1).leading_zeros());
+    if m <= k {
+        subproof(m, lo, lo + k, whole, out);
+        out.push(plan(lo + k, hi, u64::MAX));
+    } else {
+        subproof(m - k, lo + k, hi, false, out);
+        out.push(plan(lo, lo + k, u64::MAX));
+    }
+}
+
+/// Verifies a consistency proof between trees of `m` and `n` records
+/// (RFC 9162, 2.1.4.2).
+fn check_consistency(m: u64, n: u64, first: &Hash, second: &Hash, proof: &[Hash]) -> bool {
+    let mut path = proof.to_vec();
+    if m.is_power_of_two() {
+        path.insert(0, *first);
+    }
+    let Some((head, rest)) = path.split_first() else { return false };
+    let (mut fnode, mut snode) = (m - 1, n - 1);
+    while fnode & 1 == 1 {
+        fnode >>= 1;
+        snode >>= 1;
+    }
+    let (mut fr, mut sr) = (*head, *head);
+    for c in rest {
+        if snode == 0 {
+            return false;
+        }
+        if fnode & 1 == 1 || fnode == snode {
+            fr = node_hash(c, &fr);
+            sr = node_hash(c, &sr);
+            while fnode & 1 == 0 && fnode != 0 {
+                fnode >>= 1;
+                snode >>= 1;
+            }
+        } else {
+            sr = node_hash(&sr, c);
+        }
+        fnode >>= 1;
+        snode >>= 1;
+    }
+    snode == 0 && fr == *first && sr == *second
+}
+
+/// Checks that `older` is a prefix of `newer`: a consistency proof built from
+/// the tiles of `newer` must verify against both signed roots. A database
+/// that showed two views of its log could not pass this for both.
+pub async fn prove_consistency<F, Fut>(older: &Tree, newer: &Tree, fetch: F) -> Result<(), String>
+where
+    F: Fn(Tile) -> Fut,
+    Fut: Future<Output = Result<Vec<u8>, String>>,
+{
+    let inconsistent = || {
+        format!(
+            "the tree of {} records ({}) is not a prefix of the tree of {} records ({})",
+            older.size,
+            B64.encode(older.hash),
+            newer.size,
+            B64.encode(newer.hash)
+        )
+    };
+    if older.size > newer.size {
+        return Err(inconsistent());
+    }
+    if older.size == newer.size || older.size == 0 {
+        return if older.size == 0 || older.hash == newer.hash { Ok(()) } else { Err(inconsistent()) };
+    }
+    let mut nodes = Vec::new();
+    subproof(older.size, 0, newer.size, true, &mut nodes);
+    let mut needed = Vec::new();
+    nodes.iter().for_each(|node| stored(node, &mut needed));
+    let hashes = stored_hashes(newer.size, needed, &fetch).await?;
+    let proof: Vec<Hash> = nodes.iter().map(|node| evaluate(node, &[0; 32], &hashes)).collect();
+    match check_consistency(older.size, newer.size, &older.hash, &newer.hash, &proof) {
+        true => Ok(()),
+        false => Err(inconsistent()),
     }
 }
 
@@ -329,6 +437,51 @@ mod tests {
                 assert!(forged.unwrap_err().contains("does not match"), "n={n} id={id}");
             }
             assert!(prove_record(&tree, n, b"x", fetch).await.is_err());
+        }
+    }
+
+    /// Every prefix of trees up to 40 records, and some of a larger one, is
+    /// proven consistent; a forged root on either side is not.
+    #[tokio::test]
+    async fn proves_consistency_from_tiles() {
+        for n in (1u64..=40).chain([255, 256, 257, 1000]) {
+            let leaves: Vec<Hash> = (0..n).map(|i| record_hash(format!("r{i}\n").as_bytes())).collect();
+            let mut levels: Vec<Vec<Hash>> = vec![leaves];
+            while levels.last().unwrap().len() > 1 {
+                let below = levels.last().unwrap();
+                levels.push(below.as_chunks::<2>().0.iter().map(|[l, r]| node_hash(l, r)).collect());
+            }
+            fn root(levels: &[Vec<Hash>], lo: u64, hi: u64) -> Hash {
+                let size = hi - lo;
+                if size.is_power_of_two() {
+                    return levels[size.trailing_zeros() as usize][(lo >> size.trailing_zeros()) as usize];
+                }
+                let split = 1u64 << (63 - (size - 1).leading_zeros());
+                node_hash(&root(levels, lo, lo + split), &root(levels, lo + split, hi))
+            }
+            let fetch = |tile: Tile| {
+                let level = &levels[(tile.level * TILE_HEIGHT) as usize];
+                let start = (tile.index << TILE_HEIGHT) as usize;
+                let data: Vec<u8> = level[start..start + tile.width as usize].concat();
+                async move { Ok(data) }
+            };
+            let newer = Tree { size: n, hash: root(&levels, 0, n) };
+            let sizes: Vec<u64> = if n <= 40 {
+                (1..=n).collect()
+            } else {
+                vec![1, 2, 3, 7, 8, 9, 255, 256, n - 1, n].into_iter().filter(|m| *m <= n).collect()
+            };
+            for m in sizes {
+                let older = Tree { size: m, hash: root(&levels, 0, m) };
+                prove_consistency(&older, &newer, fetch).await.unwrap_or_else(|err| panic!("m={m} n={n}: {err}"));
+                let forged = Tree { hash: [7; 32], ..older };
+                assert!(prove_consistency(&forged, &newer, fetch).await.is_err(), "forged older m={m} n={n}");
+                if m < n {
+                    let forged = Tree { hash: [7; 32], ..newer };
+                    assert!(prove_consistency(&older, &forged, fetch).await.is_err(), "forged newer m={m} n={n}");
+                    assert!(prove_consistency(&newer, &older, fetch).await.is_err(), "a larger tree is no prefix");
+                }
+            }
         }
     }
 

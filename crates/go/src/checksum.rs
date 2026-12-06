@@ -166,7 +166,8 @@ async fn lookup(access: &Access, db: &SumDb, module: &str, version: &str) -> std
     let refuse =
         |err: String| Error::upstream(format!("{module}@{version}: checksum database {}: {err}", db.verifier.name));
     let (id, record, note) = sumdb::parse_lookup(&body).map_err(refuse)?;
-    let tree = Tree::parse(db.verifier.open(note).map_err(refuse)?).map_err(refuse)?;
+    let text = db.verifier.open(note).map_err(refuse)?;
+    let tree = Tree::parse(text).map_err(refuse)?;
     let tile = |tile: Tile| async move {
         let (status, data) = fetch(access, &format!("{base}/{}", tile.path())).await.map_err(|e| e.to_string())?;
         if status.is_success() {
@@ -181,14 +182,97 @@ async fn lookup(access: &Access, db: &SumDb, module: &str, version: &str) -> std
         }
     };
     sumdb::prove_record(&tree, id, record, tile).await.map_err(refuse)?;
+    remember(access, db, tree, text, tile).await?;
     Ok(Bytes::copy_from_slice(record))
+}
+
+/// Keeps the newest tree head this cache has verified for the database (an
+/// upstream entry, `sumdb-tree/<name>`), and accepts a tree that differs from
+/// it only with a consistency proof: a larger tree must extend it and a
+/// smaller one must be its prefix. A database that signed a forked view for
+/// this cache is refused from then on. The check and the write hold a lease,
+/// so replicas sharing the database advance the tree one at a time.
+async fn remember<F, Fut>(
+    access: &Access,
+    db: &SumDb,
+    tree: Tree,
+    text: &[u8],
+    tile: F,
+) -> std::result::Result<(), Error>
+where
+    F: Fn(Tile) -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Vec<u8>, String>>,
+{
+    let carrack = &access.carrack;
+    let lease = format!("go-sumdb/{}/{}", access.registry.id, db.verifier.name);
+    let holder = carrack_core::model::new_id();
+    let mut held = false;
+    for _ in 0..100 {
+        if carrack.meta.acquire_lease(&lease, &holder, chrono::TimeDelta::seconds(60)).await? {
+            held = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if !held {
+        return Err(Error::upstream(format!("checking {}'s tree head is busy; retry shortly", db.verifier.name)));
+    }
+    let result = async {
+        let key = format!("sumdb-tree/{}", db.verifier.name);
+        let stored = match carrack.meta.upstream_entry(&access.registry.id, &key).await? {
+            Some(entry) => match carrack.blobs.read(&entry.digest).await {
+                Ok(body) => Some(Tree::parse(&body).map_err(Error::internal)?),
+                Err(Error::NotFound(_)) => None,
+                Err(err) => return Err(err),
+            },
+            None => None,
+        };
+        let proven = match stored {
+            Some(stored) if stored == tree => return Ok(()),
+            Some(stored) if stored.size >= tree.size => {
+                return sumdb::prove_consistency(&tree, &stored, &tile).await.map_err(|err| split_view(db, err));
+            }
+            Some(stored) => sumdb::prove_consistency(&stored, &tree, &tile).await.map_err(|err| split_view(db, err)),
+            None => Ok(()),
+        };
+        proven?;
+        let body = Bytes::copy_from_slice(text);
+        let digest = carrack.blobs.put_bytes(body.clone(), Algorithm::Sha256).await?;
+        let entry = UpstreamEntry {
+            registry_id: access.registry.id.clone(),
+            key,
+            digest,
+            size: body.len() as i64,
+            etag: None,
+            fetched_at: Utc::now(),
+        };
+        carrack.meta.put_upstream_entry(&entry).await?;
+        carrack.blobs.put_bytes(body, Algorithm::Sha256).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(err) = carrack.meta.release_lease(&lease, &holder).await {
+        tracing::warn!(lease, error = %err, "releasing a lease failed; it expires on its own");
+    }
+    result
+}
+
+fn split_view(db: &SumDb, err: String) -> Error {
+    tracing::error!(sumdb = db.verifier.name, error = %err, "the checksum database signed inconsistent trees");
+    Error::upstream(format!(
+        "checksum database {} signed a tree inconsistent with one it signed before ({err}); refusing to trust it",
+        db.verifier.name
+    ))
 }
 
 /// `sumdb/<name>/supported`, `/latest`, `/lookup/...`, and `/tile/...`:
 /// the checksum database through a pull-through cache. Hosted registries
 /// answer 404, which sends the go command to the next proxy or to the
-/// database directly.
+/// database directly. Private registries ask for credentials (401) before
+/// saying either, so nothing tells an anonymous caller what a registry is.
 pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> {
+    // Before anything about the registry is told, including whether it is a cache.
+    access.authorize(None, Action::Read)?;
     let db = match &access.config.sumdb {
         Some(db) if access.registry.upstream.is_some() && db.verifier.name == name => db,
         _ => {
@@ -197,7 +281,6 @@ pub async fn proxy(access: &Access, name: &str, rest: &str) -> Result<Response> 
             )));
         }
     };
-    access.authorize(None, Action::Read)?;
     if rest == "supported" {
         return Ok(Response::new(Body::empty()));
     }
