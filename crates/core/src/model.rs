@@ -44,6 +44,7 @@ pub enum RegistryFormat {
     Npm,
     Cargo,
     Pypi,
+    Maven,
     Go,
 }
 
@@ -54,9 +55,39 @@ impl RegistryFormat {
             Self::Npm => "npm",
             Self::Cargo => "cargo",
             Self::Pypi => "pypi",
+            Self::Maven => "maven",
             Self::Go => "go",
         }
     }
+
+    /// Whether deleting `version` from a hosted registry of this format
+    /// keeps its number from being published again: every npm and cargo
+    /// version (and PyPI filename), and Maven releases (snapshots are mutable
+    /// by design).
+    pub fn tombstones(self, version: &str) -> bool {
+        match self {
+            Self::Npm | Self::Cargo | Self::Pypi | Self::Go => true,
+            Self::Maven => !is_maven_snapshot(version),
+            Self::Oci => false,
+        }
+    }
+}
+
+/// Whether a Maven version is a snapshot: `1.0-SNAPSHOT`, or one build of
+/// it, `1.0-20261205.123456-1` (Maven's own test for either).
+pub fn is_maven_snapshot(version: &str) -> bool {
+    version.ends_with("-SNAPSHOT") || maven_snapshot_base(version).is_some()
+}
+
+/// The snapshot a timestamped Maven build belongs to:
+/// `1.0-20261205.123456-1` is a build of `1.0-SNAPSHOT`.
+pub fn maven_snapshot_base(version: &str) -> Option<String> {
+    let (rest, build) = version.rsplit_once('-')?;
+    let (base, timestamp) = rest.rsplit_once('-')?;
+    let (date, time) = timestamp.split_once('.')?;
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let valid = digits(date, 8) && digits(time, 6) && !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit());
+    valid.then(|| format!("{base}-SNAPSHOT"))
 }
 
 impl FromStr for RegistryFormat {
@@ -68,6 +99,7 @@ impl FromStr for RegistryFormat {
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
             "pypi" => Ok(Self::Pypi),
+            "maven" => Ok(Self::Maven),
             "go" => Ok(Self::Go),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
@@ -188,7 +220,8 @@ pub struct Tag {
 }
 
 /// A deleted version number of a hosted npm, cargo, or Go registry (a filename for
-/// PyPI), which may never be published again, kept by registry and package name so it outlives the
+/// PyPI, a release for Maven; see [`RegistryFormat::tombstones`]), which may
+/// never be published again, kept by registry and package name so it outlives the
 /// package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VersionTombstone {
@@ -250,7 +283,9 @@ pub struct VersionBlob {
 /// The bytes each version of a package takes in storage, by version id: its
 /// own artifact, the blobs it references, and the versions it aggregates (an
 /// image index's manifests, recursively), counting each digest once. A
-/// referrer's subject is not part of it.
+/// referrer's subject is not part of it. A version without a digest of its own
+/// (a Maven version, whose files are its references) is its references; its
+/// `size`, their sum, is not counted again.
 pub fn total_sizes(versions: &[Version], refs: &[VersionBlob]) -> HashMap<String, i64> {
     let by_digest: HashMap<&str, &Version> =
         versions.iter().filter_map(|v| v.digest.as_ref().map(|d| (d.as_str(), v))).collect();
@@ -272,6 +307,7 @@ pub fn total_sizes(versions: &[Version], refs: &[VersionBlob]) -> HashMap<String
                 Some(digest) => {
                     sizes.insert(digest.as_str(), v.size);
                 }
+                None if refs_of.contains_key(v.id.as_str()) => {}
                 None => undigested += v.size,
             }
             for r in refs_of.get(v.id.as_str()).into_iter().flatten() {
@@ -293,6 +329,20 @@ pub fn total_sizes(versions: &[Version], refs: &[VersionBlob]) -> HashMap<String
 pub struct VersionRef {
     pub kind: RefKind,
     pub digest: Digest,
+}
+
+/// A change to the files of a version whose format publishes them one at a
+/// time (Maven): the metadata it is made against, its new metadata and size,
+/// and the references it gains and loses. See `MetaStore::update_version`.
+#[derive(Clone, Debug)]
+pub struct VersionUpdate {
+    /// The version's metadata as the caller read it; the update applies only
+    /// while it is still that.
+    pub expected: Value,
+    pub metadata: Value,
+    pub size: i64,
+    pub add: Vec<VersionRef>,
+    pub remove: Vec<VersionRef>,
 }
 
 /// A request to record a version, creating the package if it is new.
@@ -387,5 +437,33 @@ mod tests {
         assert_eq!(totals["arm64"], 20 + 200 + 1000);
         assert_eq!(totals["index"], 5 + 10 + 100 + 20 + 200 + 1000 + 7);
         assert_eq!(totals["sig"], 3 + 30);
+    }
+
+    #[test]
+    fn undigested_versions_are_their_references() {
+        let mut files = version("files", b"", 300);
+        files.digest = None;
+        let mut empty = version("empty", b"", 9);
+        empty.digest = None;
+        let refs = [blob("files", RefKind::Blob, b"jar", Some(200)), blob("files", RefKind::Blob, b"pom", Some(100))];
+        let totals = total_sizes(&[files, empty], &refs);
+        assert_eq!(totals["files"], 300);
+        assert_eq!(totals["empty"], 9);
+    }
+
+    #[test]
+    fn maven_snapshots_and_tombstones() {
+        assert_eq!(maven_snapshot_base("1.0-20261205.123456-1").as_deref(), Some("1.0-SNAPSHOT"));
+        assert_eq!(maven_snapshot_base("2.1-rc-1-20261205.123456-17").as_deref(), Some("2.1-rc-1-SNAPSHOT"));
+        for release in ["1.0", "1.0-1", "1.0-2026120.123456-1", "1.0-20261205.123456-", "1.0-20261205-123456-1"] {
+            assert_eq!(maven_snapshot_base(release), None, "{release}");
+            assert!(RegistryFormat::Maven.tombstones(release), "{release}");
+        }
+        for snapshot in ["1.0-SNAPSHOT", "1.0-20261205.123456-1"] {
+            assert!(is_maven_snapshot(snapshot));
+            assert!(!RegistryFormat::Maven.tombstones(snapshot), "{snapshot}");
+        }
+        assert!(RegistryFormat::Npm.tombstones("1.0.0-SNAPSHOT"));
+        assert!(!RegistryFormat::Oci.tombstones("sha256:ab"));
     }
 }

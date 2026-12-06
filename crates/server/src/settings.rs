@@ -51,7 +51,12 @@ pub fn limits(args: &ServeArgs) -> (Limits, BodyLimits) {
         api_rate: args.api_rate_limit.0,
         auth_failure_rate: args.auth_failure_rate_limit.0,
     };
-    (limits, BodyLimits { manifest: args.manifest_body_limit.0, npm_document: args.npm_document_body_limit.0 })
+    let body_limits = BodyLimits {
+        manifest: args.manifest_body_limit.0,
+        npm_document: args.npm_document_body_limit.0,
+        maven_file: args.maven_file_limit.0 as u64,
+    };
+    (limits, body_limits)
 }
 
 /// How long presigned download URLs live, when CARRACK_STORAGE_REDIRECTS is

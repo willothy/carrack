@@ -2,7 +2,7 @@ import { GlobeIcon, LockIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import type { RegistryFormat, Visibility } from '@/lib/api'
 
-export const formatNames: Record<RegistryFormat, string> = { oci: 'OCI', npm: 'npm', cargo: 'Cargo', pypi: 'PyPI', go: 'Go' }
+export const formatNames: Record<RegistryFormat, string> = { oci: 'OCI', npm: 'npm', cargo: 'Cargo', pypi: 'PyPI', go: 'Go', maven: 'Maven' }
 
 export function FormatBadge({ format }: { format: RegistryFormat }) {
   return <Badge variant="outline">{formatNames[format]}</Badge>

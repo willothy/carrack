@@ -1,15 +1,15 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, cargo, PyPI, and Go module registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, PyPI, Go module, and Maven registries with fine-grained tokens and a tamper-evident audit log.
 
 Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, PyPI, and Go registries work
-with the real npm, cargo, pip, uv, twine, poetry, and go CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+with the real npm, cargo, pip, uv, twine, poetry, and go CLIs, and Maven registries with mvn, Gradle, and coursier. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, pypi.org, or
-proxy.golang.org (checked against sum.golang.org), and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, pypi.org,
+proxy.golang.org (checked against sum.golang.org), or Maven Central, and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -134,6 +134,24 @@ go get example.com/acme/greet@v1.2.0
 Versions are immutable (retract them in a newer go.mod), and deleted version numbers are never reused.
 [docs/formats/go.md](docs/formats/go.md) covers client setup, the zip rules, CI with trusted publishing, and caches.
 
+### Maven and Gradle
+
+Create a registry with `"format": "maven"` (for example `jvm`); its URL is
+`https://registry.example.com/maven/acme/jvm`. Maven and Gradle authenticate with Basic auth: any username, and a
+Carrack token as the password (trusted publishing's short-lived tokens work the same way).
+
+```xml
+<!-- ~/.m2/settings.xml -->
+<servers><server><id>acme-jvm</id><username>ci</username><password>${env.CARRACK_TOKEN}</password></server></servers>
+<!-- pom.xml: <distributionManagement> and <repositories> name the same id and URL -->
+<repository><id>acme-jvm</id><url>https://registry.example.com/maven/acme/jvm</url></repository>
+```
+
+`mvn deploy`, `gradle publish` (`maven-publish`, Kotlin or Groovy DSL), sbt, and coursier work as with any Maven
+repository. Carrack generates `maven-metadata.xml` and every checksum (MD5, SHA-1, SHA-256, SHA-512), checks the
+checksums clients upload, keeps snapshots as timestamped builds, and refuses to overwrite a release or deploy a
+deleted release again. See [docs/formats/maven.md](docs/formats/maven.md) for client setup.
+
 ### Pull-through caches
 
 A registry with an `upstream` is a read-only cache of another registry: clients read from Carrack, Carrack fetches
@@ -148,6 +166,7 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
 api '{"slug": "pypi-org", "format": "pypi", "upstream": {"url": "https://pypi.org/simple"}}'
+api '{"slug": "central", "format": "maven", "upstream": {"url": "https://repo1.maven.org/maven2"}}'
 api '{"slug": "golang", "format": "go", "upstream": {"url": "https://proxy.golang.org"}}'
 ```
 
@@ -165,6 +184,8 @@ api '{"slug": "golang", "format": "go", "upstream": {"url": "https://proxy.golan
   replace-with = "crates-io-proxy"
   ```
 - pip and uv: `--index-url https://__token__:<token>@registry.example.com/pypi/acme/pypi-org/simple/`.
+- Maven: a `<mirror>` with `<mirrorOf>central</mirrorOf>` and the URL `https://registry.example.com/maven/acme/central`
+  in `settings.xml`; Gradle: `maven { url = uri("https://registry.example.com/maven/acme/central") }`.
 - go: `GOPROXY=https://registry.example.com/go/acme/golang`; go.mod files and zips are checked against
   sum.golang.org (`CARRACK_GO_SUMDB`) before they are cached (see [docs/formats/go.md](docs/formats/go.md)).
 

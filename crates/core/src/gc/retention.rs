@@ -12,7 +12,7 @@ use crate::{
     Carrack, Result,
     audit::{Actor, AuditRecord},
     auth::glob_match,
-    model::{Org, RefKind, Registry, RegistryFormat},
+    model::{Org, RefKind, Registry, RegistryFormat, is_maven_snapshot, maven_snapshot_base},
 };
 
 /// Why a version is deleted.
@@ -25,6 +25,12 @@ pub enum Rule {
     MaxAge,
     /// An untagged OCI manifest older than `untagged_max_age`.
     UntaggedMaxAge,
+    /// A Maven snapshot build not among the newest `snapshot_keep_latest` of
+    /// its snapshot, and `snapshot_max_age` is not set.
+    SnapshotKeepLatest,
+    /// A Maven snapshot build older than `snapshot_max_age` and, when
+    /// `snapshot_keep_latest` is set, not among the newest of its snapshot.
+    SnapshotMaxAge,
     /// Needed only by versions that are deleted: a manifest of a deleted
     /// index, or a referrer of a deleted subject.
     Dependent,
@@ -36,6 +42,8 @@ impl Rule {
             Self::KeepLatest => "keep_latest",
             Self::MaxAge => "max_age",
             Self::UntaggedMaxAge => "untagged_max_age",
+            Self::SnapshotKeepLatest => "snapshot_keep_latest",
+            Self::SnapshotMaxAge => "snapshot_max_age",
             Self::Dependent => "dependent",
         }
     }
@@ -54,8 +62,10 @@ pub struct Planned {
 /// Versions that another version of the package needs (an index's
 /// manifests, a referrer through its subject) are *dependents*; the rest are
 /// *roots*. The rules judge roots only: `keep_latest` ranks roots by age, so
-/// a multi-platform image counts once. Tagged versions and roots no rule
-/// deletes are kept, and keeping spreads along references until nothing
+/// a multi-platform image counts once. In Maven registries releases are
+/// ranked among themselves by `keep_latest` and `max_age`, and each
+/// snapshot's builds among themselves by `snapshot_keep_latest` and
+/// `snapshot_max_age`. Tagged versions and roots no rule deletes are kept, and keeping spreads along references until nothing
 /// changes: a kept index keeps its manifests, a kept referrer its subject,
 /// and a kept subject its referrers. Everything not kept is deleted.
 pub fn plan(
@@ -92,18 +102,30 @@ pub fn plan(
         b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id))
     });
     let mut rules = vec![None; versions.len()];
-    for (rank, &i) in roots.iter().enumerate() {
+    let mut ranks: HashMap<Option<String>, usize> = HashMap::new();
+    for &i in &roots {
         let v = &versions[i];
+        let snapshot = (format == RegistryFormat::Maven && is_maven_snapshot(&v.version.version))
+            .then(|| maven_snapshot_base(&v.version.version).unwrap_or_else(|| v.version.version.clone()));
+        let ((keep_latest, max_age), (by_rank, by_age)) = match snapshot {
+            Some(_) => (
+                (policy.snapshot_keep_latest, policy.snapshot_max_age),
+                (Rule::SnapshotKeepLatest, Rule::SnapshotMaxAge),
+            ),
+            None => ((policy.keep_latest, policy.max_age), (Rule::KeepLatest, Rule::MaxAge)),
+        };
+        let rank = ranks.entry(snapshot).or_default();
         let age = now - v.version.created_at;
-        let latest = policy.keep_latest.map(|n| rank < n as usize);
-        let young = policy.max_age.map(|max| age < max.0);
+        let latest = keep_latest.map(|n| *rank < n as usize);
+        *rank += 1;
+        let young = max_age.map(|max| age < max.0);
         let untagged = format == RegistryFormat::Oci
             && v.tags.is_empty()
             && policy.untagged_max_age.is_some_and(|max| age >= max.0);
         rules[i] = match (latest, young) {
             _ if untagged => Some(Rule::UntaggedMaxAge),
-            (Some(false), None) => Some(Rule::KeepLatest),
-            (None | Some(false), Some(false)) => Some(Rule::MaxAge),
+            (Some(false), None) => Some(by_rank),
+            (None | Some(false), Some(false)) => Some(by_age),
             _ => None,
         };
     }
@@ -366,5 +388,39 @@ mod tests {
     fn untagged_rule_is_oci_only() {
         let versions = [version("1.0.0", 30, &[], vec![])];
         assert!(deleted(r#"{"untagged_max_age": "7d"}"#, RegistryFormat::Npm, &versions).is_empty());
+    }
+
+    #[test]
+    fn maven_snapshots_are_judged_per_snapshot() {
+        let maven = RegistryFormat::Maven;
+        let versions = [
+            version("1.0", 40, &[], vec![]),
+            version("1.1", 30, &[], vec![]),
+            version("1.2-20261101.000000-1", 35, &[], vec![]),
+            version("1.2-20261102.000000-2", 25, &[], vec![]),
+            version("1.2-20261103.000000-3", 5, &["1.2-SNAPSHOT"], vec![]),
+            version("2.0-20261103.000000-1", 20, &[], vec![]),
+            version("2.0-SNAPSHOT", 2, &[], vec![]),
+        ];
+        // Releases count only releases; snapshots are kept without snapshot rules.
+        assert_eq!(deleted(r#"{"keep_latest": 1}"#, maven, &versions), names(&[("1.0", Rule::KeepLatest)]));
+        // Each snapshot keeps its newest builds; the tagged newest is always kept.
+        assert_eq!(
+            deleted(r#"{"snapshot_keep_latest": 1}"#, maven, &versions),
+            names(&[
+                ("1.2-20261101.000000-1", Rule::SnapshotKeepLatest),
+                ("1.2-20261102.000000-2", Rule::SnapshotKeepLatest),
+                ("2.0-20261103.000000-1", Rule::SnapshotKeepLatest),
+            ])
+        );
+        assert_eq!(
+            deleted(r#"{"snapshot_keep_latest": 2, "snapshot_max_age": "30d"}"#, maven, &versions),
+            names(&[("1.2-20261101.000000-1", Rule::SnapshotMaxAge)])
+        );
+        // Outside Maven, a SNAPSHOT-looking version is an ordinary one.
+        assert_eq!(
+            deleted(r#"{"keep_latest": 6}"#, RegistryFormat::Npm, &versions),
+            names(&[("1.0", Rule::KeepLatest)])
+        );
     }
 }

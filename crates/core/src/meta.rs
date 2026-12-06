@@ -19,6 +19,7 @@ use crate::{
     },
     model::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
+        VersionUpdate,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
@@ -95,7 +96,8 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn version(&self, package_id: &str, version: &str) -> Result<Option<Version>>;
     async fn list_versions(&self, package_id: &str) -> Result<Vec<Version>>;
     /// Deletes a version. In a hosted npm, cargo, PyPI, or Go registry, whose version
-    /// numbers may never be reused, it also records a tombstone for the number
+    /// numbers may never be reused (and for Maven releases; see
+    /// `RegistryFormat::tombstones`), it also records a tombstone for the number
     /// in the same transaction, as `delete_package` does for each of its
     /// versions and `delete_version_if_unreferenced` for the version it
     /// deletes; `publish` then refuses the number. OCI registries (versions
@@ -110,6 +112,17 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Replaces a version's format metadata, for changes a format allows after
     /// publishing such as an npm deprecation message. Content stays immutable.
     async fn set_version_metadata(&self, version_id: &str, metadata: &Value, audit: &AuditRecord) -> Result<()>;
+    /// Changes the files of a version whose format publishes them one at a
+    /// time (Maven): replaces its metadata and size, adds `update.add` to its
+    /// references and removes `update.remove`, in one transaction with the
+    /// audit event. It is a compare-and-swap: when the version's metadata is no
+    /// longer `update.expected` it changes nothing and returns false, so a
+    /// writer whose lease lapsed cannot overwrite another's change. New
+    /// references are recorded as `publish` records them: their blobs and
+    /// links are marked referenced, and a reference to a blob garbage
+    /// collection has claimed fails with `Error::Conflict`, changing nothing.
+    /// Fails with `Error::NotFound` when the version does not exist.
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<bool>;
     /// Versions in the package that declare `subject` as their subject.
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>>;
 

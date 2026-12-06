@@ -53,6 +53,8 @@ macro_rules! suite {
             folded_package_names,
             referrers_and_blobs,
             version_metadata_updates,
+            version_files_update_in_place,
+            maven_releases_leave_tombstones,
             yanking_is_audited_once,
             uploads_round_trip,
             audit_chains_are_per_org,

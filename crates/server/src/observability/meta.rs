@@ -16,6 +16,7 @@ use carrack_core::{
     meta::MetaStore,
     model::{
         BlobLink, Org, Package, Publish, Published, Registry, Tag, Upload, Version, VersionBlob, VersionTombstone,
+        VersionUpdate,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::PackageCursor,
@@ -107,6 +108,7 @@ instrumented! {
     set_yanked(version_id: &str, yanked: bool, audit: &AuditRecord) -> ();
     version_tombstones(registry_id: &str, package_name: &str) -> Vec<VersionTombstone>;
     set_version_metadata(version_id: &str, metadata: &Value, audit: &AuditRecord) -> ();
+    update_version(version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> bool;
     referrers(package_id: &str, subject: &Digest) -> Vec<Version>;
     tag(package_id: &str, name: &str) -> Option<Tag>;
     list_tags(package_id: &str, after: Option<&str>, limit: usize) -> Vec<Tag>;

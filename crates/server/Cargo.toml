@@ -24,6 +24,7 @@ carrack-cargo.workspace = true
 carrack-go.workspace = true
 carrack-config.workspace = true
 carrack-core.workspace = true
+carrack-maven.workspace = true
 carrack-meta-postgres.workspace = true
 carrack-meta-turso.workspace = true
 carrack-npm.workspace = true

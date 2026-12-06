@@ -4,7 +4,7 @@ use carrack_core::{
     meta::MetaStore,
     model::{
         BlobLink, Org, Publish, RefKind, Registry, RegistryFormat, Upload, Upstream, VersionRef, VersionTombstone,
-        Visibility, new_id,
+        VersionUpdate, Visibility, new_id,
     },
 };
 use chrono::{TimeDelta, Utc};
@@ -168,6 +168,115 @@ pub async fn version_metadata_updates(meta: &dyn MetaStore) {
     assert_eq!(version.digest, Some(digest));
     let missing = meta.set_version_metadata("nope", &deprecated, &audit(Some(&org.id), "version.deprecate")).await;
     assert!(matches!(missing, Err(Error::NotFound(_))));
+}
+
+/// Maven publishes a version's files one at a time: `update_version` adds and
+/// drops references with the metadata, as one audited change.
+pub async fn version_files_update_in_place(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let maven = registry_of(meta, &org, "jvm", RegistryFormat::Maven, false).await;
+    let blob = |name: &str| {
+        let digest = Digest::sha256(name.as_bytes());
+        (BlobLink { digest: digest.clone(), size: 10, media_type: None }, VersionRef { kind: RefKind::Blob, digest })
+    };
+    let (jar, jar_ref) = blob("jar");
+    let (pom, pom_ref) = blob("pom");
+    let (pom2, pom2_ref) = blob("pom 2");
+    for link in [&jar, &pom, &pom2] {
+        meta.link_blob(&maven.id, "com.acme:lib", link).await.unwrap();
+    }
+    let mut first = publish(&maven, "com.acme:lib", "1.0", &jar.digest, &[]);
+    first.digest = None;
+    first.metadata = json!({ "files": { "lib-1.0.jar": {} } });
+    first.refs = vec![jar_ref.clone()];
+    let version = meta.publish(&first, &audit(Some(&org.id), "version.publish")).await.unwrap().version;
+
+    let update = VersionUpdate {
+        expected: first.metadata.clone(),
+        metadata: json!({ "files": { "lib-1.0.jar": {}, "lib-1.0.pom": {} } }),
+        size: 20,
+        add: vec![pom_ref.clone()],
+        remove: Vec::new(),
+    };
+    assert!(meta.update_version(&version.id, &update, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let stored = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
+    assert_eq!((stored.metadata, stored.size, stored.digest), (update.metadata.clone(), 20, None));
+    let mut refs: Vec<_> =
+        meta.version_blobs(&version.package_id).await.unwrap().into_iter().map(|b| b.digest).collect();
+    refs.sort();
+    let mut want = vec![jar.digest.clone(), pom.digest.clone()];
+    want.sort();
+    assert_eq!(refs, want);
+
+    // A writer whose view is stale (its lease lapsed) changes nothing.
+    let stale = VersionUpdate {
+        metadata: json!({ "files": { "lib-1.0.jar": {}, "lost.jar": {} } }),
+        size: 99,
+        add: vec![pom2_ref.clone()],
+        ..update.clone()
+    };
+    assert!(!meta.update_version(&version.id, &stale, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let unchanged = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
+    assert_eq!((unchanged.metadata, unchanged.size), (update.metadata.clone(), 20), "a stale writer cannot overwrite");
+    assert_eq!(meta.version_blobs(&version.package_id).await.unwrap().len(), 2, "nor add references");
+
+    // Replacing a file swaps its reference.
+    let replace = VersionUpdate {
+        expected: update.metadata.clone(),
+        add: vec![pom2_ref],
+        remove: vec![pom_ref],
+        ..update.clone()
+    };
+    assert!(meta.update_version(&version.id, &replace, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let mut refs: Vec<_> =
+        meta.version_blobs(&version.package_id).await.unwrap().into_iter().map(|b| b.digest).collect();
+    refs.sort();
+    let mut want = vec![jar.digest.clone(), pom2.digest.clone()];
+    want.sort();
+    assert_eq!(refs, want);
+
+    // A claimed blob cannot be added, and the version is left as it was.
+    let (late, late_ref) = blob("late");
+    meta.link_blob(&maven.id, "com.acme:lib", &late).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let cutoff = Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert!(meta.claim_blob(&late.digest, 10, cutoff).await.unwrap());
+    let claimed = VersionUpdate {
+        expected: update.metadata.clone(),
+        metadata: json!({}),
+        size: 99,
+        add: vec![late_ref],
+        remove: Vec::new(),
+    };
+    let refused = meta.update_version(&version.id, &claimed, &audit(Some(&org.id), "file.publish")).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert_eq!(meta.version(&version.package_id, "1.0").await.unwrap().unwrap().size, 20);
+
+    let missing = meta.update_version("nope", &update, &audit(Some(&org.id), "file.publish")).await;
+    assert!(matches!(missing, Err(Error::NotFound(_))));
+    let events = events(meta, Some(&org.id)).await;
+    assert_eq!(actions(&events).into_iter().filter(|a| *a == "file.publish").count(), 2);
+}
+
+/// Maven releases keep their numbers; snapshots and their builds are mutable.
+pub async fn maven_releases_leave_tombstones(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let maven = registry_of(meta, &org, "jvm", RegistryFormat::Maven, false).await;
+    let a = || audit(Some(&org.id), "x");
+    let mut package_id = String::new();
+    for version in ["1.0", "1.1-SNAPSHOT", "1.1-20261205.123456-1"] {
+        let published = meta.publish(&release(&maven, "com.acme:lib", version), &a()).await.unwrap().version;
+        package_id = published.package_id.clone();
+        meta.delete_version(&published.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+    }
+    assert_eq!(numbers(&meta.version_tombstones(&maven.id, "com.acme:lib").await.unwrap()), ["1.0"]);
+    assert!(matches!(meta.publish(&release(&maven, "com.acme:lib", "1.0"), &a()).await, Err(Error::Conflict(_))));
+    for version in ["1.1-SNAPSHOT", "1.1-20261205.123456-1", "2.0"] {
+        assert!(meta.publish(&release(&maven, "com.acme:lib", version), &a()).await.unwrap().created, "{version}");
+    }
+    meta.delete_package(&package_id, &audit(Some(&org.id), "package.delete")).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&maven.id, "com.acme:lib").await.unwrap()), ["1.0", "2.0"]);
 }
 
 pub async fn yanking_is_audited_once(meta: &dyn MetaStore) {
