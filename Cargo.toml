@@ -63,7 +63,7 @@ p384 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 percent-encoding = "2"
 pin-project-lite = "0.2"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-rand = "0.9"
+rand = "0.10"
 rand_core = "0.10"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
