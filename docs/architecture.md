@@ -1252,8 +1252,14 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
   (`luarocks upload --force`) is refused with 409, and deleted revisions are tombstoned like npm and cargo versions.
 - **Rockspecs are not run.** `carrack_luarocks::lua` evaluates the declarative part of Lua rockspecs use
   (assignments, `local`s, tables, strings, numbers, `..`, names and fields) and refuses calls and control flow, so
-  the server never executes uploaded code. A rock must hold its version's rockspec at its root; a rock uploaded
-  first publishes that rockspec.
+  the server never executes uploaded code. Every recursive path counts against one depth limit (200), what an
+  evaluation creates or copies against a budget (100 000 values, 8 MiB of strings, measured before a copy is made),
+  and an evaluation stops after a second; it runs on the blocking pool behind the shared CPU-bound slots
+  (`limits::cpu_bound`). A rock must hold its version's rockspec at its root, byte for byte (its digest is the
+  version's) once the version exists; a rock uploaded first publishes that rockspec.
+- **Lookalike versions.** Versions LuaRocks sorts as equal (`1.0-1`, `1.0.0-1`, `1.0-01`; `vers::same`) are one
+  version in a hosted registry: a rockspec whose version is a lookalike of a published or tombstoned one is refused,
+  so a lookalike cannot revive a deleted version.
 - **Manifests from the audit log.** A manifest lists every package's versions and their architectures; versioned
   manifests (`manifest-5.4`) leave out versions whose `lua` dependency rules that Lua out, using LuaRocks' own
   version and constraint rules (`carrack_luarocks::vers`). Rather than list the registry on each request, a
@@ -1267,6 +1273,9 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
   have passed; a replica starts from it, and a registry with no stored state builds one once from its packages,
   taking the chain's sequence first so nothing changed meanwhile is missed. Each replica keeps the state and the
   manifests rendered from it in memory. Uploads update the manifest before they answer; reads catch up first.
+  A manifest lists only the packages the caller may read (`Principal::can` per package); the shared rendering is
+  served to callers who may read every package (`Principal::can_every_package`). A cache passes its upstream's
+  manifest on only to those callers, and lists its cached rocks to the rest.
 - **Formats.** `manifest*.zip` holds the one manifest file, `.json` the same tables as JSON (LuaJIT builds of
   LuaRocks ask for it first). Manifests carry `Last-Modified` (strictly increasing, since LuaSocket compares it for
   equality) and `ETag`, and answer `If-Modified-Since` and `If-None-Match` with 304.
@@ -1275,15 +1284,16 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
   `upload_rock/<id>`. luarocks.org's integer version id is derived from the version id (31 bits of its SHA-256), so it
   needs no storage; the rock's file name names the version and the id has to match it. `api/tool_version` echoes the
   caller's version. The request log replaces the key with `<key>` (`carrack_luarocks::redact_path`).
-- **Before reading a body.** The key (or the `Authorization` header of a `PUT`) is checked first, then the
+- **Before reading a body.** The key (or the `Authorization` header of a `PUT`) is checked first, and must belong
+  to the registry's org (`Access::resolve`), then the
   package's grant wherever the request names the package: a `PUT`'s path, and an `upload_rock` rock's file name
   (with the version id), checked from the field's headers before its content. Only `upload` reads its rockspec
   first, since the package is named inside it. Multipart fields are an allow-list, each once, read in chunks and
-  refused past their cap (rockspec 1 MiB, signature 64 KiB, rock 64 MiB), and an upload slot is taken before any
-  body is read. Names, versions, and architectures from paths, file names, and queries must match luarocks.org's
+  refused past their cap (rockspec 1 MiB, signature 64 KiB, rock 64 MiB), and an upload slot is taken after the key
+  is checked and before any body is read. Names, versions, and architectures from paths, file names, and queries must match luarocks.org's
   grammar (letters, digits, `.`, `_`, `-`, no `..`) and org and registry segments must be slugs before anything is
-  looked up, stored, or put in an upstream URL. Rocks are read in memory only, with at most 20 000 entries and no
-  name twice (the zip directory's own count must match what the reader indexed); the rockspec entry is read up to
+  looked up, stored, or put in an upstream URL. Rocks are read in memory only, with at most 20 000 entries (the
+  end of central directory record's count, checked before the directory is read) and no name twice (the zip directory's own count must match what the reader indexed); the rockspec entry is read up to
   1 MiB. Cached files stop streaming at the same caps whatever the upstream's `Content-Length` says, and upstream
   manifests at 64 MiB (`upstream::document_within`).
 - **Authentication.** LuaRocks cannot send a header when it downloads, so private registries take the token as the
@@ -1321,7 +1331,7 @@ What a cache keeps falls in two kinds:
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
 | LuaRocks manifest | served | `GET` with `If-None-Match` |
-| LuaRocks rockspec, rock, signature | served forever | the version's rockspec is fetched first and published; the file is fetched, checked to hold that rockspec (luarocks.org publishes no checksums), and added |
+| LuaRocks rockspec, rock, signature | served forever | the version's rockspec is fetched first and published; the file is fetched, checked to hold that rockspec byte for byte, and added. luarocks.org publishes no checksums, so this is trust on first use: use an `https://` upstream |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
 | PyPI project page | served | `GET` (JSON) with `If-None-Match` |
 | PyPI file | served forever | fetched from the URL the page names, verified against its `sha256` and `size`, cached |

@@ -64,8 +64,10 @@ curl -X PUT -H "Authorization: Bearer $CARRACK_TOKEN" --data-binary @my-rock-1.0
   https://registry.example.com/luarocks/acme/rocks/my-rock-1.0-1.linux-x86_64.rock
 ```
 
-A rock uploaded before its rockspec publishes the rockspec packed inside it. Signatures (`<file>.asc`) need the file
-they sign to be uploaded first.
+A rock uploaded before its rockspec publishes the rockspec packed inside it; a rock for a version already published
+must hold that version's rockspec byte for byte, or it is refused with 409. Signatures (`<file>.asc`) need the file
+they sign to be uploaded first. The key must be a token of the registry's org: another org's key is refused before
+anything is read.
 
 ### From CI with trusted publishing
 
@@ -90,6 +92,9 @@ dashboard, or retention leaves the manifests at once, and its revision can never
 tombstones](../architecture.md#version-tombstones)); upload the next revision (`1.0-2`) instead. Rocks of a
 deleted version stay installed wherever they were installed; `luarocks install my-rock 1.0-1` then finds nothing.
 
+Versions that luarocks sorts as equal are one version: with `1.0-1` published or deleted, `1.0.0-1`, `1.0-01`, and
+`1_0-1` are refused too, since luarocks asked for one may install the other.
+
 ## Manifests
 
 The server answers every manifest LuaRocks asks for: `manifest`, `manifest-<lua>` (`manifest-5.1` through
@@ -97,7 +102,8 @@ The server answers every manifest LuaRocks asks for: `manifest`, `manifest-<lua>
 versioned manifest leaves out versions whose `lua` dependency rules that Lua out, as `luarocks-admin make-manifest`
 does, so `luarocks install` on Lua 5.4 never picks a rock that needs `lua ~> 5.1`. Manifests carry `Last-Modified`
 and `ETag` and answer `If-Modified-Since` and `If-None-Match` with 304. LuaRocks itself caches a manifest for a
-minute (`cache_timeout`).
+minute (`cache_timeout`). A manifest lists only the rocks the caller's token may read, so a token limited to some
+packages (`"packages": "team-*"`) sees only those.
 
 Manifests are kept up to date from every change rather than built by listing the registry; see [LuaRocks
 mapping](../architecture.md#luarocks-mapping).
@@ -107,7 +113,9 @@ mapping](../architecture.md#luarocks-mapping).
 Carrack reads rockspecs without running them. A rockspec may assign values (`package = "x"`), use `local`
 variables, `..`, and table fields, as rockspecs do; one that calls a function or uses control flow (`if`, `for`)
 is refused with the line where that starts. Package names and versions are lowercased, as on luarocks.org, and may
-use letters, digits, `.`, `_`, and `-`; a version is `<version>-<revision>`.
+use letters, digits, `.`, `_`, and `-`; a version is `<version>-<revision>`. Reading one is bounded: a rockspec is at
+most 1 MiB, nests at most 200 deep, may build at most 100,000 values and 8 MiB of strings, and is read in at most a
+second, so no rockspec can exhaust the server.
 
 ## Pull-through cache of luarocks.org
 
@@ -119,10 +127,14 @@ curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
 
 List it in `rocks_servers` after your own registries, as above, so dependencies on public rocks resolve through it.
 Manifests are cached for the TTL; the first request for a file of a version fetches the version's rockspec and the
-file and keeps both. luarocks.org publishes no checksums, so Carrack checks that a cached rock holds the version's
-rockspec and keeps what it was first sent; a later `--force` upload to luarocks.org does not change a cached file.
-With luarocks.org down, cached manifests are served stale, and a manifest never cached lists the rocks cached so
-far.
+file and keeps both. With luarocks.org down, cached manifests are served stale, and a manifest never cached lists the
+rocks cached so far. The upstream's manifest lists every rock, so a token that may read only some packages gets the
+manifest of the cached rocks it may read instead.
+
+Cached files are trusted on first use. luarocks.org publishes no checksums, so Carrack can only check that a rock
+holds the cached rockspec of its version (byte for byte) and keep what it was first sent; a later `--force` upload to
+luarocks.org does not change a cached file, but a file tampered with before it was first cached is cached as sent.
+Use an `https://` upstream: over `http://`, anyone on the path can change what is cached, and Carrack keeps it.
 
 ## What LuaRocks cannot do against a private server
 
