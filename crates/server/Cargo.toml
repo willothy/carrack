@@ -24,6 +24,7 @@ carrack-cargo.workspace = true
 carrack-go.workspace = true
 carrack-config.workspace = true
 carrack-core.workspace = true
+carrack-luarocks.workspace = true
 carrack-maven.workspace = true
 carrack-meta-postgres.workspace = true
 carrack-meta-turso.workspace = true
@@ -71,3 +72,4 @@ sha1.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+zip.workspace = true

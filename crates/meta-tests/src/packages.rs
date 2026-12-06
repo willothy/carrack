@@ -436,3 +436,36 @@ pub async fn retention_deletes_leave_tombstones(meta: &dyn MetaStore) {
     assert!(matches!(republished, Err(Error::Conflict(_))), "retention's deletes are permanent too");
     assert!(meta.version(&old.package_id, "1.0.0").await.unwrap().is_none());
 }
+
+pub async fn luarocks_versions_gain_files(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let rocks = registry_of(meta, &org, "rocks", RegistryFormat::LuaRocks, false).await;
+    let spec = Digest::sha256(b"rockspec");
+    let mut first = publish(&rocks, "lpeg", "1.0-1", &spec, &[]);
+    first.refs.clear();
+    first.metadata = json!({ "files": { "rockspec": 1 } });
+    let published = meta.publish(&first, &audit(Some(&org.id), "version.publish")).await.unwrap();
+    let rock = BlobLink { digest: Digest::sha256(b"src.rock"), size: 7, media_type: Some("application/zip".into()) };
+    meta.link_blob(&rocks.id, "lpeg", &rock).await.unwrap();
+    let update = VersionUpdate {
+        expected: first.metadata.clone(),
+        metadata: json!({ "files": { "rockspec": 1, "src": 2 } }),
+        size: published.version.size,
+        add: vec![VersionRef { kind: RefKind::Blob, digest: rock.digest.clone() }],
+        remove: Vec::new(),
+    };
+    assert!(
+        meta.update_version(&published.version.id, &update, &audit(Some(&org.id), "version.publish")).await.unwrap()
+    );
+    // The version keeps its rockspec digest, and the rock is referenced: garbage collection keeps it.
+    let version = meta.version(&published.package.id, "1.0-1").await.unwrap().unwrap();
+    assert_eq!((version.metadata, version.digest), (update.metadata.clone(), Some(spec.clone())));
+    let blobs = meta.version_blobs(&published.package.id).await.unwrap();
+    assert_eq!(blobs.iter().map(|b| (&b.digest, b.size)).collect::<Vec<_>>(), [(&rock.digest, Some(7))]);
+    assert!(!meta.claim_blob(&rock.digest, 7, Utc::now() + TimeDelta::days(365)).await.unwrap());
+
+    // Hosted LuaRocks registries keep tombstones, like npm and cargo.
+    meta.delete_version(&published.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&rocks.id, "lpeg").await.unwrap()), ["1.0-1"]);
+    assert!(matches!(meta.publish(&first, &audit(Some(&org.id), "version.publish")).await, Err(Error::Conflict(_))));
+}

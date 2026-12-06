@@ -46,6 +46,8 @@ pub enum RegistryFormat {
     Pypi,
     Maven,
     Go,
+    #[serde(rename = "luarocks")]
+    LuaRocks,
 }
 
 impl RegistryFormat {
@@ -57,16 +59,17 @@ impl RegistryFormat {
             Self::Pypi => "pypi",
             Self::Maven => "maven",
             Self::Go => "go",
+            Self::LuaRocks => "luarocks",
         }
     }
 
     /// Whether deleting `version` from a hosted registry of this format
-    /// keeps its number from being published again: every npm and cargo
-    /// version (and PyPI filename), and Maven releases (snapshots are mutable
-    /// by design).
+    /// keeps its number from being published again: every npm, cargo, Go,
+    /// and LuaRocks version (and PyPI filename), and Maven releases (snapshots
+    /// are mutable by design).
     pub fn tombstones(self, version: &str) -> bool {
         match self {
-            Self::Npm | Self::Cargo | Self::Pypi | Self::Go => true,
+            Self::Npm | Self::Cargo | Self::Pypi | Self::Go | Self::LuaRocks => true,
             Self::Maven => !is_maven_snapshot(version),
             Self::Oci => false,
         }
@@ -101,6 +104,7 @@ impl FromStr for RegistryFormat {
             "pypi" => Ok(Self::Pypi),
             "maven" => Ok(Self::Maven),
             "go" => Ok(Self::Go),
+            "luarocks" => Ok(Self::LuaRocks),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }

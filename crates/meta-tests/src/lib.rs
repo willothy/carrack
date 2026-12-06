@@ -55,6 +55,7 @@ macro_rules! suite {
             version_metadata_updates,
             version_files_update_in_place,
             maven_releases_leave_tombstones,
+            luarocks_versions_gain_files,
             yanking_is_audited_once,
             uploads_round_trip,
             audit_chains_are_per_org,

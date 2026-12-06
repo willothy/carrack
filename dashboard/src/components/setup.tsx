@@ -11,6 +11,8 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
   const url = new URL(registryUrl)
   const path = `${org.slug}/${registry.slug}`
   const cargoName = `${org.slug}-${registry.slug}`
+  const rocks = `${url.origin}/luarocks/${path}`
+  const rocksWithToken = registry.visibility === 'public' ? rocks : `${url.protocol}//token:\${CARRACK_TOKEN}@${url.host}/luarocks/${path}`
   const mavenUrl = `${url.origin}/maven/${path}`
   const steps: { title: string; text?: string; label?: string; code: string }[] = {
     oci: [
@@ -105,6 +107,20 @@ export function SetupInstructions({ registry }: { registry: Registry }) {
         code: `CARRACK_TOKEN=<token with write> carrack go publish \\\n  --registry ${url.origin}/go/${path} --version v1.0.0 .`,
       },
       { title: 'Depend on a module', code: `go get example.com/${org.slug}/my-module@latest` },
+    ],
+    luarocks: [
+      {
+        title: 'Add the rocks server',
+        text: 'LuaRocks sends no token header, so a private registry takes the token in the URL. luarocks prints that URL, so use a read-only token.',
+        label: '~/.luarocks/config-5.4.lua',
+        code: `rocks_servers = {\n   "${rocksWithToken}",\n   "https://luarocks.org",\n}`,
+      },
+      {
+        title: 'Upload',
+        text: 'A Carrack token with write on this registry is the API key. luarocks packs and sends the source rock too.',
+        code: `luarocks upload --server=${rocks} --api-key=\${CARRACK_TOKEN} my-rock-1.0-1.rockspec`,
+      },
+      { title: 'Install', code: `luarocks install my-rock` },
     ],
   }[registry.format]
 

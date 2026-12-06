@@ -79,7 +79,7 @@ function PackagePage() {
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
         {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
-        {registry.data.format !== 'cargo' && registry.data.format !== 'pypi' && registry.data.format !== 'go' && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
+        {(registry.data.format === 'oci' || registry.data.format === 'npm' || registry.data.format === 'maven') && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
     </>
@@ -92,7 +92,7 @@ function releaseOf(version: Version): string | undefined {
   return typeof release === 'string' && release ? release : undefined
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, Go's @latest, or Maven's newest release (else its newest snapshot). */
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, Go's @latest, Maven's newest release (else its newest snapshot), or LuaRocks' newest version. */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
   if (registry.format === 'go') return latestVersion(versions)
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
@@ -100,6 +100,7 @@ function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): s
     const file = versions.find((v) => !v.yanked && releaseOf(v)) ?? versions[0]
     return file && releaseOf(file)
   }
+  if (registry.format === 'luarocks') return versions[0]?.version
   if (registry.format === 'maven') return versions.find((v) => !isSnapshot(v.version))?.version ?? tags[0]?.name
   if (registry.format === 'npm') return tags.find((t) => t.name === 'latest')?.version
   return tags.find((t) => t.name === 'latest')?.name ?? tags[0]?.name
@@ -121,12 +122,13 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
     go: `go get ${name}@${current ?? 'latest'}`,
     pypi: `pip install --index-url "${new URL(registryUrl).protocol}//__token__:\${CARRACK_TOKEN}@${host}/pypi/${org.slug}/${registry.slug}/simple/" ${name}${current ? `==${current}` : ''}`,
+    luarocks: `luarocks install --server=${registry.visibility === 'public' ? new URL(registryUrl).origin : `${new URL(registryUrl).protocol}//token:\${CARRACK_TOKEN}@${host}`}/luarocks/${org.slug}/${registry.slug} ${name}${current ? ` ${current}` : ''}`,
     maven: `<dependency>\n  <groupId>${group}</groupId>\n  <artifactId>${artifact}</artifactId>\n  <version>${current ?? ''}</version>\n</dependency>\n\n// Gradle\nimplementation("${name}:${current ?? '+'}")`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
     { label: registry.format === 'oci' ? 'Manifests' : pypi ? 'Releases' : 'Versions', value: pypi ? new Set(versions.map(releaseOf)).size : versions.length },
-    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' || registry.format === 'go' },
+    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' || registry.format === 'go' || registry.format === 'luarocks' },
     {
       label: registry.format === 'oci' ? 'Image size' : pypi ? 'Release size' : 'Size',
       value: pypi ? (releaseFiles.length ? formatBytes(releaseSize) : '—') : currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—',
@@ -144,7 +146,7 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
         ))}
       </Card>
       <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">{{ oci: 'Pull', npm: 'Install', cargo: 'Add to Cargo.toml', pypi: 'Install', go: 'Install', maven: 'Add to pom.xml or build.gradle.kts' }[registry.format]}</span>
+        <span className="text-xs font-medium text-muted-foreground">{{ oci: 'Pull', npm: 'Install', cargo: 'Add to Cargo.toml', pypi: 'Install', go: 'Install', maven: 'Add to pom.xml or build.gradle.kts', luarocks: 'Install' }[registry.format]}</span>
         <CodeBlock code={install} />
       </div>
     </div>
@@ -222,7 +224,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
   const pypi = registry.format === 'pypi'
-  const expandable = oci || registry.format === 'maven'
+  const expandable = oci || registry.format === 'maven' || registry.format === 'luarocks'
   const go = registry.format === 'go'
   const retracted = go ? retractions(versions) : new Map<string, string>()
   return (
@@ -237,7 +239,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
               </TableHead>
             )}
             <TableHead>{oci ? 'Digest' : pypi ? 'File' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : { npm: 'Tarball digest', cargo: 'Checksum', pypi: 'Release', go: 'go.sum hash', maven: 'Files' }[registry.format as 'npm' | 'cargo' | 'pypi' | 'go' | 'maven']}</TableHead>
+            <TableHead>{oci ? 'Media type' : { npm: 'Tarball digest', cargo: 'Checksum', pypi: 'Release', go: 'go.sum hash', maven: 'Files', luarocks: 'Rockspec digest' }[registry.format as 'npm' | 'cargo' | 'pypi' | 'go' | 'maven' | 'luarocks']}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -312,7 +314,7 @@ function VersionRow({ registry, version, columns, children }: { registry: Regist
   const [open, setOpen] = useState(false)
   const id = useId()
   const name = Route.useParams()._splat ?? ''
-  if (registry.format !== 'oci' && registry.format !== 'maven') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
+  if (registry.format !== 'oci' && registry.format !== 'maven' && registry.format !== 'luarocks') return <TableRow className={version.yanked ? 'text-muted-foreground' : undefined}>{children}</TableRow>
   const label = registry.format === 'oci' ? `Contents of ${shortDigest(version.version)}` : `Files of ${version.version}`
   return (
     <Fragment>
@@ -327,11 +329,43 @@ function VersionRow({ registry, version, columns, children }: { registry: Regist
       {open && (
         <TableRow id={id} className="bg-muted/40 hover:bg-muted/40">
           <TableCell colSpan={columns} className="px-4 py-3 whitespace-normal">
-            {registry.format === 'oci' ? <ManifestContents registry={registry.slug} name={name} digest={version.version} /> : <MavenFiles version={version} />}
+            {registry.format === 'oci' ? <ManifestContents registry={registry.slug} name={name} digest={version.version} /> : registry.format === 'maven' ? <MavenFiles version={version} /> : <RockFiles version={version} />}
           </TableCell>
         </TableRow>
       )}
     </Fragment>
+  )
+}
+
+/** The rockspec, rocks, and signatures of a LuaRocks version, from its metadata. */
+function RockFiles({ version }: { version: Version }) {
+  const files = Object.entries((version.metadata?.files ?? {}) as Record<string, { digest: string; size: number }>)
+  const order = (key: string) => (key === 'rockspec' ? 0 : key.endsWith('.asc') ? 2 : 1)
+  files.sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
+  const summary = typeof version.metadata?.summary === 'string' ? version.metadata.summary : null
+  const dependencies = Array.isArray(version.metadata?.dependencies) ? (version.metadata.dependencies as string[]) : []
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      {summary && <p className="text-muted-foreground">{summary}</p>}
+      <dl className="grid grid-cols-[max-content_minmax(0,1fr)_max-content] items-center gap-x-6 gap-y-1.5">
+        {files.map(([key, file]) => (
+          <Fragment key={key}>
+            <dt>
+              <Mono className="text-xs">{key === 'rockspec' ? 'rockspec' : key.endsWith('.asc') ? `${key.slice(0, -4)} signature` : `${key} rock`}</Mono>
+            </dt>
+            <dd className="text-muted-foreground">
+              <Digest digest={file.digest} />
+            </dd>
+            <dd className="text-right text-muted-foreground tabular-nums">{formatBytes(file.size)}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      {dependencies.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Depends on <Mono className="text-xs">{dependencies.join(', ')}</Mono>
+        </p>
+      )}
+    </div>
   )
 }
 

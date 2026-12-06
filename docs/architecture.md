@@ -37,6 +37,7 @@ flowchart LR
 | `carrack-pypi` | The Python package index: the Simple Repository API and the legacy upload API |
 | `carrack-go` | The Go module proxy protocol, module zip checks, and checksum database verification |
 | `carrack-maven` | The Maven 2 repository layout, for mvn, Gradle, sbt, and coursier |
+| `carrack-luarocks` | A LuaRocks rocks server and luarocks.org's upload API |
 | `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
 | `carrack-oidc` | OIDC discovery, key caching through rotation, token verification, and the code flow with PKCE |
@@ -49,7 +50,7 @@ Formats are crates implementing `Format`, registered in `carrack_server::app`. D
 
 ## Package model
 
-- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `pypi`, `go`, `maven`) and a visibility
+- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `pypi`, `go`, `maven`, `luarocks`) and a visibility
   (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
   pull-through cache (below): hosted registries take publishes, caches take none.
 - A **package** is a named thing in a registry: an OCI repository, an npm package, a crate, a Python project.
@@ -101,6 +102,7 @@ sequenceDiagram
 | cargo `.crate` download | yes (307) |
 | PyPI file (wheel or sdist) | yes (307); its `.metadata` file is served by Carrack |
 | Maven file (jar, POM, `.module`, `.asc`, ...) | yes (307); checksums and `maven-metadata.xml` are served by Carrack |
+| LuaRocks rockspec, rock, or signature | yes (302: LuaRocks' own HTTP client follows only 301 and 302) |
 | Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
 | Packuments, index files, the management API | no |
 
@@ -1097,10 +1099,10 @@ the manifest's `integrity` and `shasum` before anything is recorded.
 
 ## Version tombstones
 
-npm, cargo, and Go never let a version number be published twice, nor PyPI a filename, nor Maven Central a release:
-a lockfile or go.sum pinning `1.2.3` (or a file's hash) must always get the same content. So in a hosted `npm`,
-`cargo`, `pypi`, or `go` registry, and for Maven releases (snapshots are mutable; `RegistryFormat::tombstones`),
-every version delete records a **tombstone** for the number (for PyPI, the filename),
+npm, cargo, Go, and LuaRocks never let a version number be published twice, nor PyPI a filename, nor Maven Central a
+release: a lockfile or go.sum pinning `1.2.3` (or a file's hash) must always get the same content. So in a hosted
+`npm`, `cargo`, `pypi`, `go`, or `luarocks` registry, and for Maven releases (snapshots are mutable;
+`RegistryFormat::tombstones`), every version delete records a **tombstone** for the number (for PyPI, the filename),
 in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
 retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
 caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
@@ -1233,12 +1235,77 @@ notice for the dashboard. [docs/formats/go.md](formats/go.md) has client setup.
   The first tree is trusted on its signature. go.mod files and zips that disagree are refused before anyone gets them
   whole. Caches also pass the database through at `sumdb/<name>/`, so go clients can verify through Carrack.
 
+## LuaRocks mapping
+
+A `luarocks` registry `<org>/<registry>` is a rocks server at `/luarocks/<org>/<registry>/`: manifests, rockspecs,
+rocks, and `.asc` signatures at luarocks.org's file names, luarocks.org's upload API under `api/`, and an
+authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](formats/luarocks.md).
+
+- **Model.** A rock is a package (its name lowercased, as on luarocks.org) and each rockspec revision (`1.0-1`) a
+  version. The version's digest is the rockspec; each rock (`src`, `all`, `linux-x86_64`, ...) and signature uploaded
+  for it later is a `blob` ref and an entry in the metadata's `files` (architecture to digest and size), next to what
+  the rockspec says (dependencies, summary, license). A file is added with `MetaStore::update_version`, a
+  compare-and-swap on the metadata the upload read: when another upload to the same version changed it first, the
+  upload reads the version again and retries, so concurrent uploads never lose each other's files. Every file is one
+  `version.publish` event (`data.file`, `data.arch`).
+- **Immutable.** Uploading the same file again changes nothing; different content under a published revision
+  (`luarocks upload --force`) is refused with 409, and deleted revisions are tombstoned like npm and cargo versions.
+- **Rockspecs are not run.** `carrack_luarocks::lua` evaluates the declarative part of Lua rockspecs use
+  (assignments, `local`s, tables, strings, numbers, `..`, names and fields) and refuses calls and control flow, so
+  the server never executes uploaded code. Every recursive path counts against one depth limit (200), what an
+  evaluation creates or copies against a budget (100 000 values, 8 MiB of strings, measured before a copy is made),
+  and an evaluation stops after a second; it runs on the blocking pool behind the shared CPU-bound slots
+  (`limits::cpu_bound`). A rock must hold its version's rockspec at its root, byte for byte (its digest is the
+  version's) once the version exists; a rock uploaded first publishes that rockspec.
+- **Lookalike versions.** Versions LuaRocks sorts as equal (`1.0-1`, `1.0.0-1`, `1.0-01`; `vers::same`) are one
+  version in a hosted registry: a rockspec whose version is a lookalike of a published or tombstoned one is refused,
+  so a lookalike cannot revive a deleted version.
+- **Manifests from the audit log.** A manifest lists every package's versions and their architectures; versioned
+  manifests (`manifest-5.4`) leave out versions whose `lua` dependency rules that Lua out, using LuaRocks' own
+  version and constraint rules (`carrack_luarocks::vers`). Rather than list the registry on each request, a
+  manifest is a state at an org audit sequence number. Every change to a package (uploads, API and retention
+  deletes, package deletes, cached versions) records an event targeting `<org>/<registry>/<package>...` in its
+  transaction, and appends to one chain are serialized (Turso's single writer; the chain row lock on Postgres), so
+  events become visible in sequence order. Bringing a manifest up to date reads the chain's events after its
+  sequence (`audit_events_by_chain`, so the cost follows the org's activity since, not the registry's size) and
+  re-reads only the packages they name. The state is stored as a blob named by the registry's `luarocks/manifest`
+  upstream entry (so GC keeps it and deleting the registry deletes it) whenever it changes, or once 1000 events
+  have passed; a replica starts from it, and a registry with no stored state builds one once from its packages,
+  taking the chain's sequence first so nothing changed meanwhile is missed. Each replica keeps the state and the
+  manifests rendered from it in memory. Uploads update the manifest before they answer; reads catch up first.
+  A manifest lists only the packages the caller may read (`Principal::can` per package); the shared rendering is
+  served to callers who may read every package (`Principal::can_every_package`). A cache passes its upstream's
+  manifest on only to those callers, and lists its cached rocks to the rest.
+- **Formats.** `manifest*.zip` holds the one manifest file, `.json` the same tables as JSON (LuaJIT builds of
+  LuaRocks ask for it first). Manifests carry `Last-Modified` (strictly increasing, since LuaSocket compares it for
+  equality) and `ETag`, and answer `If-Modified-Since` and `If-None-Match` with 304.
+- **Upload API.** `api/1/<key>/<method>` takes any Carrack token as the key (or `bearer` and an `Authorization`
+  header, as luarocks.org also accepts): `status`, `check_rockspec` (needs `write` on the package), `upload`, and
+  `upload_rock/<id>`. luarocks.org's integer version id is derived from the version id (31 bits of its SHA-256), so it
+  needs no storage; the rock's file name names the version and the id has to match it. `api/tool_version` echoes the
+  caller's version. The request log replaces the key with `<key>` (`carrack_luarocks::redact_path`).
+- **Before reading a body.** The key (or the `Authorization` header of a `PUT`) is checked first, and must belong
+  to the registry's org (`Access::resolve`), then the
+  package's grant wherever the request names the package: a `PUT`'s path, and an `upload_rock` rock's file name
+  (with the version id), checked from the field's headers before its content. Only `upload` reads its rockspec
+  first, since the package is named inside it. Multipart fields are an allow-list, each once, read in chunks and
+  refused past their cap (rockspec 1 MiB, signature 64 KiB, rock 64 MiB), and an upload slot is taken after the key
+  is checked and before any body is read. Names, versions, and architectures from paths, file names, and queries must match luarocks.org's
+  grammar (letters, digits, `.`, `_`, `-`, no `..`) and org and registry segments must be slugs before anything is
+  looked up, stored, or put in an upstream URL. Rocks are read in memory only, with at most 20 000 entries (the
+  end of central directory record's count, checked before the directory is read) and no name twice (the zip directory's own count must match what the reader indexed); the rockspec entry is read up to
+  1 MiB. Cached files stop streaming at the same caps whatever the upstream's `Content-Length` says, and upstream
+  manifests at 64 MiB (`upstream::document_within`).
+- **Authentication.** LuaRocks cannot send a header when it downloads, so private registries take the token as the
+  password of the server URL (Basic, sent by LuaSocket, curl, and wget), and 401s carry `WWW-Authenticate: Basic`.
+  Downloads need `read`, uploads `write`.
+
 ## Pull-through caches
 
 A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
 keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), a cargo
 sparse index (crates.io), a PEP 691 Python index (`https://pypi.org/simple`), a Go module proxy
-(proxy.golang.org), or a Maven repository (Maven Central). Access control is the same as any registry's; protocol writes (push, publish, yank,
+(proxy.golang.org), a Maven repository (Maven Central), or a rocks server (luarocks.org). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
 the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
@@ -1263,6 +1330,8 @@ What a cache keeps falls in two kinds:
 | npm packument | served | `GET` with `If-None-Match`; a 304 only refreshes the entry |
 | npm tarball | served forever | fetched, verified against the packument's `integrity` and `shasum`, cached |
 | cargo index file | served | `GET` with `If-None-Match` |
+| LuaRocks manifest | served | `GET` with `If-None-Match` |
+| LuaRocks rockspec, rock, signature | served forever | the version's rockspec is fetched first and published; the file is fetched, checked to hold that rockspec byte for byte, and added. luarocks.org publishes no checksums, so this is trust on first use: use an `https://` upstream |
 | `.crate` | served forever | fetched from the upstream `config.json`'s `dl`, verified against the index line's `cksum`, cached |
 | PyPI project page | served | `GET` (JSON) with `If-None-Match` |
 | PyPI file | served forever | fetched from the URL the page names, verified against its `sha256` and `size`, cached |
@@ -1288,7 +1357,7 @@ The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Ev
   sharing a database may each fetch an object once, and publishing the same version twice is idempotent.
 - **Upstream down.** A network error, 5xx, 429, or refused credentials is an upstream failure. Cached tags,
   packuments, and index files are then served past their TTL with `x-carrack-cache: stale` (and a warning in the
-  log); with no document cached, npm and cargo fall back to a document built from the versions cached so far.
+  log); with no document cached, npm, cargo, and LuaRocks fall back to a document built from the versions cached so far.
   Anything else fails with 502. An upstream 404 is a 404.
 - **Docker Hub.** `docker.io`, `index.docker.io`, and `registry-1.docker.io` all mean the registry host, and
   single-component names get the `library/` prefix, so `acme/hub/alpine` and `acme/hub/library/alpine` are the
