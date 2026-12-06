@@ -29,7 +29,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     extract::{Request, State},
-    http::{Method, StatusCode},
+    http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -53,6 +53,9 @@ pub struct GoConfig {
     pub sumdb: Option<SumDb>,
     /// Module path prefixes the database does not know (GONOSUMDB syntax).
     pub nosumdb: Vec<String>,
+    /// Module path prefixes caches never ask their upstream for (GOPRIVATE
+    /// syntax), so a public module cannot stand in for a private one.
+    pub private: Vec<String>,
 }
 
 pub struct Go {
@@ -136,16 +139,6 @@ async fn dispatch(State((carrack, config)): State<(Arc<Carrack>, Arc<GoConfig>)>
     let template = route.as_ref().ok().map(Route::template);
     let result = async {
         let route = route?;
-        // Hosted registries answer without looking anything up, so a go
-        // client without credentials for them still finds the database.
-        if let Route::SumDb { name, rest } = &route
-            && rest == "supported"
-            && carrack.resolve(org, registry).await.map_or(true, |(_, r)| r.upstream.is_none())
-        {
-            return Err(GoError::not_found(format!(
-                "not found: this registry does not proxy checksum database {name}"
-            )));
-        }
         let access = access::Access::new(&carrack, &config, &parts, org, registry).await?;
         match (&parts.method, route) {
             (&Method::GET | &Method::HEAD, Route::SumDb { name, rest }) => checksum::proxy(&access, &name, &rest).await,
@@ -162,6 +155,8 @@ async fn dispatch(State((carrack, config)): State<(Arc<Carrack>, Arc<GoConfig>)>
     }
     .await;
     let mut response = result.unwrap_or_else(IntoResponse::into_response);
+    // Bodies come from publishers and upstreams; no browser should guess they are HTML.
+    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     if let Some(template) = template {
         response.extensions_mut().insert(MatchedRoute(template));
     }

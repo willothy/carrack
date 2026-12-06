@@ -93,11 +93,25 @@ async fn document(access: &Access, module: &str, rest: &str, latest: bool) -> Re
     }
 }
 
+/// Modules in `CARRACK_GO_PRIVATE` are never asked of the upstream: a public
+/// module at a private path must not be able to stand in for the real one.
+fn refuse_private(access: &Access, module: &str) -> Result<()> {
+    match checksum::matches_prefix(&access.config.private, module) {
+        true => Err(GoError::not_found(format!(
+            "not found: {module} is private (CARRACK_GO_PRIVATE), so {}/{} does not ask its upstream",
+            access.org, access.registry.slug
+        ))),
+        false => Ok(()),
+    }
+}
+
 pub async fn list(access: &Access, module: &str) -> Result<Response> {
+    refuse_private(access, module)?;
     document(access, module, "@v/list", false).await
 }
 
 pub async fn latest(access: &Access, module: &str) -> Result<Response> {
+    refuse_private(access, module)?;
     document(access, module, "@latest", true).await
 }
 
@@ -168,6 +182,7 @@ async fn small_file(access: &Access, module: &str, number: &str, file: File) -> 
 
 /// A file of a version this cache has not stored as a version yet.
 pub async fn get(access: &Access, module: &str, number: &str, file: File) -> Result<Response> {
+    refuse_private(access, module)?;
     match file {
         File::Info => {
             let (body, status) = small_file(access, module, number, file).await?;

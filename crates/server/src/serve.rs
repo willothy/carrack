@@ -167,6 +167,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
             }),
         },
         nosumdb: args.go_nosumdb.clone(),
+        private: args.go_private.clone(),
     };
     let settings = Settings {
         dashboard_origins: args.dashboard_origins,

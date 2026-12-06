@@ -197,6 +197,7 @@ rotate each kind.
 | `sumdb` | `CARRACK_GO_SUMDB` | `sum.golang.org+033de0ae+Ac4zctda0e5eza+HJyk9SxEdh+s3Ux18htTTAD8OuAn8` | The checksum database Go pull-through caches check go.mod files and module zips against before caching them, as a GOSUMDB verifier key (`name+hash+key`), and that they pass through to go clients at `sumdb/<name>/`. `off` checks nothing. |
 | `sumdb_url` | `CARRACK_GO_SUMDB_URL` | `https://sum.golang.org` | Where that checksum database is served. |
 | `nosumdb` | `CARRACK_GO_NOSUMDB` |  | Comma-separated module path prefixes (globs, as in GONOSUMDB) that the checksum database does not know, such as a private upstream's modules: caches fetch them unchecked. Default: none. |
+| `private` | `CARRACK_GO_PRIVATE` |  | Comma-separated module path prefixes (globs, as in GOPRIVATE) that Go caches never ask their upstream for, answering 404 instead: your private modules, so a module someone publishes at the same path on the public proxy cannot stand in for one. Default: none. |
 
 ### `[webhooks]`
 

@@ -54,17 +54,31 @@ pub async fn get(access: &Access, module: &str, version: &str, file: File) -> Re
     Ok(response)
 }
 
-/// 410 for a deleted version, whose number can never return, and 404
-/// otherwise. Both send the go command on to the next proxy.
+/// A version this registry does not have. For a module it has (or had), 403:
+/// 404 and 410 would send the go command on to the next GOPROXY entry, where
+/// anyone who registered the same path publicly could answer with their own
+/// code. Only modules this registry has never seen get 404.
 async fn missing(access: &Access, module: &str, version: &str) -> Result<GoError> {
     let tombstones = access.carrack.meta.version_tombstones(&access.registry.id, module).await?;
-    Ok(match tombstones.iter().find(|t| t.version == version) {
-        Some(deleted) => GoError::new(
-            StatusCode::GONE,
-            format!("gone: {module}@{version} was deleted on {}", deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")),
-        ),
-        None => GoError::not_found(format!("not found: {module}@{version}")),
-    })
+    let place = format!("{}/{}", access.org, access.registry.slug);
+    if let Some(deleted) = tombstones.iter().find(|t| t.version == version) {
+        return Ok(GoError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "gone: {module}@{version} was deleted from {place} on {}; {place} owns {module}, so no other proxy is asked",
+                deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")
+            ),
+        ));
+    }
+    if !tombstones.is_empty() || access.package(module).await?.is_some() {
+        return Ok(GoError::new(
+            StatusCode::FORBIDDEN,
+            format!(
+                "not found: {module}@{version} is not in {place}; {place} owns {module}, so no other proxy is asked"
+            ),
+        ));
+    }
+    Ok(GoError::not_found(format!("not found: {module}@{version}")))
 }
 
 pub async fn go_mod(access: &Access, digest: &Digest) -> Result<Response> {

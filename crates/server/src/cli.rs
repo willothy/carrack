@@ -338,6 +338,12 @@ pub struct ServeArgs {
     /// caches fetch them unchecked. Default: none.
     #[arg(help_heading = "Go modules", long, env = "CARRACK_GO_NOSUMDB", value_delimiter = ',')]
     pub go_nosumdb: Vec<String>,
+    /// Comma-separated module path prefixes (globs, as in GOPRIVATE) that Go
+    /// caches never ask their upstream for, answering 404 instead: your private
+    /// modules, so a module someone publishes at the same path on the public
+    /// proxy cannot stand in for one. Default: none.
+    #[arg(help_heading = "Go modules", long, env = "CARRACK_GO_PRIVATE", value_delimiter = ',')]
+    pub go_private: Vec<String>,
 
     /// How long a webhook delivery is retried after it is enqueued (or
     /// redelivered) before it is given up as failed.
