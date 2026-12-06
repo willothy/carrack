@@ -34,7 +34,7 @@ test('creates a LuaRocks registry, shows its client setup, and lists a rock with
   await expect(page.getByText('LuaRocks', { exact: true }).first()).toBeVisible()
   await expect(page.getByText(`luarocks install --server=`)).toContainText(`/luarocks/acme/${slug} demo-rock 1.0-1`)
   await expect(page.getByRole('columnheader', { name: 'Rockspec digest' })).toBeVisible()
-  await page.getByRole('button', { name: 'Contents of 1.0-1' }).click()
+  await page.getByRole('button', { name: 'Files of 1.0-1' }).click()
   await expect(page.getByText('A rock for the dashboard test')).toBeVisible()
   await expect(page.getByText('rockspec signature')).toBeVisible()
   await expect(page.getByText('lua >= 5.1, inspect >= 3.1')).toBeVisible()

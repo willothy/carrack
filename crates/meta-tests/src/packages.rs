@@ -4,7 +4,7 @@ use carrack_core::{
     meta::MetaStore,
     model::{
         BlobLink, Org, Publish, RefKind, Registry, RegistryFormat, Upload, Upstream, VersionRef, VersionTombstone,
-        Visibility, new_id,
+        VersionUpdate, Visibility, new_id,
     },
 };
 use chrono::{TimeDelta, Utc};
@@ -170,6 +170,115 @@ pub async fn version_metadata_updates(meta: &dyn MetaStore) {
     assert!(matches!(missing, Err(Error::NotFound(_))));
 }
 
+/// Maven publishes a version's files one at a time: `update_version` adds and
+/// drops references with the metadata, as one audited change.
+pub async fn version_files_update_in_place(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let maven = registry_of(meta, &org, "jvm", RegistryFormat::Maven, false).await;
+    let blob = |name: &str| {
+        let digest = Digest::sha256(name.as_bytes());
+        (BlobLink { digest: digest.clone(), size: 10, media_type: None }, VersionRef { kind: RefKind::Blob, digest })
+    };
+    let (jar, jar_ref) = blob("jar");
+    let (pom, pom_ref) = blob("pom");
+    let (pom2, pom2_ref) = blob("pom 2");
+    for link in [&jar, &pom, &pom2] {
+        meta.link_blob(&maven.id, "com.acme:lib", link).await.unwrap();
+    }
+    let mut first = publish(&maven, "com.acme:lib", "1.0", &jar.digest, &[]);
+    first.digest = None;
+    first.metadata = json!({ "files": { "lib-1.0.jar": {} } });
+    first.refs = vec![jar_ref.clone()];
+    let version = meta.publish(&first, &audit(Some(&org.id), "version.publish")).await.unwrap().version;
+
+    let update = VersionUpdate {
+        expected: first.metadata.clone(),
+        metadata: json!({ "files": { "lib-1.0.jar": {}, "lib-1.0.pom": {} } }),
+        size: 20,
+        add: vec![pom_ref.clone()],
+        remove: Vec::new(),
+    };
+    assert!(meta.update_version(&version.id, &update, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let stored = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
+    assert_eq!((stored.metadata, stored.size, stored.digest), (update.metadata.clone(), 20, None));
+    let mut refs: Vec<_> =
+        meta.version_blobs(&version.package_id).await.unwrap().into_iter().map(|b| b.digest).collect();
+    refs.sort();
+    let mut want = vec![jar.digest.clone(), pom.digest.clone()];
+    want.sort();
+    assert_eq!(refs, want);
+
+    // A writer whose view is stale (its lease lapsed) changes nothing.
+    let stale = VersionUpdate {
+        metadata: json!({ "files": { "lib-1.0.jar": {}, "lost.jar": {} } }),
+        size: 99,
+        add: vec![pom2_ref.clone()],
+        ..update.clone()
+    };
+    assert!(!meta.update_version(&version.id, &stale, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let unchanged = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
+    assert_eq!((unchanged.metadata, unchanged.size), (update.metadata.clone(), 20), "a stale writer cannot overwrite");
+    assert_eq!(meta.version_blobs(&version.package_id).await.unwrap().len(), 2, "nor add references");
+
+    // Replacing a file swaps its reference.
+    let replace = VersionUpdate {
+        expected: update.metadata.clone(),
+        add: vec![pom2_ref],
+        remove: vec![pom_ref],
+        ..update.clone()
+    };
+    assert!(meta.update_version(&version.id, &replace, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let mut refs: Vec<_> =
+        meta.version_blobs(&version.package_id).await.unwrap().into_iter().map(|b| b.digest).collect();
+    refs.sort();
+    let mut want = vec![jar.digest.clone(), pom2.digest.clone()];
+    want.sort();
+    assert_eq!(refs, want);
+
+    // A claimed blob cannot be added, and the version is left as it was.
+    let (late, late_ref) = blob("late");
+    meta.link_blob(&maven.id, "com.acme:lib", &late).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let cutoff = Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert!(meta.claim_blob(&late.digest, 10, cutoff).await.unwrap());
+    let claimed = VersionUpdate {
+        expected: update.metadata.clone(),
+        metadata: json!({}),
+        size: 99,
+        add: vec![late_ref],
+        remove: Vec::new(),
+    };
+    let refused = meta.update_version(&version.id, &claimed, &audit(Some(&org.id), "file.publish")).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert_eq!(meta.version(&version.package_id, "1.0").await.unwrap().unwrap().size, 20);
+
+    let missing = meta.update_version("nope", &update, &audit(Some(&org.id), "file.publish")).await;
+    assert!(matches!(missing, Err(Error::NotFound(_))));
+    let events = events(meta, Some(&org.id)).await;
+    assert_eq!(actions(&events).into_iter().filter(|a| *a == "file.publish").count(), 2);
+}
+
+/// Maven releases keep their numbers; snapshots and their builds are mutable.
+pub async fn maven_releases_leave_tombstones(meta: &dyn MetaStore) {
+    let (org, _) = setup(meta).await;
+    let maven = registry_of(meta, &org, "jvm", RegistryFormat::Maven, false).await;
+    let a = || audit(Some(&org.id), "x");
+    let mut package_id = String::new();
+    for version in ["1.0", "1.1-SNAPSHOT", "1.1-20261205.123456-1"] {
+        let published = meta.publish(&release(&maven, "com.acme:lib", version), &a()).await.unwrap().version;
+        package_id = published.package_id.clone();
+        meta.delete_version(&published.id, &audit(Some(&org.id), "version.delete")).await.unwrap();
+    }
+    assert_eq!(numbers(&meta.version_tombstones(&maven.id, "com.acme:lib").await.unwrap()), ["1.0"]);
+    assert!(matches!(meta.publish(&release(&maven, "com.acme:lib", "1.0"), &a()).await, Err(Error::Conflict(_))));
+    for version in ["1.1-SNAPSHOT", "1.1-20261205.123456-1", "2.0"] {
+        assert!(meta.publish(&release(&maven, "com.acme:lib", version), &a()).await.unwrap().created, "{version}");
+    }
+    meta.delete_package(&package_id, &audit(Some(&org.id), "package.delete")).await.unwrap();
+    assert_eq!(numbers(&meta.version_tombstones(&maven.id, "com.acme:lib").await.unwrap()), ["1.0", "2.0"]);
+}
+
 pub async fn yanking_is_audited_once(meta: &dyn MetaStore) {
     let (org, registry) = setup(meta).await;
     let mut ids = Vec::new();
@@ -328,53 +437,32 @@ pub async fn retention_deletes_leave_tombstones(meta: &dyn MetaStore) {
     assert!(meta.version(&old.package_id, "1.0.0").await.unwrap().is_none());
 }
 
-pub async fn version_refs_are_added(meta: &dyn MetaStore) {
+pub async fn luarocks_versions_gain_files(meta: &dyn MetaStore) {
     let (org, _) = setup(meta).await;
     let rocks = registry_of(meta, &org, "rocks", RegistryFormat::LuaRocks, false).await;
     let spec = Digest::sha256(b"rockspec");
     let mut first = publish(&rocks, "lpeg", "1.0-1", &spec, &[]);
     first.refs.clear();
+    first.metadata = json!({ "files": { "rockspec": 1 } });
     let published = meta.publish(&first, &audit(Some(&org.id), "version.publish")).await.unwrap();
     let rock = BlobLink { digest: Digest::sha256(b"src.rock"), size: 7, media_type: Some("application/zip".into()) };
     meta.link_blob(&rocks.id, "lpeg", &rock).await.unwrap();
-    let refs = [VersionRef { kind: RefKind::Blob, digest: rock.digest.clone() }];
-    let metadata = json!({ "files": { "rockspec": 1, "src": 2 } });
-    meta.add_version_refs(&published.version.id, &refs, &metadata, &audit(Some(&org.id), "version.publish"))
-        .await
-        .unwrap();
-    // Again changes nothing but the metadata, and is audited like any change.
-    meta.add_version_refs(&published.version.id, &refs, &metadata, &audit(Some(&org.id), "version.publish"))
-        .await
-        .unwrap();
+    let update = VersionUpdate {
+        expected: first.metadata.clone(),
+        metadata: json!({ "files": { "rockspec": 1, "src": 2 } }),
+        size: published.version.size,
+        add: vec![VersionRef { kind: RefKind::Blob, digest: rock.digest.clone() }],
+        remove: Vec::new(),
+    };
+    assert!(
+        meta.update_version(&published.version.id, &update, &audit(Some(&org.id), "version.publish")).await.unwrap()
+    );
+    // The version keeps its rockspec digest, and the rock is referenced: garbage collection keeps it.
     let version = meta.version(&published.package.id, "1.0-1").await.unwrap().unwrap();
-    assert_eq!((version.metadata, version.digest), (metadata.clone(), Some(spec.clone())));
+    assert_eq!((version.metadata, version.digest), (update.metadata.clone(), Some(spec.clone())));
     let blobs = meta.version_blobs(&published.package.id).await.unwrap();
     assert_eq!(blobs.iter().map(|b| (&b.digest, b.size)).collect::<Vec<_>>(), [(&rock.digest, Some(7))]);
-    let publishes = events(meta, Some(&org.id)).await;
-    assert_eq!(actions(&publishes).into_iter().filter(|a| *a == "version.publish").count(), 3);
-
-    // The added blob is referenced: garbage collection keeps it.
-    let far = Utc::now() + TimeDelta::days(365);
-    assert!(!meta.claim_blob(&rock.digest, 7, far).await.unwrap());
-
-    // A claimed blob cannot be added, and nothing changes.
-    let claimed = Digest::sha256(b"claimed");
-    assert!(meta.claim_blob(&claimed, 3, far).await.unwrap());
-    let refused = meta
-        .add_version_refs(
-            &published.version.id,
-            &[VersionRef { kind: RefKind::Blob, digest: claimed }],
-            &json!({ "changed": true }),
-            &audit(Some(&org.id), "version.publish"),
-        )
-        .await;
-    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
-    let version = meta.version(&published.package.id, "1.0-1").await.unwrap().unwrap();
-    assert_eq!(version.metadata, metadata);
-    assert_eq!(meta.version_blobs(&published.package.id).await.unwrap().len(), 1);
-
-    let missing = meta.add_version_refs("nope", &refs, &metadata, &audit(Some(&org.id), "version.publish")).await;
-    assert!(matches!(missing, Err(Error::NotFound(_))));
+    assert!(!meta.claim_blob(&rock.digest, 7, Utc::now() + TimeDelta::days(365)).await.unwrap());
 
     // Hosted LuaRocks registries keep tombstones, like npm and cargo.
     meta.delete_version(&published.version.id, &audit(Some(&org.id), "version.delete")).await.unwrap();

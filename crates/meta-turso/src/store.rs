@@ -21,8 +21,8 @@ use carrack_core::{
     },
     meta::MetaStore,
     model::{
-        BlobLink, Org, Package, Publish, Published, RefKind, Registry, Tag, Upload, Version, VersionBlob, VersionRef,
-        VersionTombstone, new_id,
+        BlobLink, Org, Package, Publish, Published, RefKind, Registry, RegistryFormat, Tag, Upload, Version,
+        VersionBlob, VersionTombstone, VersionUpdate, new_id,
     },
     scim::{NewScimMember, ScimGroup, ScimMember, ScimMemberFilter, ScimUser},
     search::{GramLookup, PackageCursor, fold_name, name_grams, prefix_end},
@@ -270,18 +270,22 @@ async fn package_for_write(conn: &Connection, registry_id: &str, name: &str) -> 
 }
 
 /// Records a tombstone for each version `filter` selects (over versions `v`
-/// and packages `p`, with one parameter) that is in a hosted npm, cargo, PyPI, Go, or
-/// LuaRocks registry: those formats never let a deleted version number be
-/// published again. OCI versions are digests, and pull-through caches follow their
-/// upstream.
+/// and packages `p`, with one parameter) that is in a hosted npm, cargo, PyPI, Go,
+/// or LuaRocks registry, or is a Maven release: those never let a deleted version number
+/// be published again (`RegistryFormat::tombstones`). OCI versions are
+/// digests, and pull-through caches follow their upstream.
 async fn bury(conn: &Connection, filter: &str, id: &str) -> Result<()> {
     let sql = format!(
-        "SELECT p.registry_id, p.name, v.version FROM versions v JOIN packages p ON p.id = v.package_id \
+        "SELECT p.registry_id, p.name, v.version, r.format FROM versions v JOIN packages p ON p.id = v.package_id \
          JOIN registries r ON r.id = p.registry_id \
-         WHERE {filter} AND r.format IN ('npm', 'cargo', 'pypi', 'go', 'luarocks') AND r.upstream_url IS NULL"
+         WHERE {filter} AND r.format IN ('npm', 'cargo', 'pypi', 'maven', 'go', 'luarocks') AND r.upstream_url IS NULL"
     );
     let at = Utc::now().timestamp_millis();
     for row in query(conn, &sql, params![id]).await? {
+        let format: RegistryFormat = rows::text(&row, 3)?.parse()?;
+        if !format.tombstones(&rows::text(&row, 2)?) {
+            continue;
+        }
         conn.execute(
             "INSERT INTO version_tombstones (registry_id, package_name, version, deleted_at) VALUES (?, ?, ?, ?) \
              ON CONFLICT DO NOTHING",
@@ -1070,26 +1074,41 @@ impl MetaStore for TursoMeta {
         Ok(())
     }
 
-    async fn add_version_refs(
-        &self,
-        version_id: &str,
-        refs: &[VersionRef],
-        metadata: &serde_json::Value,
-        audit: &AuditRecord,
-    ) -> Result<()> {
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<bool> {
         let tx = self.begin().await?;
-        let package_id = query(&tx, "SELECT package_id FROM versions WHERE id = ?", params![version_id])
+        let package_id = match query(&tx, "SELECT package_id FROM versions WHERE id = ?", params![version_id])
             .await?
-            .first()
-            .map(|row| rows::text(row, 0))
-            .transpose()?
-            .ok_or_else(|| Error::not_found(format!("version {version_id}")))?;
-        let digests: Vec<String> = refs.iter().map(|r| r.digest.to_string()).collect();
+            .into_iter()
+            .next()
+        {
+            Some(row) => rows::text(&row, 0)?,
+            None => return Err(Error::not_found(format!("version {version_id}"))),
+        };
+        let digests: Vec<String> = update.add.iter().map(|r| r.digest.to_string()).collect();
         if let Some(claimed) = claimed_blob(&tx, &digests).await? {
             return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
         }
+        // Metadata is stored as serde_json writes it, so the text compares exactly.
+        let swapped = tx
+            .execute(
+                "UPDATE versions SET metadata = ?, size = ? WHERE id = ? AND metadata = ?",
+                params![update.metadata.to_string(), update.size, version_id, update.expected.to_string()],
+            )
+            .await
+            .map_err(db_err)?;
+        if swapped == 0 {
+            return Ok(false);
+        }
         touch_blobs(&tx, &package_id, &digests, Utc::now().timestamp_millis()).await?;
-        for reference in refs {
+        for reference in &update.remove {
+            tx.execute(
+                "DELETE FROM version_refs WHERE version_id = ? AND kind = ? AND digest = ?",
+                params![version_id, reference.kind.as_str(), reference.digest.to_string()],
+            )
+            .await
+            .map_err(db_err)?;
+        }
+        for reference in &update.add {
             tx.execute(
                 "INSERT INTO version_refs (version_id, kind, digest) VALUES (?, ?, ?) \
                  ON CONFLICT (version_id, kind, digest) DO NOTHING",
@@ -1098,12 +1117,9 @@ impl MetaStore for TursoMeta {
             .await
             .map_err(db_err)?;
         }
-        tx.execute("UPDATE versions SET metadata = ? WHERE id = ?", params![metadata.to_string(), version_id])
-            .await
-            .map_err(db_err)?;
         insert_audit(&tx, audit).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>> {

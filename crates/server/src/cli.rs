@@ -403,6 +403,10 @@ pub struct ServeArgs {
     /// tarball inlined as base64, and deprecate and unpublish edits.
     #[arg(help_heading = "Limits", long, env = "CARRACK_NPM_DOCUMENT_BODY_LIMIT", default_value = "256MiB")]
     pub npm_document_body_limit: ByteSize,
+    /// The largest Maven file a deploy may upload or a pull-through cache
+    /// fetches, checked as it streams.
+    #[arg(help_heading = "Limits", long, env = "CARRACK_MAVEN_FILE_LIMIT", default_value = "2GiB")]
+    pub maven_file_limit: ByteSize,
     /// How many uploads (OCI blob uploads, npm and cargo publishes) this
     /// replica streams at once; more are refused with 503 and retried by the
     /// clients. 0 is unlimited.

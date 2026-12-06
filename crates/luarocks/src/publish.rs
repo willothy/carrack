@@ -4,16 +4,15 @@
 //! `files`, keyed by architecture (`rockspec`, `src`, `linux-x86_64`, and
 //! `.asc` for signatures). Files are immutable once uploaded.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc};
 
 use bytes::Bytes;
 use carrack_core::{
     Carrack, Digest, Error,
     audit::AuditRecord,
     digest::Algorithm,
-    model::{BlobLink, Publish, RefKind, Registry, Version, VersionRef, new_id},
+    model::{BlobLink, Publish, RefKind, Registry, Version, VersionRef, VersionUpdate},
 };
-use chrono::TimeDelta;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,6 +26,8 @@ use crate::{
 pub const MAX_ROCK: usize = 64 * 1024 * 1024;
 /// The largest signature (`.asc`) Carrack takes.
 pub const MAX_SIGNATURE: usize = 64 * 1024;
+/// How often an upload rereads a version that changed under it.
+const SWAP_ATTEMPTS: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredFile {
@@ -147,7 +148,9 @@ fn republish(name: &str, number: &str) -> LuaRocksError {
 
 /// Adds a rock or signature to a version. The same file again changes
 /// nothing; a different file under the same name is refused. Returns
-/// whether it was added.
+/// whether it was added. Concurrent uploads to one version each
+/// compare-and-swap the metadata they read (`MetaStore::update_version`), and
+/// the loser reads again, so neither loses the other's file.
 pub async fn add_file(
     carrack: &Arc<Carrack>,
     registry: &Registry,
@@ -161,61 +164,39 @@ pub async fn add_file(
     carrack.blobs.put_bytes(content, Algorithm::Sha256).await?;
     let link = BlobLink { digest: digest.clone(), size, media_type: Some(media_type(&file.key).to_owned()) };
     carrack.link_blob(registry, &file.name, &link).await?;
-    // Uploads to one version take turns, so neither loses the other's file.
-    let lease = format!("luarocks-files/{}/{}@{}", registry.id, file.name, file.version);
-    let holder = new_id();
-    let mut acquired = false;
-    for _ in 0..100 {
-        if carrack.meta.acquire_lease(&lease, &holder, TimeDelta::seconds(60)).await? {
-            acquired = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if !acquired {
-        return Err(LuaRocksError::conflict(format!(
-            "another upload to {} {} is in progress; retry",
-            file.name, file.version
-        )));
-    }
-    let result = add_file_held(carrack, version, file, StoredFile { digest, size }, writer).await;
-    if let Err(err) = carrack.meta.release_lease(&lease, &holder).await {
-        tracing::warn!(lease, error = %err, "could not release a lease");
-    }
-    result
-}
-
-async fn add_file_held(
-    carrack: &Arc<Carrack>,
-    version: &Version,
-    file: &RockFile,
-    stored: StoredFile,
-    writer: &Writer<'_>,
-) -> Result<bool> {
-    let current = carrack
-        .meta
-        .version(&version.package_id, &version.version)
-        .await?
-        .ok_or_else(|| LuaRocksError::not_found(format!("{} {}", file.name, file.version)))?;
-    let mut metadata = VersionMeta::of(&current)
-        .ok_or_else(|| Error::internal(format!("{} {} has unreadable metadata", file.name, file.version)))?;
-    match metadata.files.get(&file.key) {
-        Some(existing) if *existing == stored => return Ok(false),
-        Some(_) => {
-            return Err(LuaRocksError::conflict(format!(
-                "{} already exists with different content; uploaded files cannot be replaced, so upload a new \
-                 revision",
-                file_name(&file.name, &file.version, &file.key)
-            )));
-        }
-        None => {}
-    }
-    let digest = stored.digest.clone();
-    let size = stored.size;
-    metadata.files.insert(file.key.clone(), stored);
+    let stored = StoredFile { digest: digest.clone(), size };
     let arch = file.key.strip_suffix(".asc").unwrap_or(&file.key);
-    let audit = (writer.audit)(file, json!({ "size": size, "arch": arch }));
-    let refs = [VersionRef { kind: RefKind::Blob, digest }];
-    carrack.meta.add_version_refs(&current.id, &refs, &json!(metadata), &audit).await?;
-    Ok(true)
+    for _ in 0..SWAP_ATTEMPTS {
+        let current = carrack
+            .meta
+            .version(&version.package_id, &version.version)
+            .await?
+            .ok_or_else(|| LuaRocksError::not_found(format!("{} {}", file.name, file.version)))?;
+        let mut metadata = VersionMeta::of(&current)
+            .ok_or_else(|| Error::internal(format!("{} {} has unreadable metadata", file.name, file.version)))?;
+        match metadata.files.get(&file.key) {
+            Some(existing) if *existing == stored => return Ok(false),
+            Some(_) => {
+                return Err(LuaRocksError::conflict(format!(
+                    "{} already exists with different content; uploaded files cannot be replaced, so upload a new \
+                     revision",
+                    file_name(&file.name, &file.version, &file.key)
+                )));
+            }
+            None => {}
+        }
+        metadata.files.insert(file.key.clone(), stored.clone());
+        let update = VersionUpdate {
+            expected: current.metadata.clone(),
+            metadata: json!(metadata),
+            size: current.size,
+            add: vec![VersionRef { kind: RefKind::Blob, digest: digest.clone() }],
+            remove: Vec::new(),
+        };
+        let audit = (writer.audit)(file, json!({ "size": size, "arch": arch }));
+        if carrack.meta.update_version(&current.id, &update, &audit).await? {
+            return Ok(true);
+        }
+    }
+    Err(LuaRocksError::conflict(format!("{} {} kept changing during the upload; retry", file.name, file.version)))
 }

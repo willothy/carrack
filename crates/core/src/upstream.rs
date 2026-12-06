@@ -260,6 +260,28 @@ pub async fn send(format: RegistryFormat, request: reqwest::RequestBuilder) -> R
     result.map_err(|err| Error::upstream(describe(err)))
 }
 
+/// Reads an upstream response body of at most `limit` bytes: refused by its
+/// `Content-Length` before any read, and cut off as soon as the bytes read
+/// pass the limit, whatever the upstream declared. Too large is an upstream
+/// failure.
+pub async fn read_capped(response: reqwest::Response, limit: usize) -> Result<Bytes> {
+    let url = response.url().clone();
+    let too_large = || Error::upstream(format!("{url} is larger than the {limit} bytes Carrack reads"));
+    if response.content_length().is_some_and(|size| size > limit as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|err| Error::upstream(format!("reading {url}: {}", describe(err))))?;
+        if body.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(body))
+}
+
 /// A document served from a proxy registry's cache or its upstream.
 #[derive(Clone)]
 pub struct Document {

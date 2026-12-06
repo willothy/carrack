@@ -227,6 +227,7 @@ rotate each kind.
 | `api_body_limit` | `CARRACK_API_BODY_LIMIT` | `1MiB` | The largest request body the management API, /auth, and /setup read, like 1MiB. |
 | `manifest_body_limit` | `CARRACK_MANIFEST_BODY_LIMIT` | `4MiB` | The largest OCI manifest or index a push may send. |
 | `npm_document_body_limit` | `CARRACK_NPM_DOCUMENT_BODY_LIMIT` | `256MiB` | The largest npm package document: what `npm publish` sends, with its tarball inlined as base64, and deprecate and unpublish edits. |
+| `maven_file_limit` | `CARRACK_MAVEN_FILE_LIMIT` | `2GiB` | The largest Maven file a deploy may upload or a pull-through cache fetches, checked as it streams. |
 | `upload_concurrency` | `CARRACK_UPLOAD_CONCURRENCY` | `64` | How many uploads (OCI blob uploads, npm and cargo publishes) this replica streams at once; more are refused with 503 and retried by the clients. 0 is unlimited. |
 | `request_timeout` | `CARRACK_REQUEST_TIMEOUT` | `2m` | How long a request may take to produce its response headers before it fails with 503. Uploads, publishes, and the API's garbage collection, retention, and key rotation runs are exempt, and a response that has started (a blob download) is never cut off. 0 disables it. |
 | `body_idle_timeout` | `CARRACK_BODY_IDLE_TIMEOUT` | `1m` | How long a request body may send nothing before the request fails, so a stalled upload gives back its slot. 0 disables it. |

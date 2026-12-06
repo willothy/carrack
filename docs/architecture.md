@@ -6,12 +6,12 @@ bucket or synced to Turso Cloud) or in Postgres.
 
 ```mermaid
 flowchart LR
-  clients[docker / npm / cargo / pip / go] --> formats
+  clients[docker / npm / cargo / pip / go / mvn] --> formats
   dashboard[Dashboard] --> api[Management API]
   dashboard --> signin
   ci[CI jobs] --> signin
   subgraph carrack[carrack container]
-    formats[Format routers: OCI, npm, cargo, PyPI, Go] --> core
+    formats[Format routers: OCI, npm, cargo, PyPI, Go, Maven] --> core
     api --> core[carrack-core: model, auth, audit]
     signin[Sign-in: SSO, trusted publishing] --> core
     core --> meta[(Metadata: Turso or Postgres)]
@@ -36,6 +36,7 @@ flowchart LR
 | `carrack-cargo` | Cargo sparse registry and web API |
 | `carrack-pypi` | The Python package index: the Simple Repository API and the legacy upload API |
 | `carrack-go` | The Go module proxy protocol, module zip checks, and checksum database verification |
+| `carrack-maven` | The Maven 2 repository layout, for mvn, Gradle, sbt, and coursier |
 | `carrack-luarocks` | A LuaRocks rocks server and luarocks.org's upload API |
 | `carrack-outbound` | The HTTP client for user-configured URLs, refusing addresses that are not public |
 | `carrack-config` | Settings from flags, environment, and a TOML file; secret references that reload; the keyring and KMS clients (AWS KMS, Vault transit) |
@@ -49,7 +50,7 @@ Formats are crates implementing `Format`, registered in `carrack_server::app`. D
 
 ## Package model
 
-- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `pypi`, `go`, `luarocks`) and a visibility
+- An **org** owns **registries**. Each registry has one format (`oci`, `npm`, `cargo`, `pypi`, `go`, `maven`, `luarocks`) and a visibility
   (`private` or `public`, where public allows anonymous reads). A registry with an **upstream** is a
   pull-through cache (below): hosted registries take publishes, caches take none.
 - A **package** is a named thing in a registry: an OCI repository, an npm package, a crate, a Python project.
@@ -100,6 +101,7 @@ sequenceDiagram
 | npm tarball | yes (307) |
 | cargo `.crate` download | yes (307) |
 | PyPI file (wheel or sdist) | yes (307); its `.metadata` file is served by Carrack |
+| Maven file (jar, POM, `.module`, `.asc`, ...) | yes (307); checksums and `maven-metadata.xml` are served by Carrack |
 | LuaRocks rockspec, rock, or signature | yes (302: LuaRocks' own HTTP client follows only 301 and 302) |
 | Pull-through cache miss | no: streamed while it is fetched and verified; the next request for it redirects |
 | Packuments, index files, the management API | no |
@@ -219,6 +221,7 @@ One policy per registry, set with `PUT /orgs/{org}/registries/{registry}/retenti
 | `keep_latest` | Keeps the newest N versions of each package |
 | `max_age` | Keeps versions younger than this |
 | `untagged_max_age` | OCI only: deletes untagged manifests older than this, whatever the other rules say |
+| `snapshot_keep_latest`, `snapshot_max_age` | Maven only: keep the newest N builds of each snapshot, and builds younger than this. In Maven registries `keep_latest` and `max_age` judge releases only, and snapshots without these rules are kept |
 | `packages` | Glob of package names the policy applies to; default all |
 | `enabled` | Whether scheduled runs apply it (default true); a manual run applies it either way |
 
@@ -1096,9 +1099,10 @@ the manifest's `integrity` and `shasum` before anything is recorded.
 
 ## Version tombstones
 
-npm, cargo, Go, and LuaRocks never let a version number be published twice, nor PyPI a filename: a lockfile or
-go.sum pinning `1.2.3` (or a file's hash) must always get the same content. So in a hosted `npm`, `cargo`, `pypi`,
-`go`, or `luarocks` registry, every version delete records a **tombstone** for the number (for PyPI, the filename),
+npm, cargo, Go, and LuaRocks never let a version number be published twice, nor PyPI a filename, nor Maven Central a
+release: a lockfile or go.sum pinning `1.2.3` (or a file's hash) must always get the same content. So in a hosted
+`npm`, `cargo`, `pypi`, `go`, or `luarocks` registry, and for Maven releases (snapshots are mutable;
+`RegistryFormat::tombstones`), every version delete records a **tombstone** for the number (for PyPI, the filename),
 in the same transaction, whatever triggered it: `npm unpublish`, the management API, deleting the package, or
 retention (`MetaStore::delete_version`, `delete_package`, and `delete_version_if_unreferenced` all do it, so no
 caller can skip it). `MetaStore::publish` refuses to create a version whose number has a tombstone
@@ -1155,6 +1159,49 @@ never be used again while other files of its version can. So **each file is a ve
 - Webhook events name the filename as `version`; `data.version` is the release.
 - Permissions: `read` for pages and files, `write` for uploads and yanks, `delete` for deleting releases.
 - PEP 740 attestations are accepted and dropped for now; `crates/pypi/src/provenance.rs` is where they will be verified.
+
+## Maven mapping
+
+A `maven` registry `<org>/<registry>` is a Maven 2 repository at `/maven/<org>/<registry>/`. A package is
+`groupId:artifactId`, and a version is a release (`1.0`), one timestamped build of a snapshot
+(`1.0-20261205.123456-1`), or a non-unique snapshot (`1.0-SNAPSHOT`, as sbt deploys them). Clients `PUT` one
+file at a time, so a version has no single artifact: its `digest` is empty, its refs are its files' blobs (SHA-256,
+like every blob), its `metadata` is `{"files": {name: {size, sha256, sha1, md5, sha512, updated_at}}}`, and its
+size is their sum (`total_sizes` counts an undigested version as its refs).
+
+- **Deploys.** Each file is streamed into a blob while SHA-1, MD5, and SHA-512 are computed beside SHA-256, and
+  checked against any `X-Checksum-*` header before it becomes visible. The first file publishes the version
+  (`version.publish`); later files join it through `MetaStore::update_version`, which adds and drops refs with
+  the metadata in one transaction and refuses a blob garbage collection has claimed, as `publish` does
+  (`file.publish`, audited, not a webhook event). `update_version` is a compare-and-swap on the metadata it read,
+  so a writer whose lease lapsed reads again instead of dropping another upload's file. Uploads to one artifact
+  version hold the lease `maven/<registry id>/<package>@<version directory>` (a snapshot's builds share
+  `1.0-SNAPSHOT`'s), so concurrent uploads keep each other's files and the newest build is decided under it. A
+  release's file is never replaced (409), and after its deploy (10 minutes, the same token) a release gains only
+  classifier artifacts and `.asc` files. A snapshot's file is replaced: the old blob's link is touched before its
+  ref goes, so a download in flight has the grace period. Checksum files clients upload are checked against the
+  stored file and not kept; one that disagrees with a file its token stored in the last 5 minutes removes it.
+- **Snapshots.** Files under `1.0-SNAPSHOT/` named with a timestamp and build number belong to that build's
+  version. The tag `1.0-SNAPSHOT` moves to a build when it is created with the highest build number, so retention
+  always keeps the newest build.
+- **Metadata** is generated on each read from `list_versions` of the one package: the artifact's
+  `maven-metadata.xml` lists the version directories in Maven's order (a port of `ComparableVersion`) with
+  `latest` and `release`, and a snapshot's names its newest build and, per classifier and extension, the newest
+  file. Uploaded `maven-metadata.xml` files are accepted and ignored, so concurrent deploys cannot overwrite each
+  other's metadata. Checksums of metadata are computed over the same generated bytes.
+- **Listings** read a directory as a group, an artifact, and a version at once. A group's subgroups come from
+  probing package names in byte order, one indexed lookup per probe (`list_packages` after a cursor, limit 1),
+  skipping past each segment found, so a listing costs about two lookups per entry whatever the registry holds.
+  Artifacts, versions, and files come from their package.
+- **Limits.** Authorization comes before any body is read. Each file is capped at `CARRACK_MAVEN_FILE_LIMIT` as
+  it streams, on deploy and when a cache fetches it (`upstream::read_capped` bounds documents and checksum files the
+  same way). Path segments must match the layout's grammar (`[A-Za-z0-9._+~-]`, no `.`/`..`, no percent-encoding,
+  no dots in group directories) before any lookup, storage key, or upstream URL uses them.
+- **Auth.** Basic auth with a token as the password (any username); anonymous requests to private registries get
+  401 with `WWW-Authenticate: Basic realm="Carrack"`, since Maven and Gradle send credentials only when challenged.
+- **Retention.** Maven policies judge releases with `keep_latest` and `max_age`, and the builds of each snapshot
+  (grouped by base version) with `snapshot_keep_latest` and `snapshot_max_age`.
+
 ## Go module mapping
 
 A `go` registry `<org>/<registry>` is served at `/go/<org>/<registry>/`, the `GOPROXY` URL, with the proxy
@@ -1196,10 +1243,11 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
 
 - **Model.** A rock is a package (its name lowercased, as on luarocks.org) and each rockspec revision (`1.0-1`) a
   version. The version's digest is the rockspec; each rock (`src`, `all`, `linux-x86_64`, ...) and signature uploaded
-  for it later is a `blob` ref, added with `MetaStore::add_version_refs`, and an entry in the metadata's `files`
-  (architecture to digest and size), next to what the rockspec says (dependencies, summary, license). Uploads to one
-  version take the lease `luarocks-files/<registry id>/<name>@<version>` around that read-modify-write. Every file is
-  one `version.publish` event (`data.file`, `data.arch`).
+  for it later is a `blob` ref and an entry in the metadata's `files` (architecture to digest and size), next to what
+  the rockspec says (dependencies, summary, license). A file is added with `MetaStore::update_version`, a
+  compare-and-swap on the metadata the upload read: when another upload to the same version changed it first, the
+  upload reads the version again and retries, so concurrent uploads never lose each other's files. Every file is one
+  `version.publish` event (`data.file`, `data.arch`).
 - **Immutable.** Uploading the same file again changes nothing; different content under a published revision
   (`luarocks upload --force`) is refused with 409, and deleted revisions are tombstoned like npm and cargo versions.
 - **Rockspecs are not run.** `carrack_luarocks::lua` evaluates the declarative part of Lua rockspecs use
@@ -1247,7 +1295,7 @@ authenticated `PUT` of any file. Client setup is in [formats/luarocks.md](format
 A registry created with `"upstream": {"url", "username"?, "password"?, "ttl"?}` serves what its upstream has and
 keeps it: an OCI registry (Docker Hub, GHCR, any distribution registry), an npm registry (npmjs), a cargo
 sparse index (crates.io), a PEP 691 Python index (`https://pypi.org/simple`), a Go module proxy
-(proxy.golang.org), or a rocks server (luarocks.org). Access control is the same as any registry's; protocol writes (push, publish, yank,
+(proxy.golang.org), a Maven repository (Maven Central), or a rocks server (luarocks.org). Access control is the same as any registry's; protocol writes (push, publish, yank,
 dist-tags, deletes) are refused with 403 and a message naming the upstream. The password is sealed with
 the encryption keyring (bound to the registry id) and the API only reports `has_password`.
 
@@ -1281,6 +1329,8 @@ What a cache keeps falls in two kinds:
 | Go `@v/list`, `@latest` | served | `GET` with `If-None-Match` |
 | Go `.info`, `.mod` | served forever | fetched (`.mod` verified against the checksum database), kept as an upstream entry |
 | Go `.zip` | served forever | fetched, checked by the module zip rules and against the checksum database, cached |
+| Maven `maven-metadata.xml` | served | `GET` with `If-None-Match`, read up to 16 MiB |
+| Maven file | served forever | fetched (at most `CARRACK_MAVEN_FILE_LIMIT`), verified against every `.sha1`, `.sha256`, and `.sha512` the upstream publishes (one at least), cached |
 
 The TTL is per registry (`ttl`, default `5m`; `0` revalidates every request). Every proxied response carries
 `x-carrack-cache: hit | miss | revalidated | stale`.

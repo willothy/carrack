@@ -2,6 +2,7 @@ pub mod api;
 pub mod audit_export;
 mod auth;
 pub mod cloud;
+mod downloads;
 pub mod health;
 pub mod keys;
 pub mod limits;
@@ -81,6 +82,7 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
         Box::new(carrack_npm::Npm),
         Box::new(carrack_cargo::Cargo),
         Box::new(carrack_pypi::Pypi),
+        Box::new(carrack_maven::Maven),
         Box::new(carrack_go::Go::new(settings.go.clone())),
         Box::new(carrack_luarocks::LuaRocks),
     ];
@@ -125,11 +127,13 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
                 .max_age(std::time::Duration::from_secs(600)),
         );
     }
-    let mut router = health::routes(health).merge(control);
+    let mut registries = Router::new();
     for format in formats {
-        router = router.merge(format.router(carrack.clone()));
+        registries = registries.merge(format.router(carrack.clone()));
     }
-    router
+    health::routes(health)
+        .merge(control)
+        .merge(registries.layer(middleware::from_fn(downloads::harden)))
         .layer(middleware::from_fn_with_state(limiter, limits::enforce))
         .layer(middleware::from_fn(observability::track))
         .layer(TraceLayer::new_for_http().make_span_with(request_span))

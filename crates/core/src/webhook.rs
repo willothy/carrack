@@ -140,7 +140,7 @@ impl<'a> Subject<'a> {
         let (_org, registry, rest) = (parts.next()?, parts.next()?, parts.next()?);
         let subject = Self { registry, package: rest, version: None, tag: None };
         if action.starts_with("tag.") {
-            // Neither npm nor OCI names contain a colon.
+            // Neither npm nor OCI names contain a colon; Maven's tag is after the last.
             let (package, tag) = rest.rsplit_once(':')?;
             return Some(Self { package, tag: Some(tag), ..subject });
         }
@@ -359,6 +359,10 @@ mod tests {
         assert_eq!((oci.package, oci.version), ("team/api", Some("sha256:ab12")));
         assert_eq!(parse("tag.delete", "acme/containers/team/api:v1").package, "team/api");
         assert_eq!(parse("version.yank", "acme/crates/serde@1.0.0").package, "serde");
+        let maven = parse("version.delete", "acme/jvm/com.acme:lib@1.0-20261205.123456-1");
+        assert_eq!((maven.package, maven.version), ("com.acme:lib", Some("1.0-20261205.123456-1")));
+        let snapshot = parse("tag.delete", "acme/jvm/com.acme:lib:1.0-SNAPSHOT");
+        assert_eq!((snapshot.package, snapshot.tag), ("com.acme:lib", Some("1.0-SNAPSHOT")));
         assert_eq!(Subject::parse("token.create", "acme/x/y"), None);
     }
 

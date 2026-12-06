@@ -444,7 +444,7 @@ async fn the_management_api_is_rate_limited_per_token() {
 #[tokio::test]
 async fn body_limits_per_endpoint_class() {
     let limits = Limits { api_body: 1024, ..Default::default() };
-    let body_limits = BodyLimits { manifest: 1024, npm_document: 2048 };
+    let body_limits = BodyLimits { manifest: 1024, npm_document: 2048, ..Default::default() };
     let server = start(Options { limits, body_limits, ..Default::default() }).await;
     let big = "x".repeat(4096);
 

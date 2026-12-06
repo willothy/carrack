@@ -177,6 +177,32 @@ jobs:
         env:
           CARRACK_DATABASE_URL: ${{ env.POSTGRES_URL }}
 
+  # mvn, Gradle (Kotlin and Groovy DSL), and coursier against a Maven registry and a cache of Maven Central.
+  maven-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 8.14.3
+      - name: Install coursier
+        run: |
+          curl -sSfL https://github.com/coursier/coursier/releases/latest/download/cs-x86_64-pc-linux.gz | gunzip > "$RUNNER_TEMP/cs"
+          chmod +x "$RUNNER_TEMP/cs"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: cargo build -p carrack-server
+      - run: scripts/maven-e2e.sh
+
   # The go command against hosted and pull-through Go registries: publish,
   # go get, go mod download, and go build over HTTPS with .netrc and GOAUTH,
   # verified against sum.golang.org.
@@ -401,7 +427,7 @@ jobs:
   # cancelled; a job the pull request does not need is skipped, which passes.
   ci-ok:
     if: always()
-    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, go-e2e, redirects, pypi-e2e, luarocks-e2e, oci-conformance, dashboard, dashboard-cloud-e2e, site]
+    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, go-e2e, redirects, pypi-e2e, maven-e2e, luarocks-e2e, oci-conformance, dashboard, dashboard-cloud-e2e, site]
     runs-on: ubuntu-latest
     steps:
       - env:

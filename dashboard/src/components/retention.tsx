@@ -28,7 +28,7 @@ const units: { value: Unit; label: string }[] = [
   { value: 'w', label: 'weeks' },
 ]
 type Age = { amount: string; unit: Unit }
-type Form = { enabled: boolean; packages: string; keepLatest: string; maxAge: Age; untaggedMaxAge: Age }
+type Form = { enabled: boolean; packages: string; keepLatest: string; maxAge: Age; untaggedMaxAge: Age; snapshotKeep: string; snapshotMaxAge: Age }
 
 /** Periods come back normalized (`48h` → `2d`); anything else shows as days. */
 function parseAge(period: string | undefined): Age {
@@ -46,6 +46,8 @@ function toForm(policy: RetentionPolicy | null): Form {
     keepLatest: policy?.keep_latest !== undefined ? String(policy.keep_latest) : '',
     maxAge: parseAge(policy?.max_age),
     untaggedMaxAge: parseAge(policy?.untagged_max_age),
+    snapshotKeep: policy?.snapshot_keep_latest !== undefined ? String(policy.snapshot_keep_latest) : '',
+    snapshotMaxAge: parseAge(policy?.snapshot_max_age),
   }
 }
 
@@ -58,17 +60,23 @@ function toPolicy(form: Form, registry: Registry): { policy: RetentionPolicy } |
     if (!whole(form.keepLatest)) return { problem: 'Keep the newest takes a whole number of versions.' }
     policy.keep_latest = Number(form.keepLatest)
   }
+  if (registry.format === 'maven' && form.snapshotKeep.trim()) {
+    if (!whole(form.snapshotKeep)) return { problem: 'Keep the newest builds takes a whole number.' }
+    policy.snapshot_keep_latest = Number(form.snapshotKeep)
+  }
   for (const [key, age, label] of [
     ['max_age', form.maxAge, 'Keep versions younger than'],
     ['untagged_max_age', form.untaggedMaxAge, 'Delete untagged manifests older than'],
+    ['snapshot_max_age', form.snapshotMaxAge, 'Keep snapshot builds younger than'],
   ] as const) {
     if (key === 'untagged_max_age' && registry.format !== 'oci') continue
+    if (key === 'snapshot_max_age' && registry.format !== 'maven') continue
     if (!age.amount.trim()) continue
     if (!whole(age.amount)) return { problem: `${label} takes a whole number.` }
     if (Number(age.amount) === 0) return { problem: `${label} needs a length above zero.` }
     policy[key] = `${Number(age.amount)}${age.unit}`
   }
-  if (policy.keep_latest === undefined && !policy.max_age && !policy.untagged_max_age) {
+  if (policy.keep_latest === undefined && !policy.max_age && !policy.untagged_max_age && policy.snapshot_keep_latest === undefined && !policy.snapshot_max_age) {
     return { problem: 'Set at least one rule to see what the policy would delete.' }
   }
   return { policy }
@@ -92,7 +100,7 @@ export function RetentionEditor({ registry }: { registry: Registry }) {
 function Editor({ registry, saved, queryKey }: { registry: Registry; saved: RetentionPolicy | null; queryKey: string[] }) {
   const { org, client } = useOrg()
   const queryClient = useQueryClient()
-  const ids = { packages: useId(), keep: useId(), age: useId(), untagged: useId(), enabled: useId() }
+  const ids = { packages: useId(), keep: useId(), age: useId(), untagged: useId(), snapshotKeep: useId(), snapshotAge: useId(), enabled: useId() }
   const [form, setForm] = useState<Form>(() => toForm(saved))
   const [report, setReport] = useState<GcReport | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -150,6 +158,19 @@ function Editor({ registry, saved, queryKey }: { registry: Registry; saved: Rete
           </div>
         </Field>
         <AgeField id={ids.age} label="Keep versions younger than" value={form.maxAge} onChange={(maxAge) => set({ maxAge })} />
+        {registry.format === 'maven' && (
+          <>
+            <p className="text-sm text-muted-foreground">The rules above judge releases. Snapshot builds are judged per snapshot, and kept without these rules.</p>
+            <Field>
+              <FieldLabel htmlFor={ids.snapshotKeep}>Keep the newest builds</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input id={ids.snapshotKeep} inputMode="numeric" value={form.snapshotKeep} placeholder="Off" onChange={(e) => set({ snapshotKeep: e.target.value })} className="w-24 bg-card tabular-nums" />
+                <span className="text-sm text-muted-foreground">of each snapshot</span>
+              </div>
+            </Field>
+            <AgeField id={ids.snapshotAge} label="Keep snapshot builds younger than" value={form.snapshotMaxAge} onChange={(snapshotMaxAge) => set({ snapshotMaxAge })} />
+          </>
+        )}
         {registry.format === 'oci' && (
           <AgeField
             id={ids.untagged}

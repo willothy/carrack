@@ -19,6 +19,7 @@ carrack-luarocks = { path = "crates/luarocks" }
 carrack-meta-postgres = { path = "crates/meta-postgres" }
 carrack-meta-tests = { path = "crates/meta-tests" }
 carrack-meta-turso = { path = "crates/meta-turso" }
+carrack-maven = { path = "crates/maven" }
 carrack-npm = { path = "crates/npm" }
 carrack-oci = { path = "crates/oci" }
 carrack-oidc = { path = "crates/oidc" }
@@ -48,6 +49,7 @@ http-body = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 ipnet = { version = "2", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
+md-5 = "0.10"
 metrics = "0.25"
 miniz_oxide = "0.9"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

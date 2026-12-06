@@ -744,3 +744,27 @@ async fn deleting_a_registry_frees_only_the_blobs_no_other_registry_uses() {
     let response = server.oci(Method::GET, &format!("c/app/blobs/{}", c_blobs[0])).await.send().await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND, "the shared layer is not linked to the new registry");
 }
+
+/// A snapshot file replaced by a newer deploy loses its version's ref, but a
+/// client may still be downloading it: it is kept for the grace period
+/// counted from the replacement, not from its own upload.
+#[tokio::test]
+async fn replaced_maven_snapshot_files_get_a_fresh_grace_period() {
+    let grace = TimeDelta::milliseconds(800);
+    let server = start(GcConfig { grace, upload_ttl: grace }).await;
+    server.registry("jvm", "maven").await;
+    let path = "/maven/acme/jvm/com/acme/lib/1.0-SNAPSHOT/lib-1.0-SNAPSHOT.jar";
+    let deploy = |body: &'static [u8]| {
+        server.http.put(format!("{}{path}", server.base)).basic_auth("ci", Some(&server.admin)).body(body).send()
+    };
+    assert_eq!(deploy(b"first build").await.unwrap().status(), StatusCode::CREATED);
+    tokio::time::sleep(grace.to_std().unwrap() * 2).await;
+    assert_eq!(deploy(b"second build").await.unwrap().status(), StatusCode::CREATED);
+    let first = Server::keys(&[&digest(b"first build")]);
+    server.gc(false).await;
+    assert!(server.objects("blobs").await.is_superset(&first), "collected right after the replacement");
+    tokio::time::sleep(grace.to_std().unwrap() * 2).await;
+    server.gc(false).await;
+    let left = server.objects("blobs").await;
+    assert!(left.is_disjoint(&first) && left.is_superset(&Server::keys(&[&digest(b"second build")])), "{left:?}");
+}
