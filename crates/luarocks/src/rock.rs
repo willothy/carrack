@@ -18,14 +18,15 @@ const MAX_ENTRIES: usize = 20_000;
 /// version.
 pub fn rockspec(rock: &Bytes, name: &str, version: &str) -> Result<(Bytes, Rockspec), String> {
     let file = format!("{name}-{version}.rockspec");
-    let mut archive =
-        ZipArchive::new(Cursor::new(rock.clone())).map_err(|err| format!("the rock is not a zip archive: {err}"))?;
-    // The zip reader keeps one entry per name, so count the directory's own
-    // entries to refuse a second entry hiding behind a name.
+    // The entry count is checked before the zip reader reads the directory
+    // into memory. The reader keeps one entry per name, so the directory's
+    // own count also exposes a second entry hiding behind a name.
     let listed = directory_entries(rock).ok_or("the rock has no readable zip directory")?;
     if listed > MAX_ENTRIES {
         return Err(format!("the rock has more than {MAX_ENTRIES} entries"));
     }
+    let mut archive =
+        ZipArchive::new(Cursor::new(rock.clone())).map_err(|err| format!("the rock is not a zip archive: {err}"))?;
     if listed != archive.len() {
         return Err("the rock holds an entry name twice".to_owned());
     }
@@ -115,6 +116,17 @@ mod tests {
         let err = rockspec(&Bytes::from(bytes), "foo", "1.0-1").unwrap_err();
         assert!(err.contains("twice"), "{err}");
         assert!(rockspec(&Bytes::from_static(b"PK\x05\x06"), "foo", "1.0-1").is_err());
+    }
+
+    #[test]
+    fn counts_entries_before_reading_the_directory() {
+        let mut bytes = pack(&[("foo-1.0-1.rockspec", SPEC)]).to_vec();
+        let eocd = bytes.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+        for at in [eocd + 8, eocd + 10] {
+            bytes[at..at + 2].copy_from_slice(&30_000u16.to_le_bytes());
+        }
+        let err = rockspec(&Bytes::from(bytes), "foo", "1.0-1").unwrap_err();
+        assert!(err.contains("more than 20000 entries"), "{err}");
     }
 
     #[test]
