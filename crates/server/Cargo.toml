@@ -21,6 +21,7 @@ chrono.workspace = true
 clap.workspace = true
 futures.workspace = true
 carrack-cargo.workspace = true
+carrack-go.workspace = true
 carrack-config.workspace = true
 carrack-core.workspace = true
 carrack-luarocks.workspace = true
@@ -62,6 +63,7 @@ url.workspace = true
 [dev-dependencies]
 reqwest = { workspace = true, features = ["cookies", "multipart"] }
 carrack-meta-tests.workspace = true
+ed25519-dalek.workspace = true
 carrack-saml = { workspace = true, features = ["testing"] }
 miniz_oxide.workspace = true
 rsa.workspace = true

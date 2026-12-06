@@ -14,6 +14,7 @@ carrack-cargo = { path = "crates/cargo" }
 carrack-cloud = { path = "crates/cloud" }
 carrack-config = { path = "crates/config" }
 carrack-core = { path = "crates/core" }
+carrack-go = { path = "crates/go" }
 carrack-luarocks = { path = "crates/luarocks" }
 carrack-meta-postgres = { path = "crates/meta-postgres" }
 carrack-meta-tests = { path = "crates/meta-tests" }
@@ -34,6 +35,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive", "env", "string"] }
+crc32fast = "1"
 der = { version = "0.8", features = ["alloc", "derive", "oid"] }
 ed25519-dalek = { version = "3", features = ["pkcs8"] }
 futures = "0.3"

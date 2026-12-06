@@ -7,6 +7,7 @@ pub(crate) enum Surface {
     Npm,
     Cargo,
     Pypi,
+    Go,
     LuaRocks,
     Api,
     Auth,
@@ -24,6 +25,7 @@ impl Surface {
             "npm" => Self::Npm,
             "cargo" => Self::Cargo,
             "pypi" => Self::Pypi,
+            "go" => Self::Go,
             "luarocks" => Self::LuaRocks,
             "api" => Self::Api,
             "auth" => Self::Auth,
@@ -41,6 +43,7 @@ impl Surface {
             Self::Npm => "npm",
             Self::Cargo => "cargo",
             Self::Pypi => "pypi",
+            Self::Go => "go",
             Self::LuaRocks => "luarocks",
             Self::Api => "api",
             Self::Auth => "auth",
@@ -54,7 +57,7 @@ impl Surface {
 
     /// The registry formats, whose clients stream content in request bodies.
     pub fn is_format(self) -> bool {
-        matches!(self, Self::Oci | Self::Npm | Self::Cargo | Self::Pypi | Self::LuaRocks)
+        matches!(self, Self::Oci | Self::Npm | Self::Cargo | Self::Pypi | Self::Go | Self::LuaRocks)
     }
 }
 
@@ -71,6 +74,7 @@ mod tests {
             ("/npm/acme/js/left-pad", Surface::Npm),
             ("/cargo/acme/crates/api/v1/crates/new", Surface::Cargo),
             ("/pypi/acme/py/legacy/", Surface::Pypi),
+            ("/go/acme/mods/example.com/m/@v/list", Surface::Go),
             ("/luarocks/acme/rocks/manifest-5.4", Surface::LuaRocks),
             ("/api/v1/orgs", Surface::Api),
             ("/auth/token", Surface::Auth),

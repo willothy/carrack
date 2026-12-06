@@ -1,4 +1,5 @@
 mod cli;
+mod go_publish;
 mod meta;
 mod serve;
 mod settings;
@@ -12,7 +13,9 @@ use carrack_core::audit::Actor;
 
 use carrack_server::cloud::{Credentials, stored_credentials};
 
-use crate::cli::{AuditCommand, Cli, CloudCommand, Command, ConfigCommand, KeysCommand, LAYOUT, TokenCommand};
+use crate::cli::{
+    AuditCommand, Cli, CloudCommand, Command, ConfigCommand, GoCommand, KeysCommand, LAYOUT, TokenCommand,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -88,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Some(Command::Go(GoCommand::Publish(args))) => go_publish::run(args).await,
         Some(Command::Serve(args)) => serve::run(*args).await,
         None => serve::run(cli.serve).await,
     }

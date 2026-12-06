@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { Registry, Tag, Version } from '@/lib/api'
 import { useOrg, useTarget } from '@/lib/context'
 import { formatBytes, shortDigest } from '@/lib/format'
+import { latestVersion, retractions } from '@/lib/go'
 import { queries } from '@/lib/queries'
 import { cn } from '@/lib/utils'
 
@@ -91,8 +92,9 @@ function releaseOf(version: Version): string | undefined {
   return typeof release === 'string' && release ? release : undefined
 }
 
-/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, or LuaRocks' newest version. */
+/** The version a client gets by default: npm's latest tag, OCI's latest tag, cargo's newest unyanked version, the release of PyPI's newest unyanked file, Go's @latest, or LuaRocks' newest version. */
 function defaultVersion(registry: Registry, versions: Version[], tags: Tag[]): string | undefined {
+  if (registry.format === 'go') return latestVersion(versions)
   if (registry.format === 'cargo') return versions.find((v) => !v.yanked)?.version
   if (registry.format === 'pypi') {
     const file = versions.find((v) => !v.yanked && releaseOf(v)) ?? versions[0]
@@ -116,13 +118,14 @@ function Overview({ registry, name, versions, tags }: { registry: Registry; name
     oci: `docker pull ${host}/${org.slug}/${registry.slug}/${name}${current ? `:${current}` : ''}`,
     npm: `npm install ${name}${current ? `@${current}` : ''}`,
     cargo: `[dependencies]\n${name} = { version = "${current ?? '*'}", registry = "${org.slug}-${registry.slug}" }`,
+    go: `go get ${name}@${current ?? 'latest'}`,
     pypi: `pip install --index-url "${new URL(registryUrl).protocol}//__token__:\${CARRACK_TOKEN}@${host}/pypi/${org.slug}/${registry.slug}/simple/" ${name}${current ? `==${current}` : ''}`,
     luarocks: `luarocks install --server=${registry.visibility === 'public' ? new URL(registryUrl).origin : `${new URL(registryUrl).protocol}//token:\${CARRACK_TOKEN}@${host}`}/luarocks/${org.slug}/${registry.slug} ${name}${current ? ` ${current}` : ''}`,
   }[registry.format]
   const stats = [
     { label: registry.format === 'oci' ? 'Default tag' : 'Latest', value: current ? <Mono className="text-[15px]">{current}</Mono> : '—' },
     { label: registry.format === 'oci' ? 'Manifests' : pypi ? 'Releases' : 'Versions', value: pypi ? new Set(versions.map(releaseOf)).size : versions.length },
-    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' || registry.format === 'luarocks' },
+    { label: pypi ? 'Files' : 'Tags', value: pypi ? versions.length : tags.length, hide: registry.format === 'cargo' || registry.format === 'go' || registry.format === 'luarocks' },
     {
       label: registry.format === 'oci' ? 'Image size' : pypi ? 'Release size' : 'Size',
       value: pypi ? (releaseFiles.length ? formatBytes(releaseSize) : '—') : currentVersion ? formatBytes(currentVersion.total_size ?? currentVersion.size) : '—',
@@ -218,6 +221,8 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
   const tagsByVersion = Map.groupBy(tags, (t) => t.version_id)
   const oci = registry.format === 'oci'
   const pypi = registry.format === 'pypi'
+  const go = registry.format === 'go'
+  const retracted = go ? retractions(versions) : new Map<string, string>()
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-sm font-semibold">{oci ? 'Manifests' : pypi ? 'Files' : 'Versions'}</h2>
@@ -230,7 +235,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
               </TableHead>
             )}
             <TableHead>{oci ? 'Digest' : pypi ? 'File' : 'Version'}</TableHead>
-            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : pypi ? 'Release' : registry.format === 'luarocks' ? 'Rockspec digest' : 'Checksum'}</TableHead>
+            <TableHead>{oci ? 'Media type' : registry.format === 'npm' ? 'Tarball digest' : pypi ? 'Release' : go ? 'go.sum hash' : registry.format === 'luarocks' ? 'Rockspec digest' : 'Checksum'}</TableHead>
             <TableHead>Size</TableHead>
             <TableHead>Published</TableHead>
             <TableHead className="text-right">Status</TableHead>
@@ -240,6 +245,8 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
           {versions.map((v) => {
             const deprecated = typeof v.metadata?.deprecated === 'string' && v.metadata.deprecated ? v.metadata.deprecated : null
             const yankReason = v.yanked && typeof v.metadata?.yanked_reason === 'string' ? v.metadata.yanked_reason : null
+            const retraction = retracted.get(v.version)
+            const hash = go && typeof v.metadata?.hash === 'string' ? v.metadata.hash : null
             return (
               <VersionRow key={v.id} registry={registry} version={v} columns={6}>
                 <TableCell>
@@ -253,7 +260,7 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground">
-                  {oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : pypi ? <Mono>{releaseOf(v) ?? '—'}</Mono> : v.digest ? <Digest digest={v.digest} /> : '—'}
+                  {oci ? <Mono className="text-xs">{mediaType(v)}</Mono> : pypi ? <Mono>{releaseOf(v) ?? '—'}</Mono> : hash ? <GoSumHash hash={hash} /> : v.digest ? <Digest digest={v.digest} /> : '—'}
                 </TableCell>
                 <TableCell className="text-muted-foreground tabular-nums" title={v.total_size !== undefined && v.total_size !== v.size ? `${formatBytes(v.size)} manifest` : undefined}>
                   {formatBytes(v.total_size ?? v.size)}
@@ -273,13 +280,19 @@ function Versions({ registry, versions, tags }: { registry: Registry; versions: 
                       ) : (
                         <Badge variant="destructive">Yanked</Badge>
                       ))}
+                    {retraction && (
+                      <Tooltip>
+                        <TooltipTrigger render={<Badge variant="destructive" tabIndex={0} />}>Retracted</TooltipTrigger>
+                        <TooltipContent>{retraction}</TooltipContent>
+                      </Tooltip>
+                    )}
                     {deprecated && (
                       <Tooltip>
                         <TooltipTrigger render={<Badge variant="warning" tabIndex={0} />}>Deprecated</TooltipTrigger>
                         <TooltipContent>{deprecated}</TooltipContent>
                       </Tooltip>
                     )}
-                    {!v.yanked && !deprecated && !(v.signature && v.signature.status !== 'exempt') && <span className="text-subtle">—</span>}
+                    {!v.yanked && !retraction && !deprecated && !(v.signature && v.signature.status !== 'exempt') && <span className="text-subtle">—</span>}
                   </div>
                   {deprecated && <p className="mt-1 max-w-xs truncate text-right text-xs text-muted-foreground">{deprecated}</p>}
                 </TableCell>
@@ -361,6 +374,16 @@ function Digest({ digest }: { digest: string }) {
     <span className="inline-flex items-center gap-0.5">
       <Mono title={digest}>{shortDigest(digest)}</Mono>
       <CopyButton value={digest} label="Copy digest" />
+    </span>
+  )
+}
+
+/** A go.sum `h1:` hash, shortened like a digest. */
+function GoSumHash({ hash }: { hash: string }) {
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Mono title={hash}>{hash.slice(0, 15)}…</Mono>
+      <CopyButton value={hash} label="Copy go.sum hash" />
     </span>
   )
 }

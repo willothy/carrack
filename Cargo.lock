@@ -749,6 +749,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "carrack-go"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "carrack-core",
+ "chrono",
+ "crc32fast",
+ "ed25519-dalek",
+ "futures",
+ "miniz_oxide",
+ "regex",
+ "reqwest 0.12.28",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "carrack-luarocks"
 version = "0.1.0"
 dependencies = [
@@ -953,6 +977,7 @@ dependencies = [
  "carrack-cargo",
  "carrack-config",
  "carrack-core",
+ "carrack-go",
  "carrack-luarocks",
  "carrack-meta-postgres",
  "carrack-meta-tests",
@@ -965,6 +990,7 @@ dependencies = [
  "carrack-saml",
  "chrono",
  "clap",
+ "ed25519-dalek",
  "futures",
  "getrandom 0.4.3",
  "hex",

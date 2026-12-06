@@ -27,6 +27,7 @@ use axum::{
 };
 use carrack_cargo::CargoError;
 use carrack_core::Carrack;
+use carrack_go::GoError;
 use carrack_luarocks::LuaRocksError;
 use carrack_npm::NpmError;
 use carrack_oci::OciError;
@@ -161,7 +162,8 @@ fn refuse(surface: Surface, limit: &'static str, wait: Duration, message: &str) 
 
 /// An error in the shape the surface's clients print: the distribution
 /// spec's `errors` for docker, `error` for npm, `errors[].detail` for
-/// cargo, `errors` for luarocks, and the management API's `error` object for the rest.
+/// cargo, plain text for go, `errors` for luarocks, and the management API's
+/// `error` object for the rest.
 fn reject(surface: Surface, status: StatusCode, message: &str) -> Response {
     match surface {
         Surface::Oci => {
@@ -173,6 +175,7 @@ fn reject(surface: Surface, status: StatusCode, message: &str) -> Response {
         Surface::Npm => NpmError::new(status, message).into_response(),
         Surface::Cargo => CargoError::new(status, message).into_response(),
         Surface::Pypi => PypiError::new(status, message).into_response(),
+        Surface::Go => GoError::new(status, message).into_response(),
         Surface::LuaRocks => LuaRocksError::new(status, message).into_response(),
         Surface::Scim => crate::scim::ScimError::status(status, message).into_response(),
         _ => {
