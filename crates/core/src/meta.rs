@@ -115,12 +115,14 @@ pub trait MetaStore: Send + Sync + 'static {
     /// Changes the files of a version whose format publishes them one at a
     /// time (Maven): replaces its metadata and size, adds `update.add` to its
     /// references and removes `update.remove`, in one transaction with the
-    /// audit event. New references are recorded as `publish` records them:
-    /// their blobs and links are marked referenced, and a reference to a blob
-    /// garbage collection has claimed fails with `Error::Conflict`, changing
-    /// nothing. Fails with `Error::NotFound` when the version does not exist.
-    /// Callers serialize changes to one version (a lease) so none is lost.
-    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<()>;
+    /// audit event. It is a compare-and-swap: when the version's metadata is no
+    /// longer `update.expected` it changes nothing and returns false, so a
+    /// writer whose lease lapsed cannot overwrite another's change. New
+    /// references are recorded as `publish` records them: their blobs and
+    /// links are marked referenced, and a reference to a blob garbage
+    /// collection has claimed fails with `Error::Conflict`, changing nothing.
+    /// Fails with `Error::NotFound` when the version does not exist.
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<bool>;
     /// Versions in the package that declare `subject` as their subject.
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>>;
 

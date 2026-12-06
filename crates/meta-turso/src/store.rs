@@ -1074,7 +1074,7 @@ impl MetaStore for TursoMeta {
         Ok(())
     }
 
-    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<()> {
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<bool> {
         let tx = self.begin().await?;
         let package_id = match query(&tx, "SELECT package_id FROM versions WHERE id = ?", params![version_id])
             .await?
@@ -1088,13 +1088,18 @@ impl MetaStore for TursoMeta {
         if let Some(claimed) = claimed_blob(&tx, &digests).await? {
             return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
         }
+        // Metadata is stored as serde_json writes it, so the text compares exactly.
+        let swapped = tx
+            .execute(
+                "UPDATE versions SET metadata = ?, size = ? WHERE id = ? AND metadata = ?",
+                params![update.metadata.to_string(), update.size, version_id, update.expected.to_string()],
+            )
+            .await
+            .map_err(db_err)?;
+        if swapped == 0 {
+            return Ok(false);
+        }
         touch_blobs(&tx, &package_id, &digests, Utc::now().timestamp_millis()).await?;
-        tx.execute(
-            "UPDATE versions SET metadata = ?, size = ? WHERE id = ?",
-            params![update.metadata.to_string(), update.size, version_id],
-        )
-        .await
-        .map_err(db_err)?;
         for reference in &update.remove {
             tx.execute(
                 "DELETE FROM version_refs WHERE version_id = ? AND kind = ? AND digest = ?",
@@ -1113,7 +1118,8 @@ impl MetaStore for TursoMeta {
             .map_err(db_err)?;
         }
         insert_audit(&tx, audit).await?;
-        tx.commit().await
+        tx.commit().await?;
+        Ok(true)
     }
 
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>> {

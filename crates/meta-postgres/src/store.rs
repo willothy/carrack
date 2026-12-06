@@ -929,7 +929,7 @@ impl MetaStore for PostgresMeta {
         Ok(())
     }
 
-    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<()> {
+    async fn update_version(&self, version_id: &str, update: &VersionUpdate, audit: &AuditRecord) -> Result<bool> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         let digests: Vec<String> = update.add.iter().map(|r| r.digest.to_string()).collect();
         // Digests before the version row, the order publish takes them in.
@@ -945,14 +945,19 @@ impl MetaStore for PostgresMeta {
         if let Some(claimed) = claimed_blob(&mut tx, &digests).await? {
             return Err(Error::conflict(format!("blob {claimed} is being garbage collected; push it again")));
         }
-        touch_blobs(&mut tx, &package_id, &digests, Utc::now()).await?;
-        sqlx::query("UPDATE versions SET metadata = $1, size = $2 WHERE id = $3")
+        let swapped = sqlx::query("UPDATE versions SET metadata = $1, size = $2 WHERE id = $3 AND metadata = $4")
             .bind(Json(&update.metadata))
             .bind(update.size)
             .bind(version_id)
+            .bind(Json(&update.expected))
             .execute(&mut *tx)
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+            .rows_affected();
+        if swapped == 0 {
+            return Ok(false);
+        }
+        touch_blobs(&mut tx, &package_id, &digests, Utc::now()).await?;
         for reference in &update.remove {
             sqlx::query("DELETE FROM version_refs WHERE version_id = $1 AND kind = $2 AND digest = $3")
                 .bind(version_id)
@@ -975,7 +980,8 @@ impl MetaStore for PostgresMeta {
             .map_err(db_err)?;
         }
         insert_audit(&mut tx, audit).await?;
-        tx.commit().await.map_err(db_err)
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
     }
 
     async fn referrers(&self, package_id: &str, subject: &Digest) -> Result<Vec<Version>> {

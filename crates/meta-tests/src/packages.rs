@@ -192,12 +192,13 @@ pub async fn version_files_update_in_place(meta: &dyn MetaStore) {
     let version = meta.publish(&first, &audit(Some(&org.id), "version.publish")).await.unwrap().version;
 
     let update = VersionUpdate {
+        expected: first.metadata.clone(),
         metadata: json!({ "files": { "lib-1.0.jar": {}, "lib-1.0.pom": {} } }),
         size: 20,
         add: vec![pom_ref.clone()],
         remove: Vec::new(),
     };
-    meta.update_version(&version.id, &update, &audit(Some(&org.id), "file.publish")).await.unwrap();
+    assert!(meta.update_version(&version.id, &update, &audit(Some(&org.id), "file.publish")).await.unwrap());
     let stored = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
     assert_eq!((stored.metadata, stored.size, stored.digest), (update.metadata.clone(), 20, None));
     let mut refs: Vec<_> =
@@ -207,9 +208,26 @@ pub async fn version_files_update_in_place(meta: &dyn MetaStore) {
     want.sort();
     assert_eq!(refs, want);
 
+    // A writer whose view is stale (its lease lapsed) changes nothing.
+    let stale = VersionUpdate {
+        metadata: json!({ "files": { "lib-1.0.jar": {}, "lost.jar": {} } }),
+        size: 99,
+        add: vec![pom2_ref.clone()],
+        ..update.clone()
+    };
+    assert!(!meta.update_version(&version.id, &stale, &audit(Some(&org.id), "file.publish")).await.unwrap());
+    let unchanged = meta.version(&version.package_id, "1.0").await.unwrap().unwrap();
+    assert_eq!((unchanged.metadata, unchanged.size), (update.metadata.clone(), 20), "a stale writer cannot overwrite");
+    assert_eq!(meta.version_blobs(&version.package_id).await.unwrap().len(), 2, "nor add references");
+
     // Replacing a file swaps its reference.
-    let replace = VersionUpdate { add: vec![pom2_ref], remove: vec![pom_ref], ..update.clone() };
-    meta.update_version(&version.id, &replace, &audit(Some(&org.id), "file.publish")).await.unwrap();
+    let replace = VersionUpdate {
+        expected: update.metadata.clone(),
+        add: vec![pom2_ref],
+        remove: vec![pom_ref],
+        ..update.clone()
+    };
+    assert!(meta.update_version(&version.id, &replace, &audit(Some(&org.id), "file.publish")).await.unwrap());
     let mut refs: Vec<_> =
         meta.version_blobs(&version.package_id).await.unwrap().into_iter().map(|b| b.digest).collect();
     refs.sort();
@@ -224,7 +242,13 @@ pub async fn version_files_update_in_place(meta: &dyn MetaStore) {
     let cutoff = Utc::now();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     assert!(meta.claim_blob(&late.digest, 10, cutoff).await.unwrap());
-    let claimed = VersionUpdate { metadata: json!({}), size: 99, add: vec![late_ref], remove: Vec::new() };
+    let claimed = VersionUpdate {
+        expected: update.metadata.clone(),
+        metadata: json!({}),
+        size: 99,
+        add: vec![late_ref],
+        remove: Vec::new(),
+    };
     let refused = meta.update_version(&version.id, &claimed, &audit(Some(&org.id), "file.publish")).await;
     assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
     assert_eq!(meta.version(&version.package_id, "1.0").await.unwrap().unwrap().size, 20);

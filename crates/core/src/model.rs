@@ -329,10 +329,13 @@ pub struct VersionRef {
 }
 
 /// A change to the files of a version whose format publishes them one at a
-/// time (Maven): its new metadata and size, and the references it gains and
-/// loses. See `MetaStore::update_version`.
+/// time (Maven): the metadata it is made against, its new metadata and size,
+/// and the references it gains and loses. See `MetaStore::update_version`.
 #[derive(Clone, Debug)]
 pub struct VersionUpdate {
+    /// The version's metadata as the caller read it; the update applies only
+    /// while it is still that.
+    pub expected: Value,
     pub metadata: Value,
     pub size: i64,
     pub add: Vec<VersionRef>,
