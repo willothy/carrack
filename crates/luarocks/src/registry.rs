@@ -23,6 +23,8 @@ pub struct Access {
 impl Access {
     /// Anonymous callers get 401 for registries that do not exist, so a
     /// client asks for credentials instead of learning which registries exist.
+    /// A token or session must belong to the registry's org, even for a
+    /// public registry: another org's key is refused before anything else.
     pub async fn resolve(server: &Arc<Server>, org: &str, slug: &str, ctx: Ctx) -> Result<Self> {
         let anonymous = ctx.principal.token().is_none();
         // Only slugs can name a registry; anything else is not looked up.
@@ -39,6 +41,9 @@ impl Access {
             }
             Err(err) => return Err(err.into()),
         };
+        if ctx.principal.token().is_some() && !ctx.principal.is_member(&registry.org_id) {
+            return Err(LuaRocksError::forbidden(format!("this token is not for {org}/{slug}")));
+        }
         Ok(Self { server: server.clone(), ctx, org: org.to_owned(), registry })
     }
 
@@ -67,6 +72,20 @@ impl Access {
         };
         let action = format!("{action:?}").to_lowercase();
         Err(LuaRocksError::forbidden(format!("this token cannot {action} {target}")))
+    }
+
+    /// Whether the caller may upload here at all, checked before an upload's
+    /// body is read or a slot is taken, when its package is not known yet: a
+    /// key of this org (`resolve` checked that), on a hosted registry. The
+    /// package's own grant is checked as soon as the package is known.
+    pub fn authorize_upload(&self) -> Result<()> {
+        if self.ctx.principal.token().is_none() {
+            return Err(LuaRocksError::unauthorized());
+        }
+        if self.registry.upstream.is_some() {
+            return self.authorize(None, Action::Write);
+        }
+        Ok(())
     }
 
     pub async fn package(&self, name: &str) -> Result<Option<Package>> {

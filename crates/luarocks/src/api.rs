@@ -152,9 +152,11 @@ fn unexpected(name: &str) -> LuaRocksError {
 
 /// `upload`: the rockspec (`rockspec_file`) and its signature (`rockspec_sig`).
 /// The package is named inside the rockspec, so the rockspec (at most
-/// `lua::MAX_SOURCE`) is read before the package's grant is checked; the key
-/// was checked before anything was read.
+/// `lua::MAX_SOURCE`) is read before the package's grant is checked. The key
+/// was checked against the registry's org before anything was read or an
+/// upload slot taken.
 pub async fn upload_rockspec(access: &Access, request: Request) -> Result<Json<Value>> {
+    access.authorize_upload()?;
     let _slot = upload::slot(access)?;
     let mut multipart = multipart(request).await?;
     let (mut text, mut signature) = (None, None);
@@ -189,6 +191,7 @@ pub async fn upload_rockspec(access: &Access, request: Request) -> Result<Json<V
 /// for the version `upload` answered with. The rock's file name names its
 /// package, which is authorized before the rock is read.
 pub async fn upload_rock(access: &Access, id: &str, request: Request) -> Result<Json<Value>> {
+    access.authorize_upload()?;
     let _slot = upload::slot(access)?;
     let mut multipart = multipart(request).await?;
     let (mut rock, mut signature) = (None, None);

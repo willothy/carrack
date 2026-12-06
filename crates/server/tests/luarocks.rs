@@ -542,6 +542,28 @@ async fn authorizes_before_reading_bodies() {
     let put = server.http.put(url("lr/big-1.0-1.src.rock")).bearer_auth(&writer);
     assert_eq!(endless(put, "PK").await, StatusCode::FORBIDDEN, "caches refuse uploads before reading them");
     assert_eq!(endless(multipart("rocks/api/1/cky_nope/upload"), ROCK_FIELD).await, StatusCode::UNAUTHORIZED);
+    let path = format!("lr/api/1/{writer}/upload");
+    assert_eq!(endless(multipart(&path), ROCK_FIELD).await, StatusCode::FORBIDDEN, "nor through the upload API");
+
+    // Another org's key, even one that may write every registry of its own
+    // org, is refused before the body is read or an upload slot taken.
+    server.api(Method::POST, "/api/v1/orgs", Some(json!({ "slug": "other" }))).await;
+    let grants = json!([{ "registries": "*", "actions": ["read", "write"] }]);
+    let foreign = server
+        .api(Method::POST, "/api/v1/orgs/other/tokens", Some(json!({ "name": "t", "grants": grants })))
+        .await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("rocks/api/1/{foreign}/upload");
+    assert_eq!(endless(multipart(&path), ROCK_FIELD).await, StatusCode::FORBIDDEN);
+    let path = format!("rocks/api/1/{foreign}/upload_rock/1");
+    assert_eq!(endless(multipart(&path), ROCK_FIELD).await, StatusCode::FORBIDDEN);
+    let put = server.http.put(url("rocks/big-1.0-1.rockspec")).bearer_auth(&foreign);
+    assert_eq!(endless(put, "package = ").await, StatusCode::FORBIDDEN);
+    assert_eq!(server.get("rocks/manifest", Some(&foreign)).await.status(), StatusCode::FORBIDDEN);
+    let (status, _) = server.call("rocks", &foreign, "status", &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     // One byte over a field's cap is refused.
     let over = |cap: usize| vec![b'x'; cap + 1];
