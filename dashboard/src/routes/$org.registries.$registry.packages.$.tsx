@@ -79,7 +79,7 @@ function PackagePage() {
       <div className="flex flex-col gap-8">
         <Overview registry={registry.data} name={name} versions={sorted} tags={tags.data} />
         {registry.data.format === 'oci' && <Image registry={registry.data} name={name} versions={sorted} tags={tags.data} />}
-        {(registry.data.format === 'oci' || registry.data.format === 'npm') && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
+        {(registry.data.format === 'oci' || registry.data.format === 'npm' || registry.data.format === 'maven') && <Tags registry={registry.data} versions={sorted} tags={tags.data} />}
         <Versions registry={registry.data} versions={sorted} tags={tags.data} />
       </div>
     </>
