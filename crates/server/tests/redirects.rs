@@ -344,6 +344,42 @@ async fn cargo_downloads_redirect() {
     }
 }
 
+#[tokio::test]
+async fn go_zips_redirect() {
+    let server = start().await;
+    server.registry("mods", "go", None).await;
+    server.registry("other", "go", None).await;
+    let files = [
+        ("corp.example/m@v1.0.0/go.mod".to_owned(), b"module corp.example/m\n".to_vec()),
+        ("corp.example/m@v1.0.0/m.go".to_owned(), b"package m\n".to_vec()),
+    ];
+    let zip = carrack_go::zip::write(&files);
+    let writer = server.token("mods").await;
+    let publish = server
+        .http
+        .put(format!("{}/go/acme/mods/corp.example/m/@v/v1.0.0.zip", server.base))
+        .bearer_auth(&writer)
+        .body(zip.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(publish.status(), StatusCode::CREATED);
+
+    let path = "/go/acme/mods/corp.example/m/@v/v1.0.0.zip";
+    let response = server.get(path, Some(&writer)).await;
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(location(&response), Some(object_url("sha256", &sha256(&zip)[7..]).as_str()));
+    let go_mod = server.get("/go/acme/mods/corp.example/m/@v/v1.0.0.mod", Some(&writer)).await;
+    assert_eq!((go_mod.status(), location(&go_mod)), (StatusCode::OK, None), "go.mod files are served directly");
+
+    let outsider = server.token("other").await;
+    for token in [Some(outsider.as_str()), None] {
+        let response = server.get(path, token).await;
+        assert!(matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), "{}", response.status());
+        assert_eq!(location(&response), None);
+    }
+}
+
 /// A miss streams through Carrack while the content is verified; once it is
 /// cached, the same request redirects.
 #[tokio::test]

@@ -197,6 +197,7 @@ Findings from the review that wrote this document. Each is open unless marked.
 | `npm_document` | `npm publish` documents (attachments, integrity) and packument edits (deprecate, unpublish, dist-tags) |
 | `npm_route` | Paths under an npm mount, scoped names, revisions, search and audit bodies |
 | `cargo_publish` | cargo's publish framing and metadata (the `.crate`'s index line), then the index and download |
+| `go_module` | Go module zips (the module zip rules and `h1:` hashes), go.mod files, case-encoded paths and versions, and checksum database records and notes |
 | `upstream` | What caches parse from upstreams: OCI manifests and bearer challenges, npm packuments and search, cargo `config.json` and index files, and the downloads they lead to |
 | `config_file` | The `carrack` TOML config file, parsed into the real settings and rendered as `config check` does |
 | `audit_export` | `carrack audit verify-export` over exported objects, raw or valid chains with corruption |

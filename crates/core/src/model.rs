@@ -44,6 +44,7 @@ pub enum RegistryFormat {
     Npm,
     Cargo,
     Pypi,
+    Go,
 }
 
 impl RegistryFormat {
@@ -53,6 +54,7 @@ impl RegistryFormat {
             Self::Npm => "npm",
             Self::Cargo => "cargo",
             Self::Pypi => "pypi",
+            Self::Go => "go",
         }
     }
 }
@@ -66,6 +68,7 @@ impl FromStr for RegistryFormat {
             "npm" => Ok(Self::Npm),
             "cargo" => Ok(Self::Cargo),
             "pypi" => Ok(Self::Pypi),
+            "go" => Ok(Self::Go),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }
@@ -132,8 +135,8 @@ pub struct Registry {
 /// The registry a pull-through cache fetches from: an OCI registry's base URL
 /// (`https://registry-1.docker.io`), an npm registry
 /// (`https://registry.npmjs.org`), a cargo sparse index
-/// (`https://index.crates.io`), or a Python simple index
-/// (`https://pypi.org/simple`).
+/// (`https://index.crates.io`), a Python simple index
+/// (`https://pypi.org/simple`), or a Go module proxy (`https://proxy.golang.org`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Upstream {
     pub url: String,
@@ -184,7 +187,7 @@ pub struct Tag {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A deleted version number of a hosted npm or cargo registry (a filename for
+/// A deleted version number of a hosted npm, cargo, or Go registry (a filename for
 /// PyPI), which may never be published again, kept by registry and package name so it outlives the
 /// package.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

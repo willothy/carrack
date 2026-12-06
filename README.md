@@ -1,14 +1,15 @@
 # carrack
 
 A package and container registry in a box: one container, backed by object storage, serving private OCI
-(container), npm, cargo, and PyPI registries with fine-grained tokens and a tamper-evident audit log.
+(container), npm, cargo, PyPI, and Go module registries with fine-grained tokens and a tamper-evident audit log.
 
-Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, and PyPI registries work
-with the real npm, cargo, pip, uv, twine, and poetry CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
+Status: OCI is implemented and passes the OCI distribution-spec conformance suite; npm, cargo, PyPI, and Go registries work
+with the real npm, cargo, pip, uv, twine, poetry, and go CLIs. People sign in with OIDC or SAML 2.0 SSO (which an org can require for its
 verified email domains), get permissions from org roles and teams (synced
 from IdP groups or provisioned over SCIM), can be suspended with immediate effect, and CI publishes with trusted publishing. Metadata lives in an embedded Turso database, made
 durable by a change log in the storage bucket or by Turso Cloud sync, or in Postgres for several replicas. Any
-registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, or pypi.org, and OCI
+registry can instead be a pull-through cache of Docker Hub (or another OCI registry), npmjs, crates.io, pypi.org, or
+proxy.golang.org (checked against sum.golang.org), and OCI
 registries can require cosign signatures (key pairs or keyless Sigstore) on pull. Carrack
 Cloud (`carrack-cloud`, in `crates/cloud`) can be every server's identity provider: one account (GitHub, Google, an
 email link, or company SSO) across the hosted service and self-hosted servers linked to it. A web dashboard lives in `dashboard/`; see
@@ -117,6 +118,22 @@ As on PyPI, a filename is uploaded once, and a deleted filename never again. Rel
 `POST .../pypi/acme/py/projects/<project>/<version>/yank` and `DELETE .../projects/<project>/<version>`.
 [docs/formats/pypi.md](docs/formats/pypi.md) has the setup for poetry, uv projects, `.netrc`, and CI.
 
+### Go modules
+
+Create a registry with `"format": "go"` (for example `mods`) and put it in `GOPROXY`; the token goes in `~/.netrc`
+(or `GOAUTH`) as the password, over HTTPS. Go has no publish command, so `carrack go publish` zips a module the way
+the go command does, checks it, and uploads it:
+
+```sh
+go env -w GOPROXY=https://registry.example.com/go/acme/mods,https://proxy.golang.org GOPRIVATE=example.com/acme GONOPROXY=none
+printf 'machine registry.example.com\nlogin go\npassword %s\n' "$CARRACK_TOKEN" >>~/.netrc
+CARRACK_TOKEN=... carrack go publish --registry https://registry.example.com/go/acme/mods --version v1.2.0 .
+go get example.com/acme/greet@v1.2.0
+```
+
+Versions are immutable (retract them in a newer go.mod), and deleted version numbers are never reused.
+[docs/formats/go.md](docs/formats/go.md) covers client setup, the zip rules, CI with trusted publishing, and caches.
+
 ### Pull-through caches
 
 A registry with an `upstream` is a read-only cache of another registry: clients read from Carrack, Carrack fetches
@@ -131,6 +148,7 @@ api '{"slug": "hub", "format": "oci", "upstream": {"url": "https://registry-1.do
 api '{"slug": "npmjs", "format": "npm", "upstream": {"url": "https://registry.npmjs.org"}}'
 api '{"slug": "crates-io", "format": "cargo", "upstream": {"url": "https://index.crates.io"}}'
 api '{"slug": "pypi-org", "format": "pypi", "upstream": {"url": "https://pypi.org/simple"}}'
+api '{"slug": "golang", "format": "go", "upstream": {"url": "https://proxy.golang.org"}}'
 ```
 
 - `docker pull registry.example.com/acme/hub/alpine:3.20` (official images get Docker Hub's `library/` prefix;
@@ -147,6 +165,8 @@ api '{"slug": "pypi-org", "format": "pypi", "upstream": {"url": "https://pypi.or
   replace-with = "crates-io-proxy"
   ```
 - pip and uv: `--index-url https://__token__:<token>@registry.example.com/pypi/acme/pypi-org/simple/`.
+- go: `GOPROXY=https://registry.example.com/go/acme/golang`; go.mod files and zips are checked against
+  sum.golang.org (`CARRACK_GO_SUMDB`) before they are cached (see [docs/formats/go.md](docs/formats/go.md)).
 
 Tags, packuments, index files, and PyPI project pages are revalidated with the upstream once they are older than
 `ttl` (default `5m`); manifests by digest, layers, tarballs, `.crate` files, and Python distributions are fetched
@@ -539,6 +559,7 @@ cargo build -p carrack-server && scripts/oci-conformance.sh   # needs Go
 cargo build -p carrack-server && scripts/npm-e2e.sh           # needs node and npmjs; ports 5066 and 5067
 cargo build -p carrack-server && scripts/cargo-e2e.sh         # needs jq; uses port 5077
 cargo build -p carrack-server && scripts/pypi-e2e.sh          # needs uv, jq, the internet (PyPI); port 5351
+cargo build -p carrack-server && scripts/go-e2e.sh            # go, jq, the internet (docker on macOS); ports 5371, 5372
 cargo build -p carrack-server && scripts/sso-e2e.sh           # needs docker, jq; Dex on 5590, carrack on 5089
 cargo build -p carrack-server && scripts/gc-e2e.sh            # needs docker, node, cargo, jq; uses port 5111
 cargo build -p carrack-server && scripts/meta-log-e2e.sh      # needs docker, node, cargo, jq; uses port 5121
