@@ -59,6 +59,8 @@ pub struct Settings {
     pub dns: carrack_outbound::dns::Dns,
     /// The trusted root OCI signature policies verify keyless signatures with.
     pub signatures: Arc<carrack_oci::Signatures>,
+    /// The checksum database Go pull-through caches verify against.
+    pub go: carrack_go::GoConfig,
 }
 
 impl Settings {
@@ -81,6 +83,7 @@ pub fn app_with(carrack: Arc<Carrack>, settings: Settings) -> Router {
         Box::new(carrack_cargo::Cargo),
         Box::new(carrack_pypi::Pypi),
         Box::new(carrack_maven::Maven),
+        Box::new(carrack_go::Go::new(settings.go.clone())),
     ];
     if let Some(cloud) = &settings.cloud {
         carrack.set_cloud_sessions(cloud.clone());

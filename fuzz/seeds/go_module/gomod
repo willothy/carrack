@@ -1,0 +1,10 @@
+example.com/m@v1.2.3
+// Deprecated: use other.
+module "example.com/m"
+
+go 1.21rc1
+
+retract (
+	[v1.0.0, v1.0.5] // leaks
+	v1.1.0
+)

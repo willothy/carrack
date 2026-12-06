@@ -1,4 +1,4 @@
-//! Response headers for every registry route (OCI, npm, cargo, PyPI, Maven),
+//! Response headers for every registry route (OCI, npm, cargo, PyPI, Go, Maven),
 //! so content a client published can never act as a page of the registry's
 //! origin, whatever type a format serves it as: browsers must not sniff a
 //! type, and a downloaded file is sandboxed and saved rather than shown.

@@ -45,6 +45,7 @@ pub enum RegistryFormat {
     Cargo,
     Pypi,
     Maven,
+    Go,
 }
 
 impl RegistryFormat {
@@ -55,6 +56,7 @@ impl RegistryFormat {
             Self::Cargo => "cargo",
             Self::Pypi => "pypi",
             Self::Maven => "maven",
+            Self::Go => "go",
         }
     }
 
@@ -64,7 +66,7 @@ impl RegistryFormat {
     /// by design).
     pub fn tombstones(self, version: &str) -> bool {
         match self {
-            Self::Npm | Self::Cargo | Self::Pypi => true,
+            Self::Npm | Self::Cargo | Self::Pypi | Self::Go => true,
             Self::Maven => !is_maven_snapshot(version),
             Self::Oci => false,
         }
@@ -98,6 +100,7 @@ impl FromStr for RegistryFormat {
             "cargo" => Ok(Self::Cargo),
             "pypi" => Ok(Self::Pypi),
             "maven" => Ok(Self::Maven),
+            "go" => Ok(Self::Go),
             other => Err(Error::invalid(format!("unknown registry format {other:?}"))),
         }
     }
@@ -164,8 +167,8 @@ pub struct Registry {
 /// The registry a pull-through cache fetches from: an OCI registry's base URL
 /// (`https://registry-1.docker.io`), an npm registry
 /// (`https://registry.npmjs.org`), a cargo sparse index
-/// (`https://index.crates.io`), or a Python simple index
-/// (`https://pypi.org/simple`).
+/// (`https://index.crates.io`), a Python simple index
+/// (`https://pypi.org/simple`), or a Go module proxy (`https://proxy.golang.org`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Upstream {
     pub url: String,
@@ -216,7 +219,7 @@ pub struct Tag {
     pub updated_at: DateTime<Utc>,
 }
 
-/// A deleted version number of a hosted npm or cargo registry (a filename for
+/// A deleted version number of a hosted npm, cargo, or Go registry (a filename for
 /// PyPI, a release for Maven; see [`RegistryFormat::tombstones`]), which may
 /// never be published again, kept by registry and package name so it outlives the
 /// package.

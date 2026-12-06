@@ -203,6 +203,25 @@ jobs:
       - run: cargo build -p carrack-server
       - run: scripts/maven-e2e.sh
 
+  # The go command against hosted and pull-through Go registries: publish,
+  # go get, go mod download, and go build over HTTPS with .netrc and GOAUTH,
+  # verified against sum.golang.org.
+  go-e2e:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: stable
+      - run: cargo build -p carrack-server
+      - run: scripts/go-e2e.sh
+
   # Downloads redirected to presigned URLs on MinIO: the real clients fetch
   # blobs from the bucket (and through a CDN stand-in), and the OCI conformance
   # suite passes with redirects on.
@@ -393,7 +412,7 @@ jobs:
   # cancelled; a job the pull request does not need is skipped, which passes.
   ci-ok:
     if: always()
-    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, redirects, pypi-e2e, maven-e2e, oci-conformance, dashboard, dashboard-cloud-e2e, site]
+    needs: [changes, test, meta-log, cloud-e2e, webhooks-e2e, go-e2e, redirects, pypi-e2e, maven-e2e, oci-conformance, dashboard, dashboard-cloud-e2e, site]
     runs-on: ubuntu-latest
     steps:
       - env:

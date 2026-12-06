@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Redirected downloads end to end with the real clients: carrack with
 # CARRACK_STORAGE_REDIRECTS=on answers blob, tarball, and .crate downloads with
-# a 307 to a presigned URL, and docker (including a multi-arch image), npm, and
-# cargo fetch the bytes from the bucket. Carrack's own response bytes, counted
+# a 307 to a presigned URL, and docker (including a multi-arch image), npm,
+# cargo, and go fetch the bytes from the bucket. Carrack's own response bytes, counted
 # by a proxy in front of it, stay near zero while the clients pull megabytes.
 # Then: a denied pull never gets a URL, ranges and HEAD stay local, a URL
 # covers only its object and expires with its TTL, and a CDN in front of the
@@ -10,7 +10,7 @@
 # the pulls.
 # Needs object storage that presigns (MinIO: CARRACK_STORAGE_URL=s3://bucket/prefix
 # with AWS_ENDPOINT, AWS_ALLOW_HTTP, AWS_REGION, and keys), docker, node, cargo,
-# jq, and a built carrack (cargo build -p carrack-server). AWS_ENDPOINT should use
+# go, jq, and a built carrack (cargo build -p carrack-server). AWS_ENDPOINT should use
 # a different host name than localhost: npm keeps its token on redirects to the
 # same host name, and the bucket refuses a request carrying two credentials.
 set -euo pipefail
@@ -128,6 +128,8 @@ for registry in 'c oci' 'js npm' 'crates cargo' 'other oci'; do
   set -- $registry
   api POST /orgs/acme/registries "{\"slug\":\"$1\",\"format\":\"$2\"}" >/dev/null
 done
+# The go command sends credentials only over HTTPS, so its registry is public.
+api POST /orgs/acme/registries '{"slug":"mods","format":"go","visibility":"public"}' >/dev/null
 writer=$(api POST /orgs/acme/tokens \
   '{"name":"writer","grants":[{"registries":"*","actions":["read","write"]}]}' | jq -r .secret)
 outsider=$(api POST /orgs/acme/tokens \
@@ -217,6 +219,11 @@ EOF
 echo 'pub fn version() -> &'"'"'static str { "0.1.0" }' >"$work/crate/src/lib.rs"
 head -c 1048576 /dev/urandom >"$work/crate/data.bin"
 (cd "$work/crate" && cargo publish -q --registry acme --allow-dirty)
+mkdir -p "$work/gomod"
+printf 'module corp.example/redirect\n\ngo 1.22\n' >"$work/gomod/go.mod"
+printf 'package redirect\n' >"$work/gomod/redirect.go"
+head -c 1048576 /dev/urandom >"$work/gomod/data.bin"
+"$carrack" go publish --registry "$base/go/acme/mods" --token "$writer" --version v1.0.0 "$work/gomod" >/dev/null
 
 # Pulls round $1's image (both platforms), installs the package, and builds the
 # crate, from empty caches.
@@ -244,12 +251,17 @@ consume() {
   printf '[package]\nname = "consumer"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\ncarrack-redirect = { version = "0.1", registry = "acme" }\n' >"$work/consumer/Cargo.toml"
   echo 'fn main() { println!("{}", carrack_redirect::version()); }' >"$work/consumer/src/main.rs"
   [ "$(cd "$work/consumer" && cargo run -q)" = 0.1.0 ] || fail "the crate did not build"
+  local module
+  module=$(GOPATH="$work/gopath" GOCACHE="$work/gocache" GOMODCACHE="$work/gomodcache-$1" GOFLAGS=-modcacherw \
+    GOPROXY="$base/go/acme/mods" GONOSUMDB=corp.example GOTOOLCHAIN=local \
+    go mod download -json corp.example/redirect@v1.0.0) || fail "go mod download failed: $module"
+  cmp -s "$(echo "$module" | jq -r .Dir)/data.bin" "$work/gomod/data.bin" || fail "go downloaded other bytes"
 }
-# A 4 MiB layer for each platform, and 1 MiB each for the tarball and the crate.
-pulled=$((10 * 1048576))
+# A 4 MiB layer for each platform, and 1 MiB each for the tarball, the crate, and the module zip.
+pulled=$((11 * 1048576))
 budget=$((256 * 1024))
 
-step "docker pull (both platforms), npm install, and cargo build with redirects"
+step "docker pull (both platforms), npm install, cargo build, and go mod download with redirects"
 before=$(counted "$work/carrack.bytes")
 consume direct
 sent=$(($(counted "$work/carrack.bytes") - before))
