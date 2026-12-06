@@ -101,8 +101,7 @@ pub async fn manifest(access: &Access, lua: Option<&str>, form: Form, headers: &
         Ok(None) => return Err(LuaRocksError::not_found(file)),
         Err(Error::Upstream(message)) => {
             tracing::warn!(file, error = %message, "upstream unavailable; serving a manifest of the cached rocks");
-            let manifests = &access.server.manifests;
-            let rendered = manifests.get(access.carrack(), &access.org, &access.registry, lua, form).await?;
+            let rendered = access.manifest(lua, form).await?;
             return Ok(with_status(manifest::respond(&rendered, form, headers), CacheStatus::Stale));
         }
         Err(err) => return Err(err.into()),

@@ -491,6 +491,64 @@ async fn caches_a_rocks_server() {
     );
 }
 
+/// Manifests list only the rocks the caller may read, in every form; a
+/// cache's upstream manifest, which cannot be narrowed, is served only to
+/// callers who may read every rock.
+#[tokio::test]
+async fn manifests_follow_package_grants() {
+    let upstream = Upstream::start().await;
+    let server = start(false).await;
+    server.registry("rocks", None).await;
+    server.registry("lr", Some(&upstream.base)).await;
+    let writer = server.token(&["read", "write"]).await;
+    let reader = server.token(&["read"]).await;
+    let grants = json!([{ "registries": "*", "packages": "team-*", "actions": ["read"] }]);
+    let narrow = server
+        .api(Method::POST, "/api/v1/orgs/acme/tokens", Some(json!({ "name": "narrow", "grants": grants })))
+        .await["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for name in ["lpeg", "team-a"] {
+        let (status, body) =
+            server.put(&format!("rocks/{name}-1.0-1.rockspec"), &writer, rockspec(name, "1.0-1", "")).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let listed = |text: &str| (text.contains("team-a"), text.contains("lpeg"));
+    for path in ["rocks/manifest", "rocks/manifest-5.4", "rocks/manifest.json", "rocks/manifest-5.4.zip"] {
+        let full = server.get(path, Some(&reader)).await.bytes().await.unwrap();
+        let narrowed = server.get(path, Some(&narrow)).await.bytes().await.unwrap();
+        let (full, narrowed) = if path.ends_with(".zip") {
+            let unzip = |zipped: Bytes| {
+                let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
+                let mut text = String::new();
+                archive.by_index(0).unwrap().read_to_string(&mut text).unwrap();
+                text
+            };
+            (unzip(full), unzip(narrowed))
+        } else {
+            (String::from_utf8(full.to_vec()).unwrap(), String::from_utf8(narrowed.to_vec()).unwrap())
+        };
+        assert_eq!(listed(&full), (true, true), "{path}: {full}");
+        assert_eq!(listed(&narrowed), (true, false), "{path}: {narrowed}");
+    }
+    // The full manifest is still the one rendered for everyone.
+    assert_eq!(versions_in(&server.text("rocks/manifest").await, "lpeg"), ["1.0-1"]);
+
+    let manifest = "repository = { inspect = { [\"3.1.3-0\"] = { { arch = \"rockspec\" } } } }\n";
+    upstream.put("/manifest", manifest);
+    let spec = rockspec("inspect", "3.1.3-0", "");
+    upstream.put("/inspect-3.1.3-0.rockspec", spec.clone());
+    assert_eq!(server.get("lr/manifest", Some(&reader)).await.text().await.unwrap(), manifest);
+    assert_eq!(server.text("lr/inspect-3.1.3-0.rockspec").await.as_bytes(), spec);
+    let response = server.get("lr/manifest", Some(&narrow)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("x-carrack-cache").is_none(), "not the upstream's manifest");
+    let text = response.text().await.unwrap();
+    assert!(text.starts_with("commands = {}") && !text.contains("inspect"), "{text}");
+    assert_eq!(upstream.hits("/manifest"), 1);
+}
+
 #[tokio::test]
 async fn downloads_redirect_with_a_302() {
     let server = start(true).await;

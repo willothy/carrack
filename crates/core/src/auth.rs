@@ -331,6 +331,26 @@ impl Principal {
         })
     }
 
+    /// Whether `can` holds for every package of `registry` at once: what a
+    /// listing the server cannot filter per package needs, such as a
+    /// pull-through cache passing on its upstream's index.
+    pub fn can_every_package(&self, registry: &Registry, action: Action) -> bool {
+        if action == Action::Read && registry.visibility == Visibility::Public {
+            return true;
+        }
+        let every = |g: &Grant| g.packages == "*" && g.allows(&registry.slug, None, action);
+        self.credential().is_some_and(|c| {
+            c.token.instance_admin
+                || (c.in_org(&registry.org_id)
+                    && c.token_allows(every)
+                    && c.owner_allows(&registry.org_id, |u| match u.role {
+                        Some(Role::Admin) => true,
+                        Some(Role::Member) => u.grants.iter().any(every),
+                        None => false,
+                    }))
+        })
+    }
+
     /// Who audit events name: the user when there is one, with the
     /// credential they used, else the token.
     pub fn actor(&self) -> Actor {
@@ -598,6 +618,40 @@ mod tests {
         assert_eq!(unbound.actor().kind, ActorKind::Token);
         assert_eq!(admin.actor().kind, ActorKind::User);
         assert_eq!(admin.actor().token.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn every_package_needs_grants_over_all_packages() {
+        let mut registry = Registry {
+            id: "r".into(),
+            org_id: "org".into(),
+            slug: "rocks".into(),
+            format: crate::model::RegistryFormat::LuaRocks,
+            visibility: Visibility::Private,
+            description: None,
+            created_at: Utc::now(),
+            upstream: None,
+        };
+        let read = |packages: &str| Grant {
+            registries: "rocks".into(),
+            packages: packages.into(),
+            actions: vec![Action::Read],
+        };
+        let every = credential(TokenKind::Api, vec![read("*")], None);
+        assert!(every.can_every_package(&registry, Action::Read));
+        assert!(!every.can_every_package(&registry, Action::Write));
+        let some = credential(TokenKind::Api, vec![read("team-*")], None);
+        assert!(some.can(&registry, None, Action::Read) && some.can(&registry, Some("team-a"), Action::Read));
+        assert!(!some.can_every_package(&registry, Action::Read));
+        let member = credential(TokenKind::Session, vec![], Some(access(Some(Role::Member), vec![read("team-*")])));
+        assert!(!member.can_every_package(&registry, Action::Read));
+        let admin = credential(TokenKind::Session, vec![], Some(access(Some(Role::Admin), vec![])));
+        assert!(admin.can_every_package(&registry, Action::Delete));
+        registry.visibility = Visibility::Public;
+        assert!(
+            some.can_every_package(&registry, Action::Read)
+                && Principal::Anonymous.can_every_package(&registry, Action::Read)
+        );
     }
 
     #[test]

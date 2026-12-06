@@ -10,7 +10,11 @@ use carrack_core::{
 };
 use serde_json::Value;
 
-use crate::{LuaRocksError, Result, Server, names::RockFile};
+use crate::{
+    LuaRocksError, Result, Server,
+    manifest::Rendered,
+    names::{Form, RockFile},
+};
 
 /// An authenticated request against one LuaRocks registry.
 pub struct Access {
@@ -86,6 +90,19 @@ impl Access {
             return self.authorize(None, Action::Write);
         }
         Ok(())
+    }
+
+    /// Whether the caller may read every package here, so that a listing
+    /// needs no filtering.
+    pub fn reads_every_package(&self) -> bool {
+        self.ctx.principal.can_every_package(&self.registry, Action::Read)
+    }
+
+    /// The registry's manifest of the packages the caller may read.
+    pub async fn manifest(&self, lua: Option<&str>, form: Form) -> Result<Rendered> {
+        let every = self.reads_every_package();
+        let readable = |name: &str| every || self.ctx.principal.can(&self.registry, Some(name), Action::Read);
+        self.server.manifests.get(self.carrack(), &self.org, &self.registry, lua, form, readable).await
     }
 
     pub async fn package(&self, name: &str) -> Result<Option<Package>> {

@@ -17,11 +17,12 @@ use crate::{
 
 pub async fn manifest(access: &Access, lua: Option<&str>, form: Form, headers: &HeaderMap) -> Result<Response> {
     access.authorize(None, Action::Read)?;
-    if access.registry.upstream.is_some() {
+    if access.registry.upstream.is_some() && access.reads_every_package() {
         return upstream::manifest(access, lua, form, headers).await;
     }
-    let rendered = access.server.manifests.get(access.carrack(), &access.org, &access.registry, lua, form).await?;
-    Ok(manifest::respond(&rendered, form, headers))
+    // A cache's upstream manifest cannot be narrowed to the caller's grants,
+    // so a caller who may read only some packages gets the cached ones.
+    Ok(manifest::respond(&access.manifest(lua, form).await?, form, headers))
 }
 
 pub async fn file(access: &Access, file: &RockFile) -> Result<Response> {

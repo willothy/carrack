@@ -104,7 +104,9 @@ pub struct Manifests {
 
 impl Manifests {
     /// The manifest of `registry` for `lua` (every version when `None`) in
-    /// `form`, as of now.
+    /// `form`, as of now, listing only the packages `readable` allows. A
+    /// manifest listing every package is rendered once per state; one the
+    /// caller's grants narrow is rendered for the request.
     pub async fn get(
         &self,
         carrack: &Arc<Carrack>,
@@ -112,8 +114,18 @@ impl Manifests {
         registry: &Registry,
         lua: Option<&str>,
         form: Form,
+        readable: impl Fn(&str) -> bool,
     ) -> Result<Rendered> {
         let snapshot = self.snapshot(carrack, org, registry).await?;
+        if snapshot.state.packages.keys().any(|name| !readable(name)) {
+            let packages = snapshot.state.packages.iter().filter(|(name, _)| readable(name));
+            let state = State {
+                seq: snapshot.state.seq,
+                updated_at: snapshot.state.updated_at,
+                packages: packages.map(|(name, versions)| (name.clone(), versions.clone())).collect(),
+            };
+            return Ok(render(&state, lua, form));
+        }
         let key = (lua.map(str::to_owned), form);
         if let Some(rendered) = snapshot.rendered.lock().expect("render cache poisoned").get(&key) {
             return Ok(rendered.clone());
