@@ -549,6 +549,37 @@ async fn manifests_follow_package_grants() {
     assert_eq!(upstream.hits("/manifest"), 1);
 }
 
+/// Versions luarocks cannot tell apart (`1.0-1`, `1.0.0-1`, `1.0-01`) are one
+/// version: a lookalike of a published version is refused, and so is a
+/// lookalike of a deleted one, which would otherwise revive it.
+#[tokio::test]
+async fn lookalike_versions_are_one_version() {
+    let server = start(false).await;
+    server.registry("rocks", None).await;
+    let writer = server.token(&["read", "write"]).await;
+    let upload = |version: &'static str| {
+        let (server, writer) = (&server, &writer);
+        async move { server.put(&format!("rocks/lpeg-{version}.rockspec"), writer, rockspec("lpeg", version, "")).await }
+    };
+    assert_eq!(upload("1.0-1").await.0, StatusCode::CREATED);
+    for lookalike in ["1.0.0-1", "1.0-01"] {
+        let (status, body) = upload(lookalike).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{lookalike}: {body}");
+        assert!(body.to_string().contains("1.0-1"), "{body}");
+    }
+    let (_, body) = server.call("rocks", &writer, "check_rockspec?package=lpeg&version=1.0.0-1", &[]).await;
+    assert_eq!(body["version"]["version_name"], "1.0-1", "{body}");
+    server.api(Method::DELETE, "/api/v1/orgs/acme/registries/rocks/packages/lpeg/versions/1.0-1", None).await;
+    for lookalike in ["1.0-1", "1.0.0-1", "1.0-01"] {
+        let (status, body) = upload(lookalike).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{lookalike}: {body}");
+        assert!(body.to_string().contains("deleted"), "{body}");
+    }
+    let src = rock("lpeg", "1.0.0-1", &rockspec("lpeg", "1.0.0-1", ""), "src");
+    assert_eq!(server.put("rocks/lpeg-1.0.0-1.src.rock", &writer, src).await.0, StatusCode::CONFLICT);
+    assert_eq!(upload("1.0-2").await.0, StatusCode::CREATED);
+}
+
 #[tokio::test]
 async fn downloads_redirect_with_a_302() {
     let server = start(true).await;

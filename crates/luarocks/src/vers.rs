@@ -99,6 +99,13 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     Version::parse(a).cmp_parts(&Version::parse(b))
 }
 
+/// Whether LuaRocks cannot tell two versions apart: neither sorts before the
+/// other (`1.0-1` and `1.0.0-1`, `1.0-1` and `1.0-01`), so a client asking
+/// for one may be given the other.
+pub fn same(a: &str, b: &str) -> bool {
+    compare(a, b) == Ordering::Equal
+}
+
 #[derive(Clone, Debug)]
 pub struct Constraint {
     op: &'static str,
@@ -179,6 +186,16 @@ mod tests {
         }
         assert_eq!(compare("1.0-1", "1-1"), Ordering::Equal);
         assert_eq!(compare("1.0", "1.0-3"), Ordering::Equal);
+    }
+
+    #[test]
+    fn lookalikes_are_the_same() {
+        for (a, b) in [("1.0-1", "1.0.0-1"), ("1.0-1", "1.0-01"), ("1_0-1", "1.0-1"), ("1.0-1", "1.0.0.0-1")] {
+            assert!(same(a, b), "{a} {b}");
+        }
+        for (a, b) in [("1.0-1", "1.0-2"), ("1.0-1", "1.0.1-1"), ("1.0-1", "1.0rc1-1"), ("1.0-1", "10-1")] {
+            assert!(!same(a, b), "{a} {b}");
+        }
     }
 
     #[test]

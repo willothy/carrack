@@ -21,7 +21,7 @@ use crate::{
     names::{self, File, RockFile},
     publish::{MAX_ROCK, MAX_SIGNATURE},
     registry::Access,
-    upload,
+    upload, vers,
 };
 
 /// The newest upload client, which luarocks compares with its own to warn
@@ -89,7 +89,8 @@ fn version_json(version: &Version) -> Value {
     json!({ "id": version_number(version), "version_name": version.version })
 }
 
-/// `check_rockspec?package=&version=`: what of the upload exists already.
+/// `check_rockspec?package=&version=`: what of the upload exists already. A
+/// version luarocks cannot tell from the one asked about counts as it.
 pub async fn check_rockspec(access: &Access, query: &HashMap<String, String>) -> Result<Json<Value>> {
     let field = |key: &str| {
         query
@@ -105,7 +106,12 @@ pub async fn check_rockspec(access: &Access, query: &HashMap<String, String>) ->
     let mut answer = json!({});
     if let Some(package) = access.package(&name).await? {
         answer["module"] = module_json(access, &package.name);
-        if let Some(version) = access.carrack().meta.version(&package.id, &number).await? {
+        let versions = access.carrack().meta.list_versions(&package.id).await?;
+        if let Some(version) = versions
+            .iter()
+            .find(|v| v.version == number)
+            .or_else(|| versions.iter().find(|v| vers::same(&v.version, &number)))
+        {
             answer["version"] = version_json(&version);
         }
     }

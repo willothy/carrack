@@ -20,6 +20,7 @@ use crate::{
     LuaRocksError, Result,
     names::{RockFile, file_name},
     rockspec::Rockspec,
+    vers,
 };
 
 /// The largest rock Carrack takes; binary rocks carry compiled libraries.
@@ -90,21 +91,33 @@ pub async fn rockspec(
     let (name, number) = (spec.name(), spec.version());
     let digest = Digest::sha256(&text);
     let meta = &carrack.meta;
-    if let Some(package) = meta.package(&registry.id, &name).await?
-        && let Some(existing) = meta.version(&package.id, &number).await?
-    {
-        if existing.digest.as_ref() == Some(&digest) {
-            return Ok((existing, false));
+    let hosted = registry.upstream.is_none();
+    if let Some(package) = meta.package(&registry.id, &name).await? {
+        if let Some(existing) = meta.version(&package.id, &number).await? {
+            if existing.digest.as_ref() == Some(&digest) {
+                return Ok((existing, false));
+            }
+            return Err(republish(&name, &number));
         }
-        return Err(republish(&name, &number));
+        // A cache keeps whatever its upstream publishes.
+        if hosted
+            && let Some(other) =
+                meta.list_versions(&package.id).await?.into_iter().find(|v| vers::same(&v.version, &number))
+        {
+            return Err(LuaRocksError::conflict(format!(
+                "{name} {number} is the same version to luarocks as the existing {}; upload a new revision instead",
+                other.version
+            )));
+        }
     }
-    if registry.upstream.is_none()
+    if hosted
         && let Some(deleted) =
-            meta.version_tombstones(&registry.id, &name).await?.into_iter().find(|t| t.version == number)
+            meta.version_tombstones(&registry.id, &name).await?.into_iter().find(|t| vers::same(&t.version, &number))
     {
         return Err(LuaRocksError::conflict(format!(
-            "{name} {number} was deleted on {}; a deleted version cannot be uploaded again, so upload a new \
-             revision instead",
+            "{name} {} was deleted on {}; a deleted version (or one luarocks cannot tell from it) cannot be uploaded \
+             again, so upload a new revision instead",
+            deleted.version,
             deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")
         )));
     }
