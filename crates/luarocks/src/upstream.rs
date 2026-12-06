@@ -21,6 +21,7 @@ use carrack_core::{
     audit::{Actor, AuditRecord},
     auth::Action,
     digest::Algorithm,
+    limits::cpu_bound,
     model::{Registry, RegistryFormat, Version},
     outbound,
     upstream::{self, CACHE_HEADER, CacheStatus, Document, Fetched, Source},
@@ -160,7 +161,10 @@ async fn cached_version(access: &Access, name: &str, number: &str) -> Result<Ver
         }
         let text: Vec<Bytes> = capped(response, limit, url.clone()).try_collect().await?;
         let text = Bytes::from(text.concat());
-        let spec = Rockspec::parse(&text).map_err(|err| Error::upstream(format!("{url}: {err}")))?;
+        let source = text.clone();
+        let spec = cpu_bound(move || Rockspec::parse(&source))
+            .await?
+            .map_err(|err| Error::upstream(format!("{url}: {err}")))?;
         if spec.name() != file.name || spec.version() != file.version {
             return Err(Error::upstream(format!("{url} is the rockspec of {} {}", spec.name(), spec.version())));
         }
@@ -213,7 +217,9 @@ pub async fn file(access: &Access, file: &RockFile) -> Result<Response> {
     let record = move |digest: carrack_core::Digest, _size: u64| async move {
         let content = carrack.blobs.read(&digest).await?;
         if !wanted.is_signature() {
-            rock::rockspec(&content, &wanted.name, &wanted.version)
+            let (rock, name, number) = (content.clone(), wanted.name.clone(), wanted.version.clone());
+            cpu_bound(move || rock::rockspec(&rock, &name, &number))
+                .await?
                 .map_err(|err| Error::upstream(format!("refusing to cache {}: {err}", wanted.file_name())))?;
         }
         let audit = writer_audit(&registry, &org);

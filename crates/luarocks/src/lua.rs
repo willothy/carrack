@@ -4,11 +4,23 @@
 //! running any code. A rockspec that calls a function or uses control flow is
 //! refused with the line it was found on.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// A rockspec larger than this is refused before it is read.
 pub const MAX_SOURCE: usize = 1024 * 1024;
-const MAX_DEPTH: usize = 64;
+/// How deeply expressions and tables may nest, counted over every recursive
+/// path of the parser.
+const MAX_DEPTH: usize = 200;
+/// The most values an evaluation may create or copy, counting a copy of a
+/// table by everything in it.
+const MAX_NODES: usize = 100_000;
+/// The most string bytes an evaluation may create or copy.
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// How long one evaluation may run.
+const TIME_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lua {
@@ -23,13 +35,19 @@ pub enum Lua {
 pub struct Table {
     /// Positional entries, from 1.
     pub array: Vec<Lua>,
-    /// Keyed entries in source order; a later assignment replaces an earlier one.
+    /// Keyed entries in the order their keys first appeared; a later
+    /// assignment replaces the value in place.
     pub fields: Vec<(String, Lua)>,
+    index: HashMap<String, usize>,
 }
 
 impl Table {
     pub fn get(&self, key: &str) -> Option<&Lua> {
-        self.fields.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.index.get(key).map(|at| &self.fields[*at].1)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Lua> {
+        self.index.get(key).map(|at| &mut self.fields[*at].1)
     }
 
     fn set(&mut self, key: Key, value: Lua) {
@@ -48,17 +66,48 @@ impl Table {
     }
 
     fn set_field(&mut self, key: String, value: Lua) {
-        self.fields.retain(|(k, _)| *k != key);
-        self.fields.push((key, value));
-    }
-
-    fn lookup(&self, key: &Key) -> Lua {
-        match key {
-            Key::Index(i) if *i >= 1 && (*i as usize) <= self.array.len() => self.array[*i as usize - 1].clone(),
-            Key::Index(i) => self.get(&i.to_string()).cloned().unwrap_or(Lua::Nil),
-            Key::Name(name) => self.get(name).cloned().unwrap_or(Lua::Nil),
+        match self.index.get(&key) {
+            Some(at) => self.fields[*at].1 = value,
+            None => {
+                self.index.insert(key.clone(), self.fields.len());
+                self.fields.push((key, value));
+            }
         }
     }
+
+    fn lookup(&self, key: &Key) -> Option<&Lua> {
+        match key {
+            Key::Index(i) if *i >= 1 && (*i as usize) <= self.array.len() => Some(&self.array[*i as usize - 1]),
+            Key::Index(i) => self.get(&i.to_string()),
+            Key::Name(name) => self.get(name),
+        }
+    }
+}
+
+/// A copy of `value` with its cost as (values, string bytes), or `None` when
+/// it would pass `left`. The cost is counted before anything is copied, and
+/// the count stops at the limit.
+fn copy_within(value: &Lua, (limit, bytes): (usize, usize)) -> Option<(Lua, usize, usize)> {
+    let (mut n, mut b) = (0usize, 0usize);
+    let mut stack = vec![value];
+    while let Some(next) = stack.pop() {
+        n += 1;
+        match next {
+            Lua::Str(s) => b += s.len(),
+            Lua::Table(t) => {
+                stack.extend(t.array.iter());
+                for (key, value) in &t.fields {
+                    b += key.len();
+                    stack.push(value);
+                }
+            }
+            _ => {}
+        }
+        if n > limit || b > bytes {
+            return None;
+        }
+    }
+    Some((value.clone(), n, b))
 }
 
 impl Lua {
@@ -293,11 +342,13 @@ impl<'a> Lexer<'a> {
                             }
                         }
                         b'x' => {
+                            // Exactly two hex digits, as Lua reads them (no sign).
                             let hex = [self.bump(), self.bump()];
-                            match u8::from_str_radix(std::str::from_utf8(&hex).unwrap_or("x"), 16) {
-                                Ok(b) => out.push(b),
-                                Err(_) => return self.error("bad \\x escape"),
+                            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                                return self.error("hexadecimal digit expected in \\x escape");
                             }
+                            let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+                            out.push(digit(hex[0]) * 16 + digit(hex[1]));
                         }
                         b'0'..=b'9' => {
                             let mut n = u32::from(e - b'0');
@@ -344,6 +395,9 @@ struct Parser<'a> {
     globals: Table,
     locals: HashMap<String, Lua>,
     depth: usize,
+    nodes: usize,
+    bytes: usize,
+    deadline: Instant,
 }
 
 /// Evaluates a rockspec's source and returns its globals.
@@ -353,7 +407,17 @@ pub fn eval(source: &[u8]) -> Result<Table> {
     }
     let mut lexer = Lexer { src: source, pos: 0, line: 1 };
     let (token, line) = lexer.next()?;
-    let mut parser = Parser { lexer, token, line, globals: Table::default(), locals: HashMap::new(), depth: 0 };
+    let mut parser = Parser {
+        lexer,
+        token,
+        line,
+        globals: Table::default(),
+        locals: HashMap::new(),
+        depth: 0,
+        nodes: 0,
+        bytes: 0,
+        deadline: Instant::now() + TIME_LIMIT,
+    };
     parser.chunk()?;
     Ok(parser.globals)
 }
@@ -363,7 +427,45 @@ impl Parser<'_> {
         Err(LuaError { line: self.line, message: message.into() })
     }
 
+    /// Counts what an evaluation creates or copies against its budget.
+    fn charge(&mut self, nodes: usize, bytes: usize) -> Result<()> {
+        self.nodes += nodes;
+        self.bytes += bytes;
+        if self.nodes > MAX_NODES || self.bytes > MAX_BYTES {
+            return self.over_budget();
+        }
+        Ok(())
+    }
+
+    fn over_budget<T>(&self) -> Result<T> {
+        self.error(format!("the rockspec builds more than {MAX_NODES} values or {} MiB of strings", MAX_BYTES >> 20))
+    }
+
+    /// Takes a copy `copy_within` made, charging for it.
+    fn copied(&mut self, copy: Option<(Lua, usize, usize)>) -> Result<Lua> {
+        let Some((value, nodes, bytes)) = copy else {
+            return self.over_budget();
+        };
+        self.charge(nodes, bytes)?;
+        Ok(value)
+    }
+
+    fn budget_left(&self) -> (usize, usize) {
+        (MAX_NODES.saturating_sub(self.nodes), MAX_BYTES.saturating_sub(self.bytes))
+    }
+
+    fn enter(&mut self) -> Result<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return self.error("nested too deeply");
+        }
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<Token> {
+        if Instant::now() > self.deadline {
+            return self.error("took too long to read");
+        }
         let (next, line) = self.lexer.next()?;
         self.line = line;
         Ok(std::mem::replace(&mut self.token, next))
@@ -456,11 +558,10 @@ impl Parser<'_> {
         let root = match self.locals.get_mut(&name) {
             Some(local) => local,
             None => {
-                if self.globals.get(&name).is_none() {
+                let Some(global) = self.globals.get_mut(&name) else {
                     return Err(LuaError { line, message: format!("`{name}` is not a table") });
-                }
-                let at = self.globals.fields.iter().rposition(|(k, _)| *k == name).expect("present");
-                &mut self.globals.fields[at].1
+                };
+                global
             }
         };
         let mut target = root;
@@ -479,10 +580,10 @@ impl Parser<'_> {
                         Key::Index(i) => i.to_string(),
                         Key::Name(n) => n,
                     };
-                    let Some(at) = table.fields.iter().rposition(|(k, _)| *k == name) else {
+                    let Some(field) = table.get_mut(&name) else {
                         return Err(LuaError { line, message: format!("indexing a nil field `{name}`") });
                     };
-                    &mut table.fields[at].1
+                    field
                 }
             };
         }
@@ -513,17 +614,22 @@ impl Parser<'_> {
 
     /// Concatenation (right associative) over simple expressions.
     fn expr(&mut self) -> Result<Lua> {
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return self.error("nested too deeply");
-        }
+        self.enter()?;
+        let value = self.concatenation();
+        self.depth -= 1;
+        value
+    }
+
+    fn concatenation(&mut self) -> Result<Lua> {
         let left = self.simple()?;
         let value = if self.is("..") {
             self.advance()?;
             let right = self.expr()?;
             match (to_text(&left), to_text(&right)) {
-                (Some(a), Some(b)) if a.len() + b.len() <= MAX_SOURCE => Lua::Str(a + &b),
-                (Some(_), Some(_)) => return self.error("string too long"),
+                (Some(a), Some(b)) => {
+                    self.charge(1, a.len() + b.len())?;
+                    Lua::Str(a + &b)
+                }
                 _ => {
                     return self.error(format!(
                         "attempt to concatenate a {} with a {}",
@@ -539,15 +645,27 @@ impl Parser<'_> {
         } else {
             left
         };
-        self.depth -= 1;
         Ok(value)
     }
 
     fn simple(&mut self) -> Result<Lua> {
+        self.enter()?;
+        let value = self.primary();
+        self.depth -= 1;
+        value
+    }
+
+    fn primary(&mut self) -> Result<Lua> {
         let token = self.advance()?;
         let mut value = match token {
-            Token::Str(s) => Lua::Str(s),
-            Token::Number(n) => Lua::Number(n),
+            Token::Str(s) => {
+                self.charge(1, s.len())?;
+                Lua::Str(s)
+            }
+            Token::Number(n) => {
+                self.charge(1, 0)?;
+                Lua::Number(n)
+            }
             Token::Sym("-") => match self.simple()? {
                 Lua::Number(n) => Lua::Number(-n),
                 other => return self.error(format!("attempt to negate a {}", other.type_name())),
@@ -563,14 +681,17 @@ impl Parser<'_> {
                 "true" => Lua::Bool(true),
                 "false" => Lua::Bool(false),
                 n if is_keyword(n) => return self.error(unsupported(&format!("`{n}`"))),
-                n => match self.locals.get(n).cloned().or_else(|| self.globals.get(n).cloned()) {
-                    Some(value) => value,
-                    // Standard library functions (`os`, `io`, `string`) do not exist here.
-                    None if self.is(".") || self.is(":") || self.is("(") || self.is("[") => {
-                        return self.error(unsupported(&format!("`{n}`")));
+                n => {
+                    match self.locals.get(n).or_else(|| self.globals.get(n)).map(|v| copy_within(v, self.budget_left()))
+                    {
+                        Some(copy) => self.copied(copy)?,
+                        // Standard library functions (`os`, `io`, `string`) do not exist here.
+                        None if self.is(".") || self.is(":") || self.is("(") || self.is("[") => {
+                            return self.error(unsupported(&format!("`{n}`")));
+                        }
+                        None => Lua::Nil,
                     }
-                    None => Lua::Nil,
-                },
+                }
             },
             other => return self.error(format!("unexpected {}", describe(&other))),
         };
@@ -589,15 +710,27 @@ impl Parser<'_> {
                 return Ok(value);
             };
             value = match &value {
-                Lua::Table(table) => table.lookup(&key),
+                Lua::Table(table) => match table.lookup(&key).map(|found| copy_within(found, self.budget_left())) {
+                    Some(copy) => self.copied(copy)?,
+                    None => Lua::Nil,
+                },
                 other => return self.error(format!("attempt to index a {} value", other.type_name())),
             };
         }
     }
 
     fn table(&mut self) -> Result<Table> {
+        self.enter()?;
+        let table = self.constructor();
+        self.depth -= 1;
+        table
+    }
+
+    fn constructor(&mut self) -> Result<Table> {
+        self.charge(1, 0)?;
         let mut table = Table::default();
         while !self.is("}") {
+            self.charge(1, 0)?;
             let entry = if self.is("[") {
                 self.advance()?;
                 let key = self.expr()?;
@@ -781,6 +914,70 @@ x = -0x10
         assert!(eval(deep.as_bytes()).is_err());
         let nested = format!("x = {}1{}", "(".repeat(100), ")".repeat(100));
         assert!(eval(nested.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn hex_escapes_take_two_digits() {
+        for src in ["a = \"\\xg1\"", "a = \"\\x4\"", "a = \"\\x\"", "a = \"\\x+1\""] {
+            let err = eval(src.as_bytes()).unwrap_err();
+            assert!(err.message.contains("hexadecimal digit"), "{src}: {err}");
+        }
+    }
+
+    #[test]
+    fn keys_keep_their_first_position() {
+        let spec = eval_ok("t = { a = 1, b = 2, a = 3 }\nt.c = 4\nt.a = 5\nt.b = nil");
+        let t = spec.get("t").and_then(Lua::as_table).unwrap();
+        let keys: Vec<_> = t.fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c"]);
+        assert_eq!((t.get("a"), t.get("b")), (Some(&Lua::Number(5.0)), Some(&Lua::Nil)));
+    }
+
+    /// Hostile rockspecs are refused quickly, without building what they describe.
+    fn refused_fast(src: &str, message: &str) {
+        let started = Instant::now();
+        let err = eval(src.as_bytes()).unwrap_err();
+        assert!(err.message.contains(message), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn refuses_deep_unary_minus() {
+        refused_fast(&format!("x = {}1", "- ".repeat(4000)), "nested too deeply");
+        refused_fast(&format!("x = {}1", "- (".repeat(1000)), "nested too deeply");
+    }
+
+    #[test]
+    fn refuses_nested_local_bombs() {
+        let mut src = String::from("local a0 = { 1, 1, 1, 1, 1, 1, 1, 1 }\n");
+        for i in 1..12 {
+            let p = format!("a{}", i - 1);
+            src.push_str(&format!("local a{i} = {{ {p}, {p}, {p}, {p}, {p}, {p}, {p}, {p} }}\n"));
+        }
+        src.push_str("x = a11\n");
+        refused_fast(&src, "more than");
+    }
+
+    #[test]
+    fn refuses_repeated_large_strings() {
+        let mut src = format!("local s = \"{}\"\nx = {{", "a".repeat(64 * 1024));
+        src.push_str(&" s,".repeat(2000));
+        src.push('}');
+        refused_fast(&src, "more than");
+        let mut concat = format!("local s = \"{}\"\nx = s", "a".repeat(64 * 1024));
+        concat.push_str(&" .. s".repeat(2000));
+        refused_fast(&concat, "more than");
+    }
+
+    #[test]
+    fn refuses_huge_tables() {
+        let mut src = String::from("x = {");
+        for i in 0..100_000 {
+            src.push_str(&format!("k{i}=1,"));
+        }
+        src.push('}');
+        assert!(src.len() < MAX_SOURCE);
+        refused_fast(&src, "more than");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use axum::{
 use bytes::Bytes;
 use carrack_core::{
     auth::Action,
-    limits::UploadSlot,
+    limits::{UploadSlot, cpu_bound},
     model::{RegistryFormat, Version},
 };
 use serde_json::Value;
@@ -56,7 +56,9 @@ pub async fn rockspec(access: &Access, text: Bytes, spec: &Rockspec) -> Result<V
 /// when the version does not exist yet.
 pub async fn rock(access: &Access, file: &RockFile, content: Bytes) -> Result<bool> {
     access.authorize(Some(&file.name), Action::Write)?;
-    let (text, spec) = rock::rockspec(&content, &file.name, &file.version).map_err(LuaRocksError::invalid)?;
+    let (rock, name, number) = (content.clone(), file.name.clone(), file.version.clone());
+    let (text, spec) =
+        cpu_bound(move || rock::rockspec(&rock, &name, &number)).await?.map_err(LuaRocksError::invalid)?;
     let version = match access.version(&file.name, &file.version).await? {
         Some((_, version)) => version,
         None => rockspec(access, text, &spec).await?,
@@ -106,7 +108,8 @@ pub async fn put(access: &Access, file: File, body: Body) -> Result<StatusCode> 
         )
     })?;
     let created = if file.key == "rockspec" {
-        let spec = Rockspec::parse(&content).map_err(LuaRocksError::invalid)?;
+        let source = content.clone();
+        let spec = cpu_bound(move || Rockspec::parse(&source)).await?.map_err(LuaRocksError::invalid)?;
         if spec.name() != file.name || spec.version() != file.version {
             return Err(LuaRocksError::invalid(format!(
                 "the rockspec is for {} {}, not {} {}",

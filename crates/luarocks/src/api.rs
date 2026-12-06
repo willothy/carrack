@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
 };
 use bytes::{Bytes, BytesMut};
-use carrack_core::{Ctx, Error, auth::Action, model::Version};
+use carrack_core::{Ctx, Error, auth::Action, limits::cpu_bound, model::Version};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -166,7 +166,8 @@ pub async fn upload_rockspec(access: &Access, request: Request) -> Result<Json<V
         }
     }
     let text = text.ok_or_else(|| LuaRocksError::invalid("rockspec_file is missing"))?;
-    let spec = crate::rockspec::Rockspec::parse(&text).map_err(LuaRocksError::invalid)?;
+    let source = text.clone();
+    let spec = cpu_bound(move || crate::rockspec::Rockspec::parse(&source)).await?.map_err(LuaRocksError::invalid)?;
     let name = spec.name();
     access.authorize(Some(&name), Action::Write)?;
     let is_new = access.package(&name).await?.is_none();

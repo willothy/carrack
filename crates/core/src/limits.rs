@@ -15,7 +15,7 @@ const CPU_BOUND_SLOTS: usize = 4;
 const CPU_BOUND_WAIT: Duration = Duration::from_secs(10);
 
 /// Runs CPU-bound work on untrusted input (verifying a SAML response,
-/// parsing IdP metadata) on the blocking pool, at most [`CPU_BOUND_SLOTS`]
+/// parsing IdP metadata, evaluating a rockspec) on the blocking pool, at most [`CPU_BOUND_SLOTS`]
 /// jobs at once, so it never stalls the async runtime that serves every
 /// other request and a flood queues for a slot instead of taking every
 /// blocking thread. A job that waits longer than [`CPU_BOUND_WAIT`] is
@@ -25,7 +25,7 @@ pub async fn cpu_bound<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'sta
     static SLOTS: Semaphore = Semaphore::const_new(CPU_BOUND_SLOTS);
     let _slot = tokio::time::timeout(CPU_BOUND_WAIT, SLOTS.acquire())
         .await
-        .map_err(|_| Error::Upstream("the server is busy verifying other sign-ins; try again".into()))?
+        .map_err(|_| Error::Upstream("the server is busy with other requests; try again".into()))?
         .map_err(|_| Error::internal("the CPU-bound work pool closed"))?;
     tokio::task::spawn_blocking(work).await.map_err(|e| Error::internal(format!("CPU-bound work failed: {e}")))
 }
