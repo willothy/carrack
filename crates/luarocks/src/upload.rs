@@ -6,6 +6,7 @@ use axum::{
 };
 use bytes::Bytes;
 use carrack_core::{
+    Digest,
     auth::Action,
     limits::{UploadSlot, cpu_bound},
     model::{RegistryFormat, Version},
@@ -53,13 +54,22 @@ pub async fn rockspec(access: &Access, text: Bytes, spec: &Rockspec) -> Result<V
 }
 
 /// Adds a rock to its version, publishing the rockspec packed in it first
-/// when the version does not exist yet.
+/// when the version does not exist yet. A rock for a published version must
+/// hold that version's rockspec, byte for byte.
 pub async fn rock(access: &Access, file: &RockFile, content: Bytes) -> Result<bool> {
     access.authorize(Some(&file.name), Action::Write)?;
     let (rock, name, number) = (content.clone(), file.name.clone(), file.version.clone());
     let (text, spec) =
         cpu_bound(move || rock::rockspec(&rock, &name, &number)).await?.map_err(LuaRocksError::invalid)?;
     let version = match access.version(&file.name, &file.version).await? {
+        Some((_, version)) if version.digest != Some(Digest::sha256(&text)) => {
+            return Err(LuaRocksError::conflict(format!(
+                "{} holds a different rockspec than the published {} {}; build the rock from that rockspec",
+                file.file_name(),
+                file.name,
+                file.version
+            )));
+        }
         Some((_, version)) => version,
         None => rockspec(access, text, &spec).await?,
     };

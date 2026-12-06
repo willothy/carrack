@@ -217,9 +217,17 @@ pub async fn file(access: &Access, file: &RockFile) -> Result<Response> {
         let content = carrack.blobs.read(&digest).await?;
         if !wanted.is_signature() {
             let (rock, name, number) = (content.clone(), wanted.name.clone(), wanted.version.clone());
-            cpu_bound(move || rock::rockspec(&rock, &name, &number))
+            let (text, _) = cpu_bound(move || rock::rockspec(&rock, &name, &number))
                 .await?
                 .map_err(|err| Error::upstream(format!("refusing to cache {}: {err}", wanted.file_name())))?;
+            if version.digest != Some(carrack_core::Digest::sha256(&text)) {
+                return Err(Error::upstream(format!(
+                    "refusing to cache {}: it holds a different rockspec than the cached {} {}",
+                    wanted.file_name(),
+                    wanted.name,
+                    wanted.version
+                )));
+            }
         }
         let audit = writer_audit(&registry, &org);
         let writer = Writer { audit: &audit, created_by: None };

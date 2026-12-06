@@ -464,8 +464,16 @@ async fn caches_a_rocks_server() {
     if let Ok(response) = server.http.get(url).basic_auth("token", Some(&reader)).send().await {
         assert!(response.bytes().await.is_err());
     }
+    // Nor is one holding another rockspec for the same version.
+    let other = rock("inspect", "3.1.3-0", &rockspec("inspect", "3.1.3-0", ""), "x");
+    upstream.put("/inspect-3.1.3-0.linux-x86_64.rock", other);
+    let url = format!("{}/luarocks/acme/lr/inspect-3.1.3-0.linux-x86_64.rock", server.base);
+    if let Ok(response) = server.http.get(url).basic_auth("token", Some(&reader)).send().await {
+        assert!(response.bytes().await.is_err());
+    }
     let versions = server.api(Method::GET, "/api/v1/orgs/acme/registries/lr/packages/inspect/versions", None).await;
     assert!(versions[0]["metadata"]["files"].get("all").is_none());
+    assert!(versions[0]["metadata"]["files"].get("linux-x86_64").is_none());
     assert!(versions[0]["metadata"]["files"].get("src").is_some());
 
     // Caches take no uploads.
@@ -578,6 +586,33 @@ async fn lookalike_versions_are_one_version() {
     let src = rock("lpeg", "1.0.0-1", &rockspec("lpeg", "1.0.0-1", ""), "src");
     assert_eq!(server.put("rocks/lpeg-1.0.0-1.src.rock", &writer, src).await.0, StatusCode::CONFLICT);
     assert_eq!(upload("1.0-2").await.0, StatusCode::CREATED);
+}
+
+/// A rock for a published version must hold that version's rockspec, byte
+/// for byte, whichever way it is uploaded.
+#[tokio::test]
+async fn rocks_hold_their_versions_rockspec() {
+    let server = start(false).await;
+    server.registry("rocks", None).await;
+    let writer = server.token(&["read", "write"]).await;
+    let spec = rockspec("lpeg", "1.0-1", "");
+    let (status, body) =
+        server.call("rocks", &writer, "upload", &[("rockspec_file", "lpeg-1.0-1.rockspec", &spec)]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["version"]["id"].as_u64().unwrap();
+    let other = rockspec("lpeg", "1.0-1", "\"lua >= 5.1\"");
+    let (status, body) = server.put("rocks/lpeg-1.0-1.src.rock", &writer, rock("lpeg", "1.0-1", &other, "src")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("different rockspec"), "{body}");
+    let bad = rock("lpeg", "1.0-1", &other, "all");
+    let method = format!("upload_rock/{id}");
+    let (status, body) = server.call("rocks", &writer, &method, &[("rock_file", "lpeg-1.0-1.all.rock", &bad)]).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let good = rock("lpeg", "1.0-1", &spec, "src");
+    assert_eq!(server.put("rocks/lpeg-1.0-1.src.rock", &writer, good).await.0, StatusCode::CREATED);
+    let versions = server.api(Method::GET, "/api/v1/orgs/acme/registries/rocks/packages/lpeg/versions", None).await;
+    let files = versions[0]["metadata"]["files"].as_object().unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["rockspec", "src"]);
 }
 
 #[tokio::test]
