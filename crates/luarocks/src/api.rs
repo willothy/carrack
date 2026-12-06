@@ -112,7 +112,7 @@ pub async fn check_rockspec(access: &Access, query: &HashMap<String, String>) ->
             .find(|v| v.version == number)
             .or_else(|| versions.iter().find(|v| vers::same(&v.version, &number)))
         {
-            answer["version"] = version_json(&version);
+            answer["version"] = version_json(version);
         }
     }
     Ok(Json(answer))
