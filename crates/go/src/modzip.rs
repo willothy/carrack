@@ -52,6 +52,38 @@ pub fn hash_go_mod(contents: &[u8]) -> String {
     hash1(vec![("go.mod".to_owned(), Sha256::digest(contents).into())])
 }
 
+/// `strToFold`: each character replaced by the smallest member of its
+/// simple case-folding orbit (`unicode.SimpleFold`), then ASCII lowercased,
+/// so `ſ` and `s`, `ς` and `σ`, or the Kelvin sign and `k` collide as they do
+/// for the go command. The orbit is the closure of the single-character
+/// upper- and lowercase mappings, except for the Turkic dotted and dotless I,
+/// which Go's `caseOrbit` folds only to themselves.
+fn fold(s: &str) -> String {
+    let single = |mapped: &mut dyn Iterator<Item = char>| match (mapped.next(), mapped.next()) {
+        (Some(c), None) => Some(c),
+        _ => None,
+    };
+    s.chars()
+        .map(|c| {
+            if c == '\u{130}' || c == '\u{131}' {
+                return c;
+            }
+            let mut orbit = vec![c];
+            let mut i = 0;
+            while i < orbit.len() {
+                let at = orbit[i];
+                for next in [single(&mut at.to_lowercase()), single(&mut at.to_uppercase())].into_iter().flatten() {
+                    if !orbit.contains(&next) {
+                        orbit.push(next);
+                    }
+                }
+                i += 1;
+            }
+            orbit.into_iter().min().unwrap_or(c).to_ascii_lowercase()
+        })
+        .collect()
+}
+
 /// Finds case-insensitive collisions and paths that are both a file and a
 /// directory, as `collisionChecker` does.
 #[derive(Default)]
@@ -59,7 +91,7 @@ struct Collisions(HashMap<String, (String, bool)>);
 
 impl Collisions {
     fn check(&mut self, path: &str, is_dir: bool) -> Result<(), String> {
-        let folded = path.to_lowercase();
+        let folded = fold(path);
         match self.0.get(&folded) {
             Some((other, _)) if other != path => {
                 return Err(format!("case-insensitive file name collision: {other:?} and {path:?}"));
@@ -112,6 +144,7 @@ pub fn check(module: &str, version: &str, data: &[u8]) -> Result<Checked, String
         };
         let base = name.rsplit('/').next().unwrap_or(name);
         let problem = problem.or_else(|| match () {
+            _ if is_dir && entry.size != 0 => Some("directory entry has a non-zero size".into()),
             _ if is_dir => None,
             _ if base.eq_ignore_ascii_case("go.mod") && base != name => {
                 Some("go.mod file not in module root directory".into())
@@ -131,7 +164,9 @@ pub fn check(module: &str, version: &str, data: &[u8]) -> Result<Checked, String
             invalid.push(format!("{}: {problem}", entry.name));
             continue;
         }
-        total = total.saturating_add(entry.size);
+        if !is_dir {
+            total = total.saturating_add(entry.size);
+        }
     }
     if !invalid.is_empty() {
         return Err(format!("invalid module zip:\n\t{}", invalid.join("\n\t")));
@@ -291,6 +326,10 @@ mod tests {
             (vec![(&*format!("{m}/a"), &b""[..]), (&*format!("{m}/a/b"), &b""[..])], "both a file and a directory"),
             (vec![(&*format!("{m}/../a.go"), &b""[..])], "not clean"),
             (vec![(&*format!("{m}/a:b.go"), &b""[..])], "invalid char"),
+            (vec![(&*format!("{m}/sub/"), &b"x"[..])], "directory entry has a non-zero size"),
+            (vec![(&*format!("{m}/\u{17f}.go"), &b""[..]), (&*format!("{m}/s.go"), &b""[..])], "collision"),
+            (vec![(&*format!("{m}/\u{3c3}.go"), &b""[..]), (&*format!("{m}/\u{3c2}.go"), &b""[..])], "collision"),
+            (vec![(&*format!("{m}/\u{212a}.go"), &b""[..]), (&*format!("{m}/k.go"), &b""[..])], "collision"),
         ] {
             let err = check("example.com/m", "v1.0.0", &archive(&files)).unwrap_err();
             assert!(err.contains(problem), "{problem}: {err}");
@@ -298,6 +337,19 @@ mod tests {
         let ok = archive(&[(&format!("{m}/a.go"), b"")]);
         assert!(check("example.com/m", "v1.0", &ok).unwrap_err().contains("canonical"));
         assert!(check("example.com/m", "v2.0.0", &ok).unwrap_err().contains("should be v0 or v1"));
+    }
+
+    #[test]
+    fn folds_like_go() {
+        assert_eq!(fold("\u{17f}"), "s");
+        assert_eq!(fold("S"), "s");
+        assert_eq!(fold("\u{3c3}"), fold("\u{3c2}"));
+        assert_eq!(fold("\u{3a3}"), fold("\u{3c2}"));
+        assert_eq!(fold("\u{212a}"), "k");
+        assert_eq!(fold("\u{131}"), "\u{131}", "dotless i folds only to itself, as in Go's caseOrbit");
+        assert_eq!(fold("\u{130}"), "\u{130}", "dotted capital I has no simple fold");
+        assert_eq!(fold("\u{df}"), fold("\u{1e9e}"));
+        assert_ne!(fold("a.go"), fold("b.go"));
     }
 
     #[test]
