@@ -30,7 +30,7 @@ use crate::{
     MavenError, Result,
     access::Access,
     download::{self, cached, text},
-    files::{FileName, Files, Hashes, content_type, parse_checksum},
+    files::{CONTENT_TYPE, FileName, Files, Hashes, parse_checksum},
     path::{Checksum, Coordinates},
     record::{NewFile, record},
 };
@@ -208,7 +208,7 @@ pub async fn file(
     let recorded = hashes.clone();
     let save = move |digest: Digest, size: u64| async move {
         let stored = recorded.lock().expect("hashes poisoned").clone().finish(&digest, size);
-        let link = BlobLink { digest, size: size as i64, media_type: Some(content_type(&file_name).to_owned()) };
+        let link = BlobLink { digest, size: size as i64, media_type: Some(CONTENT_TYPE.to_owned()) };
         carrack.link_blob(&registry, &package, &link).await?;
         let upstream = registry.upstream.as_ref().map(|u| u.url.clone());
         let audit = |action: &str, details: Value| AuditRecord {
@@ -226,6 +226,7 @@ pub async fn file(
             version: &version,
             name: &file_name,
             file: stored,
+            primary: false,
             created_by: None,
             audit: &audit,
             verb: "cache",
@@ -235,8 +236,7 @@ pub async fn file(
     let key = format!("{}/file/{path}", access.registry.id);
     match upstream::fetch_blob(&access.carrack, key, Algorithm::Sha256, open, check, save).await? {
         Fetched::Streaming { size, body } => {
-            let mut response =
-                Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, content_type(file));
+            let mut response = Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, CONTENT_TYPE);
             if let Some(size) = size {
                 response = response.header(header::CONTENT_LENGTH, size);
             }
@@ -251,7 +251,7 @@ pub async fn file(
             let stored = version
                 .and_then(|v| Files::of(&v.metadata).files.remove(file))
                 .ok_or_else(|| MavenError::not_found(&path))?;
-            Ok(cached(download::serve(access, &stored, file, None).await?, CacheStatus::Miss))
+            Ok(cached(download::serve(access, &stored, None).await?, CacheStatus::Miss))
         }
     }
 }

@@ -37,8 +37,13 @@ pub async fn list(access: &Access, segments: &[String]) -> Result<Response> {
         let coordinates = Coordinates { group: group.join("."), artifact: artifact.clone() };
         if access.reads(&coordinates.package()) {
             let versions = versions(access, &coordinates).await?;
-            if !versions.is_empty() {
-                entries.extend(versions.iter().map(|v| format!("{}/", dir_of(&v.version))));
+            let dirs: Vec<String> = versions
+                .iter()
+                .filter(|v| !Files::of(&v.metadata).files.is_empty())
+                .map(|v| format!("{}/", dir_of(&v.version)))
+                .collect();
+            if !dirs.is_empty() {
+                entries.extend(dirs);
                 with_checksums(&mut entries, METADATA);
             }
         }

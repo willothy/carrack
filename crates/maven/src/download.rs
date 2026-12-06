@@ -15,7 +15,7 @@ use carrack_core::{
 use crate::{
     MavenError, Result,
     access::Access,
-    files::{FileName, Files, StoredFile, checksum_of, content_type},
+    files::{CONTENT_TYPE, FileName, Files, StoredFile, checksum_of},
     metadata,
     path::{Checksum, Coordinates, METADATA, Target},
     upstream,
@@ -38,7 +38,7 @@ pub async fn get(access: &Access, target: Target, checksum: Option<Checksum>) ->
             let not_found = || MavenError::not_found(format!("{}/{dir}/{file}", coordinates.dir()));
             let name = FileName::parse(&coordinates.artifact, &dir, &file).map_err(|_| not_found())?;
             if let Some(stored) = find(access, &coordinates, &dir, &file, &name).await? {
-                let response = serve(access, &stored, &file, checksum).await?;
+                let response = serve(access, &stored, checksum).await?;
                 return Ok(match access.registry.upstream {
                     Some(_) => cached(response, CacheStatus::Hit),
                     None => response,
@@ -93,7 +93,7 @@ async fn find(
 
 /// Serves a stored file, or its checksum. Files redirect to a presigned URL
 /// when the store presigns downloads.
-pub async fn serve(access: &Access, stored: &StoredFile, file: &str, checksum: Option<Checksum>) -> Result<Response> {
+pub async fn serve(access: &Access, stored: &StoredFile, checksum: Option<Checksum>) -> Result<Response> {
     if let Some(checksum) = checksum {
         return Ok(text(stored.checksum(checksum).to_owned()));
     }
@@ -109,7 +109,7 @@ pub async fn serve(access: &Access, stored: &StoredFile, file: &str, checksum: O
     let read = access.carrack.blobs.get(&digest, None).await?;
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type(file))
+        .header(header::CONTENT_TYPE, CONTENT_TYPE)
         .header(header::CONTENT_LENGTH, read.size)
         .header(header::LAST_MODIFIED, stored.updated_at.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
         .header(header::ETAG, format!("\"{}\"", stored.sha1))
@@ -150,7 +150,8 @@ async fn document(
         Some(checksum) => text(checksum_of(&body, checksum)),
         None => Response::builder()
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/xml")
+            // An upstream's document is served as bytes; Carrack's own is escaped XML.
+            .header(header::CONTENT_TYPE, if status.is_some() { CONTENT_TYPE } else { "application/xml" })
             .body(Body::from(body))
             .expect("valid response"),
     };

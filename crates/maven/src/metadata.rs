@@ -33,10 +33,17 @@ fn updated(version: &Version) -> DateTime<Utc> {
     Files::of(&version.metadata).files.values().map(|f| f.updated_at).max().unwrap_or(version.created_at)
 }
 
+/// The versions with files: a release whose only file was removed (its
+/// checksum disagreed) is not offered to clients.
+fn with_files(versions: &[Version]) -> Vec<&Version> {
+    versions.iter().filter(|v| !Files::of(&v.metadata).files.is_empty()).collect()
+}
+
 /// The artifact-level metadata, or `None` without versions.
 pub fn artifact(coordinates: &Coordinates, versions: &[Version]) -> Option<String> {
+    let versions = with_files(versions);
     let mut dirs: BTreeMap<String, MavenVersion> = BTreeMap::new();
-    for version in versions {
+    for version in &versions {
         let dir = dir_of(&version.version);
         dirs.entry(dir.clone()).or_insert_with(|| MavenVersion::parse(&dir));
     }
@@ -44,7 +51,7 @@ pub fn artifact(coordinates: &Coordinates, versions: &[Version]) -> Option<Strin
     ordered.sort_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)));
     let latest = ordered.last()?.0;
     let release = ordered.iter().rev().find(|(dir, _)| !is_maven_snapshot(dir)).map(|(dir, _)| dir);
-    let last_updated = versions.iter().map(updated).max()?;
+    let last_updated = versions.iter().map(|v| updated(v)).max()?;
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<metadata>\n");
     xml += &format!("  <groupId>{}</groupId>\n", escape(&coordinates.group));
     xml += &format!("  <artifactId>{}</artifactId>\n", escape(&coordinates.artifact));
@@ -76,7 +83,7 @@ fn build(version: &str) -> Option<(&str, u64)> {
 /// has it, so a javadoc jar deployed only with an older build stays
 /// resolvable.
 pub fn snapshot(coordinates: &Coordinates, dir: &str, versions: &[Version]) -> Option<String> {
-    let builds: Vec<&Version> = versions.iter().filter(|v| dir_of(&v.version) == dir).collect();
+    let builds: Vec<&Version> = with_files(versions).into_iter().filter(|v| dir_of(&v.version) == dir).collect();
     let newest = builds.iter().filter_map(|v| build(&v.version).map(|b| (b.1, b.0))).max();
     let mut resolved: BTreeMap<(String, String), (DateTime<Utc>, String)> = BTreeMap::new();
     for version in &builds {
@@ -135,6 +142,7 @@ mod tests {
             md5: String::new(),
             sha512: String::new(),
             updated_at: at,
+            uploaded_by: None,
         };
         let files: BTreeMap<_, _> = files.iter().map(|f| (f.to_string(), file(f))).collect();
         Version {

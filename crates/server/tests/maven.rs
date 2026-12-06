@@ -148,11 +148,13 @@ async fn deploy_resolve_and_permissions() {
     // Releases are immutable; the same bytes again are fine.
     assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, b"other").await, StatusCode::CONFLICT);
     assert_eq!(server.put(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, jar).await, StatusCode::OK);
-    // Checksums that do not match, in a file or a header, are refused.
+    // Checksums that do not match, in a file or a header, are refused; a
+    // checksum file that disagrees with its deploy's file removes the file.
     assert_eq!(
         server.put(&format!("{LIB}/1.0/lib-1.0.pom.sha1"), &writer, sha1(b"x").as_bytes()).await,
         StatusCode::BAD_REQUEST
     );
+    assert_eq!(server.get(&format!("{LIB}/1.0/lib-1.0.pom"), &reader).await.0, StatusCode::NOT_FOUND);
     let mismatch = server
         .http
         .put(format!("{}{LIB}/1.0/lib-1.0-javadoc.jar", server.base))
@@ -171,12 +173,9 @@ async fn deploy_resolve_and_permissions() {
         .api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/versions/1.0", Value::Null)
         .await;
     let files = version["metadata"]["files"].as_object().unwrap();
-    assert_eq!(
-        files.keys().collect::<Vec<_>>(),
-        ["lib-1.0-sources.jar", "lib-1.0.jar", "lib-1.0.jar.asc", "lib-1.0.pom"]
-    );
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["lib-1.0-sources.jar", "lib-1.0.jar", "lib-1.0.jar.asc"]);
     assert_eq!(files["lib-1.0.jar"]["sha1"], sha1(jar));
-    let total = jar.len() + pom.len() + "sources".len() + "-----BEGIN PGP SIGNATURE-----".len();
+    let total = jar.len() + "sources".len() + "-----BEGIN PGP SIGNATURE-----".len();
     assert_eq!(version["total_size"], json!(total), "{version}");
 
     // A deleted release cannot be deployed again.
@@ -204,6 +203,115 @@ async fn deploy_resolve_and_permissions() {
     // Search finds Maven packages by any part of their coordinates.
     let found = server.api(Method::GET, "/api/v1/orgs/acme/packages?q=acme:li", Value::Null).await;
     assert_eq!(found["packages"][0]["name"], "com.acme:lib", "{found}");
+}
+
+#[tokio::test]
+async fn files_download_as_bytes_never_as_pages() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let pom = b"<project><script>alert(document.domain)</script></project>";
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.pom"), &writer, pom).await;
+    let get = |path: String| server.http.get(format!("{}{path}", server.base)).basic_auth("ci", Some(&writer)).send();
+    let file = get(format!("{LIB}/1.0/lib-1.0.pom")).await.unwrap();
+    let headers = file.headers();
+    assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
+    assert_eq!(headers[header::CONTENT_DISPOSITION], "attachment");
+    // Documents Carrack generates are not downloads, but are never sniffed either.
+    for path in [format!("{LIB}/maven-metadata.xml"), format!("{LIB}/1.0/lib-1.0.pom.sha1"), format!("{LIB}/")] {
+        let document = get(path.clone()).await.unwrap();
+        assert_eq!(document.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{path}");
+        assert!(document.headers().get(header::CONTENT_DISPOSITION).is_none(), "{path}");
+    }
+    // The management API's JSON is left alone.
+    let api =
+        server.http.get(format!("{}/api/v1/orgs/acme", server.base)).bearer_auth(&server.admin).send().await.unwrap();
+    assert!(api.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+}
+
+#[tokio::test]
+async fn published_releases_only_gain_classifiers_and_signatures() {
+    let server = start().await;
+    let first = server.token(json!(["read", "write"])).await;
+    let second = server.token(json!(["read", "write"])).await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.jar"), &first, b"jar").await;
+    // The deploy that published the release sends its POM and module after the jar.
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.pom"), &first, b"<project/>").await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.module"), &first, b"{}").await;
+    // Anyone else, later, adds only classifier artifacts and signatures.
+    for path in ["lib-1.0.war", "lib-1.0.zip"] {
+        let (status, message) = server.send(Method::PUT, &format!("{LIB}/1.0/{path}"), Some(&second), b"x").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {message}");
+        assert!(message.contains("classifier artifacts"), "{message}");
+    }
+    server.deploy(&format!("{LIB}/1.0/lib-1.0-javadoc.jar"), &second, b"javadoc").await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.jar.asc"), &second, b"signature").await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.pom.asc"), &second, b"signature").await;
+    // Snapshots take anything.
+    server.deploy(&format!("{LIB}/2.0-SNAPSHOT/lib-2.0-SNAPSHOT.jar"), &first, b"jar").await;
+    server.deploy(&format!("{LIB}/2.0-SNAPSHOT/lib-2.0-SNAPSHOT.pom"), &second, b"<project/>").await;
+}
+
+#[tokio::test]
+async fn a_disagreeing_checksum_removes_the_file_it_followed() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let other = server.token(json!(["read", "write"])).await;
+    let jar = format!("{LIB}/1.0/lib-1.0.jar");
+    assert_eq!(server.put(&jar, &writer, b"what was built").await, StatusCode::CREATED);
+    let (status, message) =
+        server.send(Method::PUT, &format!("{jar}.sha1"), Some(&writer), sha1(b"what was meant").as_bytes()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("was removed"), "{message}");
+    assert_eq!(server.get(&jar, &writer).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        server.get(&format!("{LIB}/maven-metadata.xml"), &writer).await.0,
+        StatusCode::NOT_FOUND,
+        "nothing to offer"
+    );
+    // The deploy is retried with the right bytes.
+    server.deploy(&jar, &writer, b"what was meant").await;
+    // Another token's wrong checksum leaves the file alone.
+    let (status, message) = server.send(Method::PUT, &format!("{jar}.sha1"), Some(&other), sha1(b"x").as_bytes()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("stays"), "{message}");
+    assert_eq!(server.get(&jar, &writer).await.1, "what was meant");
+    let events = server.api(Method::GET, "/api/v1/orgs/acme/audit?action=file.delete", Value::Null).await;
+    assert_eq!(events.as_array().map(Vec::len), Some(1), "{events}");
+}
+
+#[tokio::test]
+async fn coordinates_differing_only_in_case_are_refused() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    server.deploy(&format!("{LIB}/1.0/lib-1.0.jar"), &writer, b"jar").await;
+    let (status, message) =
+        server.send(Method::PUT, "/maven/acme/jvm/com/Acme/Lib/1.0/Lib-1.0.jar", Some(&writer), b"jar").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(message.contains("only in case"), "{message}");
+    // Separators are part of a Maven name: lib_x and lib-x are different artifacts.
+    server.deploy("/maven/acme/jvm/com/acme/lib-x/1.0/lib-x-1.0.jar", &writer, b"a").await;
+    server.deploy("/maven/acme/jvm/com/acme/lib_x/1.0/lib_x-1.0.jar", &writer, b"b").await;
+}
+
+#[tokio::test]
+async fn concurrent_builds_tag_the_highest() {
+    let server = start().await;
+    let writer = server.token(json!(["read", "write"])).await;
+    let dir = format!("{LIB}/3.0-SNAPSHOT");
+    let builds = (1..=6).map(|n| {
+        let path = format!("{dir}/lib-3.0-20261205.1200{n:02}-{n}.jar");
+        let writer = writer.clone();
+        let server = &server;
+        async move { server.put(&path, &writer, format!("build {n}").as_bytes()).await }
+    });
+    for status in futures::future::join_all(builds).await {
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let tags =
+        server.api(Method::GET, "/api/v1/orgs/acme/registries/jvm/packages/com.acme:lib/tags", Value::Null).await;
+    assert_eq!(tags[0]["version"], "3.0-20261205.120006-6", "{tags}");
 }
 
 /// A body that never ends: answering at all proves the server decided

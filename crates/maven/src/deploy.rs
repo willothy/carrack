@@ -18,14 +18,16 @@ use carrack_core::{
     digest::Algorithm,
     model::{BlobLink, RegistryFormat, is_maven_snapshot},
 };
+use chrono::{TimeDelta, Utc};
 use futures::StreamExt;
+use serde_json::json;
 
 use crate::{
     MavenError, Result,
     access::Access,
-    files::{FileName, Files, Hashes, content_type, parse_checksum},
+    files::{CONTENT_TYPE, FileName, Files, Hashes, parse_checksum},
     path::{Checksum, Coordinates, Target},
-    record::{NewFile, Recorded, record},
+    record::{self, NewFile, Recorded, record},
 };
 
 /// Checksum files and client metadata are small; more is not one of them.
@@ -83,13 +85,30 @@ async fn verify(
         None => None,
     };
     let stored = stored.ok_or_else(|| MavenError::invalid(format!("upload {file} before its checksum")))?;
-    if stored.checksum(checksum) != sent {
-        return Err(MavenError::invalid(format!(
-            "{file}.{extension} says {sent}, but the uploaded {file} has {}",
-            stored.checksum(checksum)
-        )));
+    if stored.checksum(checksum) == sent {
+        return Ok(StatusCode::CREATED.into_response());
     }
-    Ok(StatusCode::CREATED.into_response())
+    let mismatch = format!("{file}.{extension} says {sent}, but the uploaded {file} has {}", stored.checksum(checksum));
+    // The same deploy sent a file and then a checksum it disagrees with: the
+    // file is not what the client built, so it does not stay in a release
+    // (a snapshot's file is replaced by the next deploy anyway).
+    let ours = stored.uploaded_by.is_some() && stored.uploaded_by == access.ctx.actor_id();
+    if ours && Utc::now() - stored.updated_at < checksum_window() {
+        let audit = access.audit(
+            "file.delete",
+            &format!("{}@{}", coordinates.package(), name.version),
+            json!({ "file": file, "reason": "checksum mismatch", "checksum": extension, "sent": sent }),
+        );
+        record::remove(&access.carrack, &access.registry, &coordinates.package(), &name.version, file, audit).await?;
+        return Err(MavenError::invalid(format!("{mismatch}; the file was removed, deploy it again")));
+    }
+    Err(MavenError::invalid(format!("{mismatch}; the stored file was deployed earlier or by another token and stays")))
+}
+
+/// How long after a file's upload a disagreeing checksum file from the same
+/// token removes it.
+fn checksum_window() -> TimeDelta {
+    TimeDelta::minutes(5)
 }
 
 /// Checksums a client sent as headers (`X-Checksum-Sha1` and the like, as
@@ -123,6 +142,16 @@ async fn upload(
                 deleted.deleted_at.format("%Y-%m-%dT%H:%M:%SZ")
             )));
         }
+    }
+    if meta.package(&access.registry.id, &package).await?.is_none()
+        && let Some(other) = meta.package_by_folded_name(&access.registry.id, &package).await?
+        && other.name != package
+        && other.name.eq_ignore_ascii_case(&package)
+    {
+        return Err(MavenError::conflict(format!(
+            "{package} differs from {} only in case; deploy it as {}",
+            other.name, other.name
+        )));
     }
     let _slot = access.carrack.uploads.try_acquire(RegistryFormat::Maven).ok_or_else(MavenError::uploads_busy)?;
     let hashes: Arc<Mutex<Hashes>> = Arc::default();
@@ -164,8 +193,9 @@ async fn upload(
         }
         written => written?,
     };
-    let stored = hashes.lock().expect("hashes poisoned").clone().finish(&digest, size);
-    let link = BlobLink { digest, size: size as i64, media_type: Some(content_type(file).to_owned()) };
+    let mut stored = hashes.lock().expect("hashes poisoned").clone().finish(&digest, size);
+    stored.uploaded_by = access.ctx.actor_id();
+    let link = BlobLink { digest, size: size as i64, media_type: Some(CONTENT_TYPE.to_owned()) };
     access.carrack.link_blob(&access.registry, &package, &link).await?;
     let target = format!("{package}@{}", name.version);
     let audit = |action: &str, details: serde_json::Value| access.audit(action, &target, details);
@@ -175,6 +205,7 @@ async fn upload(
         version: &name.version,
         name: file,
         file: stored,
+        primary: name.primary(),
         created_by: access.ctx.actor_id(),
         audit: &audit,
         verb: "publish",

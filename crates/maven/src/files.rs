@@ -23,6 +23,9 @@ pub struct StoredFile {
     pub md5: String,
     pub sha512: String,
     pub updated_at: DateTime<Utc>,
+    /// The token that deployed it; none for files a cache fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploaded_by: Option<String>,
 }
 
 impl StoredFile {
@@ -82,6 +85,7 @@ impl Hashes {
             md5: hex::encode(self.md5.finalize()),
             sha512: hex::encode(self.sha512.finalize()),
             updated_at: Utc::now(),
+            uploaded_by: None,
         }
     }
 }
@@ -163,19 +167,18 @@ impl FileName {
         }
         Ok(Self { version, classifier, extension: extension.to_owned() })
     }
-}
 
-/// The content type a file is served with.
-pub fn content_type(file: &str) -> &'static str {
-    match file.rsplit_once('.').map_or("", |(_, extension)| extension) {
-        "jar" | "war" | "ear" | "aar" => "application/java-archive",
-        "pom" | "xml" => "application/xml",
-        "module" | "json" => "application/json",
-        "asc" => "application/pgp-signature",
-        "md5" | "sha1" | "sha256" | "sha512" => "text/plain",
-        _ => "application/octet-stream",
+    /// A file each deploy sends once (the POM, Gradle module metadata, the
+    /// main artifact), not a classifier artifact or a signature.
+    pub fn primary(&self) -> bool {
+        self.classifier.is_none() && !self.extension.ends_with("asc")
     }
 }
+
+/// Every stored or cached file is served as bytes to download, never as a
+/// type a browser would render: a POM or metadata file holding markup must
+/// not run as a page of the registry's origin.
+pub const CONTENT_TYPE: &str = "application/octet-stream";
 
 #[cfg(test)]
 mod tests {

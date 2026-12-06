@@ -1169,9 +1169,14 @@ size is their sum (`total_sizes` counts an undigested version as its refs).
   checked against any `X-Checksum-*` header before it becomes visible. The first file publishes the version
   (`version.publish`); later files join it through `MetaStore::update_version`, which adds and drops refs with
   the metadata in one transaction and refuses a blob garbage collection has claimed, as `publish` does
-  (`file.publish`, audited, not a webhook event). Edits of one version hold the lease `maven/<registry id>/<package>@<version>`,
-  so concurrent uploads keep each other's files. A release's file is never replaced (409); a snapshot's is, and
-  the old blob's ref goes with it. Checksum files clients upload are checked against the stored file and not kept.
+  (`file.publish`, audited, not a webhook event). `update_version` is a compare-and-swap on the metadata it read,
+  so a writer whose lease lapsed reads again instead of dropping another upload's file. Uploads to one artifact
+  version hold the lease `maven/<registry id>/<package>@<version directory>` (a snapshot's builds share
+  `1.0-SNAPSHOT`'s), so concurrent uploads keep each other's files and the newest build is decided under it. A
+  release's file is never replaced (409), and after its deploy (10 minutes, the same token) a release gains only
+  classifier artifacts and `.asc` files. A snapshot's file is replaced: the old blob's link is touched before its
+  ref goes, so a download in flight has the grace period. Checksum files clients upload are checked against the
+  stored file and not kept; one that disagrees with a file its token stored in the last 5 minutes removes it.
 - **Snapshots.** Files under `1.0-SNAPSHOT/` named with a timestamp and build number belong to that build's
   version. The tag `1.0-SNAPSHOT` moves to a build when it is created with the highest build number, so retention
   always keeps the newest build.

@@ -15,8 +15,10 @@ curl -X POST https://registry.example.com/api/v1/orgs/acme/registries \
 Clients send HTTP Basic auth: any username, and a Carrack token as the password. Maven and Gradle send credentials
 only after a challenge, and Carrack answers anonymous requests to private registries with
 `401` and `WWW-Authenticate: Basic realm="Carrack"`. Public registries allow anonymous reads. Deploying needs
-`write` on the package; reading needs `read`. Grants match package names `groupId:artifactId`, so
-`"packages": "com.acme.*"` covers every artifact of the `com.acme` groups.
+`write` on the package; reading needs `read`. Grants match package names `groupId:artifactId`. Grant a group
+with two globs, `"packages": ["com.acme:*", "com.acme.*:*"]`: the first covers every artifact of `com.acme`, the
+second every artifact of its subgroups (`com.acme.tools`). Avoid `com.acme*`, which also matches the unrelated
+group `com.acmecorp`.
 
 From CI, trusted publishing (`POST /auth/oidc/exchange`) mints a short-lived token; use it as the password.
 
@@ -132,10 +134,21 @@ cs fetch -r https://registry.example.com/maven/acme/jvm com.acme:lib:1.0.0
   deploys never overwrite each other's metadata.
 - **Checksums.** `.md5`, `.sha1`, `.sha256`, and `.sha512` are served for every file and every generated metadata
   file. Checksum files a client uploads, and `X-Checksum-Sha1`/`-Sha256`/`-Md5`/`-Sha512` headers on a file's
-  `PUT`, are checked against the content; a mismatch is refused with 400.
+  `PUT`, are checked against the content; a mismatch is refused with 400. mvn and Gradle upload a file's
+  checksum files right after the file, so a disagreeing checksum file means the deploy sent a file it did not
+  mean to: when the same token stored the file in the last 5 minutes, the file is removed (`file.delete` in the
+  audit log, and the version drops out of the metadata if it was its only file) and the 400 says to deploy again.
+  A file stored earlier, or by another token, stays, and the 400 says so.
 - **Signatures.** `.asc` files are stored like any other file, with their own checksums.
 - **Releases are immutable.** Uploading a file a release already has with other content is refused with 409; the
-  same content again is accepted (mvn retries). Adding a new file to a release (javadoc later) is allowed.
+  same content again is accepted (mvn retries). The deploy that publishes a release has 10 minutes from its first
+  file to send the rest; after that, or from another token, a release only gains classifier artifacts
+  (`lib-1.0-sources.jar`, `lib-1.0-javadoc.jar`, any `-<classifier>` file) and `.asc` signatures. A new POM,
+  Gradle `.module`, or main artifact (`lib-1.0.jar`, `lib-1.0.war`) on an existing release is refused with 409:
+  deploy a new version.
+- **Coordinates are case-sensitive, and unique ignoring case.** Deploying `com.Acme:Lib` when `com.acme:lib`
+  exists is refused with 409, so a typo cannot create a look-alike artifact. `-` and `_` stay distinct
+  (`lib-x` and `lib_x` are different artifacts).
 - **Snapshots are mutable.** Under `1.0-SNAPSHOT/`, each timestamped build (`1.0-20261205.123456-1`) is its own
   version, and the tag `1.0-SNAPSHOT` names the newest build. Non-unique snapshots (`lib-1.0-SNAPSHOT.jar`, as
   sbt deploys them) are a version `1.0-SNAPSHOT` whose files may be replaced. A request for the non-unique name
@@ -159,8 +172,11 @@ cs fetch -r https://registry.example.com/maven/acme/jvm com.acme:lib:1.0.0
   `. _ - + ~` per segment, no `.` or `..` segments, no percent-encoding, and no dots inside group directories.
   Carrack parses no archives.
 - **Listings.** Directories (`.../com/acme/`) list as HTML, for browsing and tools that expect them.
-- **Downloads** redirect to presigned URLs with `CARRACK_STORAGE_REDIRECTS=on`, like other formats' artifacts;
-  metadata and checksums are always served by Carrack.
+- **Downloads** are served as `application/octet-stream` (POMs and cached upstream metadata included), with
+  `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Content-Disposition: attachment`, so
+  a deployed file never renders as a page of the registry. They redirect to presigned URLs with
+  `CARRACK_STORAGE_REDIRECTS=on`, like other formats' artifacts; metadata and checksums are always served by
+  Carrack.
 
 ## A cache of Maven Central
 
