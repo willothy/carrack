@@ -27,7 +27,7 @@
     "@astrojs/check": "^0.9.12",
     "@playwright/test": "1.65.2",
     "@resvg/resvg-js": "^2.6.2",
-    "@types/node": "^24.19.4",
+    "@types/node": "^26.6.11",
     "geist": "^1.9.2",
     "typescript": "^6.0.3"
   }
